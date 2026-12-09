@@ -119,9 +119,7 @@ ifeq (${BUILD_RRSERVER},true)
 include rrserver/rules.mk
 endif
 
-ifeq (${BUILD_FWDSP},true)
-include fwdsp/rules.mk
-endif
+# FWDSP is built and packaged by librustyrig; rrserver links its SDK only.
 
 # Optional standalone GTK screensaver. Part of the ordinary build and
 # install-bin artifact list, so 'make install' and Debian packaging agree.
