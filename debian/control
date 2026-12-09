@@ -10,7 +10,7 @@ Build-Depends:
  pkg-config,
  libbsd-dev,
  librustyaxe-dev (>= 0.2.7),
- librustyrig-dev (>= 1.1.0),
+ librustyrig-dev (>= 1.1.1),
  librustyscript-dev,
  librrprotocol-dev (>= 0.2.0-1),
  librustyirc-dev (>= 0.2.6),
@@ -53,7 +53,7 @@ Description: Optional libgpiod v2 GPIO provider for RustyRig server
 Package: rustyrig-server
 Build-Profiles: <!pkg.rustyrig.client-only>
 Architecture: any
-Pre-Depends: librustyrig1 (>= 1.1.0), adduser
+Pre-Depends: librustyrig1 (>= 1.1.1), adduser
 Depends: rustyrig-common (>= 1.1.0), acl, debconf, jq, sqlite3, python3, rustyrig-fwdsp (= ${binary:Version}), librustyaxe1 (>= 0.2.7), ${shlibs:Depends}, ${misc:Depends}
 Recommends: rustyrig-rrbridge (>= 1.0.8), rustyrig-callsign-lookup (>= 1.0.3), rustyrig-modems (>= 1.0.8), librustyaxe-pulseaudio, librustyaxe-alsa
 Suggests: rustyrig-server-hamlib
@@ -90,14 +90,6 @@ Recommends: gstreamer1.0-pulseaudio, gstreamer1.0-alsa
 Conflicts: libfwdspmgr (<< 1.0.2-4~), libfwdspmgr-dev (<< 1.0.2-4~)
 Replaces: libfwdspmgr (<< 1.0.2-4~), libfwdspmgr-dev (<< 1.0.2-4~)
 Description: Rusty Rigs shared audio processing engine
- RustyRig audio processing engine including the fwdsp GStreamer worker,
- the shared DSP pipeline manager runtime library.
+ RustyRig GStreamer audio processing worker. The shared DSP manager
+ belongs to librustyrig1.
 
-Package: rustyrig-fwdsp-dev
-Architecture: any
-Section: libdevel
-Depends: rustyrig-fwdsp (= ${binary:Version}), librustyaxe-dev, librrprotocol-dev, libglib2.0-dev, ${misc:Depends}
-Breaks: rustyrig-fwdsp (<< 1.1.0~split2), libfwdspmgr-dev (<< 1.0.2-4~)
-Replaces: rustyrig-fwdsp (<< 1.1.0~split2), libfwdspmgr-dev (<< 1.0.2-4~)
-Description: RustyRig DSP pipeline manager development files
- Public headers and linker symlink for the shared DSP manager.

@@ -1,3 +1,9 @@
+rustyrig-rrserver (1.1.0~split3) testing; urgency=medium
+
+  * Move shared DSP manager into librustyrig.
+
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Tue, 08 Dec 2026 23:59:00 -0500
+
 rustyrig-rrserver (1.1.0~split2) testing; urgency=medium
 
   * Separate DSP runtime and development files.

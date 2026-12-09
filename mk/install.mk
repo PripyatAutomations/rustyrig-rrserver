@@ -74,7 +74,7 @@ install-dev: install-libs
 		find inc -type f -name '*.h' ! -name autoconf.h -print | while IFS= read -r header; do \
 			install -Dm644 "$$header" "$(DESTDIR)$(PREFIX)/include/$${header#inc/}"; \
 		done; \
-		for component in libfwdspmgr librrsdrutils librrsdrmgr; do \
+		for component in librrsdrutils librrsdrmgr; do \
 			for header in "$$component"/*.h; do \
 				[ -f "$$header" ] || continue; \
 				install -Dm644 "$$header" "$(DESTDIR)$(PREFIX)/include/$$header"; \

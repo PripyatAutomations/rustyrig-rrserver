@@ -217,13 +217,6 @@ ifeq ($(RR_BUILD_SERVER),yes)
 	install -Dm644 sql/sqlite.master.preload.sql debian/rustyrig-server/var/lib/rustyrig/sql/sqlite.master.preload.sql
 endif
 
-	# fwdsp and its manager shared library are one binary package.
-	install -Dm755 libfwdspmgr.so debian/rustyrig-fwdsp$(LIBDIR)/libfwdspmgr.so.0
-	install -d debian/rustyrig-fwdsp-dev$(LIBDIR)
-	ln -sf libfwdspmgr.so.0 debian/rustyrig-fwdsp-dev$(LIBDIR)/libfwdspmgr.so
-	@set -eu; for header in libfwdspmgr/*.h; do \
-		install -Dm644 "$header" "debian/rustyrig-fwdsp-dev/usr/include/$header"; \
-	done
 
 ifeq ($(RR_BUILD_SERVER),yes)
 	install -d debian/rustyrig-server/usr/share/doc/rustyrig/config
