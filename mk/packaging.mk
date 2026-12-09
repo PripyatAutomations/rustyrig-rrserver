@@ -1,4 +1,5 @@
-install-build-deps: rrserver-deps audit-deps
+install-build-deps:
+	@echo 'Use rrpk/install-deps.sh --with-server to install build dependencies.'
 FAKEROOT=$(shell which fakeroot)
 
 # dpkg-buildpackage starts its own make process and cannot borrow this
@@ -29,5 +30,6 @@ arch archpkg:
 
 
 install-modems:
-	$(MAKE) -C modems install
+	@echo 'Modem workers are packaged by rustyrig-modems; use rrpk.' >&2
+	@exit 2
 

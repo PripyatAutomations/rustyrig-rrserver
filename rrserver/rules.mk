@@ -30,17 +30,9 @@ rrserver_objs += cfg.files.o files.o objects.o serial.o gps.o hardware.o hardwar
 # small host-provider registration ABI, no direct libgpiod dependency.
 bins += ${rrserver}
 
-rrserver_headers += $(wildcard rrserver/*.h)
-rrserver_src = $(addprefix rrserver/,$(patsubst %.o,%.c,$(filter-out rrscript/host.o rrscript/sequence.bindings.o rrscript/audio.bindings.o graph.logic.o graph.control.o graph.codec.o graph.audio-model.o graph.audio-core.o graph.audio-engine.o graph.audio-pulse-profiles.o gpio.host.o,$(rrserver_objs))))
 
 rrserver_objs += acl.o
-# Compile the very same graph evaluator/codec sources for the server;
-# the server never depends on GTK or the rrclient executable.
-rrserver_objs += graph.codec.o
-rrserver_objs += graph.audio-model.o # GTK-free shared PCM graph semantics
-rrserver_objs += graph.audio-pulse-profiles.o # Shared host Pulse/PipeWire profile restore
-rrserver_objs += graph.audio-core.o # Exact same topology/cycle validator as client
-rrserver_objs += graph.audio-engine.o # Shared headless client/server PCM mixer and SRC
+# Shared graph topology, validation and profile restore are linked from librustyrig.
 rrserver_objs += amp.o			# Support for amplifiers and their control
 rrserver_objs += atu.o			# Support for auto-tuners and their control
 #rrserver_objs += au.o			 # core abstractions
@@ -178,7 +170,7 @@ RRSERVER_SCRIPT_SDK_READY := $(shell pkg-config --exists librustyscript && echo 
 endif
 ifeq ($(RRSERVER_SCRIPT_SDK_READY),yes)
 rrserver_objs += script.o
-rrserver_objs += rrscript/host.o rrscript/sequence.bindings.o rrscript/audio.bindings.o
+# RustyScript host and common bindings are supplied by librustyrig.
 CFLAGS_RRSERVER += -DRR_HAVE_RUSTYSCRIPT $(shell pkg-config --cflags librustyscript 2>/dev/null)
 RRSERVER_SCRIPT_LIBS := $(shell pkg-config --libs librustyscript 2>/dev/null)
 # Check the actual linked runtime, not just the existence of librustyscript.pc.
@@ -189,51 +181,21 @@ rrserver-rustyscript-link-check:
 	   $(CC) $(CFLAGS) $(shell pkg-config --cflags librustyscript) -x c - -x none $(RRSERVER_SCRIPT_LIBS) $(LDFLAGS) -o /dev/null || { \
 	   echo 'ERROR: librustyscript runtime link failed; reinstall rebuilt librustyscript1 and librustyscript-dev'; \
 	   echo 'pkg-config libs:'; pkg-config --libs librustyscript; exit 1; }
-bin/rrserver: rrserver-rustyscript-link-check
-${BUILD_DIR}/rrserver/rrscript/audio.bindings.o: rrscript/audio.bindings.c inc/rrscript/audio.h ${BUILD_HEADERS}
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRSERVER) $(CFLAGS) $(CFLAGS_WARN) -o $@ -c $< || exit 2
-${BUILD_DIR}/rrserver/rrscript/sequence.bindings.o: rrscript/sequence.bindings.c inc/rrscript/sequence.h ${BUILD_HEADERS}
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRSERVER) $(CFLAGS) $(CFLAGS_WARN) -o $@ -c $< || exit 2
-${BUILD_DIR}/rrserver/rrscript/host.o: rrscript/host.c inc/rrscript/host.h ${BUILD_HEADERS}
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRSERVER) $(CFLAGS) $(CFLAGS_WARN) $(shell pkg-config --cflags libcurl) -o $@ -c $< || exit 2
+bin/rrserver: | rrserver-rustyscript-link-check
 else
 $(error Installed librustyscript development package required for shared control graph)
 endif
 
-# Build shared, GTK-free routing sources into rrserver with its own flags.
-${BUILD_DIR}/rrserver/graph.audio-pulse-profiles.o: rrclient/audio.pulse-profiles.c inc/rrclient/audio.pulse-profiles.h inc/rrclient/audio.route.model.h
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRSERVER) $(CFLAGS) $(CFLAGS_WARN)  -o $@ -c $<
-
-${BUILD_DIR}/rrserver/graph.audio-engine.o: rrclient/audio.engine.c inc/rrclient/audio.engine.h
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRSERVER) $(CFLAGS) $(CFLAGS_WARN) -o $@ -c $<
-
-${BUILD_DIR}/rrserver/graph.audio-core.o: rrclient/audio.graph.c inc/rrclient/audio.graph.h
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRSERVER) $(CFLAGS) $(CFLAGS_WARN) -o $@ -c $<
-
-${BUILD_DIR}/rrserver/graph.audio-model.o: rrclient/audio.route.model.c inc/rrclient/audio.route.model.h inc/rrclient/audio.graph.h
-	@mkdir -p $(dir $@)
-	@${CC} ${CFLAGS_RRSERVER} ${CFLAGS} ${CFLAGS_WARN} -o $@ -c $<
-
-${BUILD_DIR}/rrserver/graph.codec.o: rrclient/control.graph.codec.c inc/rrclient/control.graph.h
-	@mkdir -p $(dir $@)
-	@${CC} ${CFLAGS_RRSERVER} ${CFLAGS} ${CFLAGS_WARN} -o $@ -c $<
-
 rrserver_real_objs := $(foreach x, ${rrserver_objs}, ${BUILD_DIR}/rrserver/${x})
 extra_clean += ${rrserver_real_objs}
 
-${BUILD_DIR}/rrserver/%.o: rrserver/%.c ${rrserver_headers} ${BUILD_HEADERS} GNUmakefile rrserver/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrserver/%.o: rrserver/%.c ${BUILD_HEADERS} GNUmakefile rrserver/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile] $< => $@"
-	@${CC} ${CFLAGS_RRSERVER} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} -o $@ -c $< || exit 1
+	@${CC} ${CFLAGS_RRSERVER} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 1
 
-bin/rrserver: ${EEPROM_REQUIRED} ${BUILD_HEADERS} ${libmongoose} ${rrserver_real_objs} ${MASTER_DB} ${libfwdspmgr} ${rrserver_src}
+bin/rrserver: ${EEPROM_REQUIRED} ${BUILD_HEADERS} ${libmongoose} ${rrserver_real_objs} ${MASTER_DB}
 	@echo "[link] $@ from $(words ${rrserver_real_objs}) objects"
 	@echo "[gpio] server provider=optional rustyrig-server-gpiod.so"
 	@${CC} $(SERVER_EXPORT_FLAGS) -o $@ ${rrserver_real_objs} $(RRSERVER_SCRIPT_LIBS) -lrustyaxe -lrrprotocol -lfwdspmgr ${LDFLAGS} ${LDFLAGS_RRSERVER} $(if $(filter true,$(USE_MONGOOSE)),-lmongoose,) || exit 2
@@ -289,4 +251,9 @@ endif
 ${BUILD_DIR}/rrserver/gpio.host.o: rrgpio/host.c inc/rrgpio/host.h inc/rrgpio/provider.h
 	@mkdir -p $(dir $@)
 	@echo "[compile] $< => $@"
-	@${CC} ${CFLAGS_RRSERVER} ${CFLAGS} ${CFLAGS_WARN} -o $@ -c $<
+	@${CC} ${CFLAGS_RRSERVER} ${CFLAGS} ${CFLAGS_WARN} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $<
+
+# Includes generated by each compilation cover the optional server modules too.
+RRSERVER_DEPFILES := $(rrserver_real_objs:.o=.d) $(wildcard $(BUILD_DIR)/rrserver/*.d)
+-include $(sort $(RRSERVER_DEPFILES))
+extra_clean += $(RRSERVER_DEPFILES)
