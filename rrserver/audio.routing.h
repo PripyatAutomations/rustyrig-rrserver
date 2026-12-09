@@ -93,6 +93,14 @@ const char *rrserver_audio_card_profile_setting(const char *setting_key);
 typedef void (*rrserver_audio_card_visit_fn)(const char *name, bool selected, const char *profile, void *userdata);
 void rrserver_audio_card_foreach(rrserver_audio_card_visit_fn visit, void *userdata);
 bool rrserver_audio_routing_document_validate(const char *text, char *error, size_t error_size);
+/* Explicit detector instances consume the rig's 16 kHz RX pre-gain tap.
+ * Time is monotonic microseconds; a missing/stale source invalidates DETECT.
+ * No function here requests or grants transmitter keying. */
+bool rrserver_audio_routing_tone_demand(const char *rig_uuid);
+void rrserver_audio_routing_tone_feed(const char *rig_uuid, const int16_t *pcm, size_t frames,
+                                      unsigned channels, gint64 now_us);
+bool rrserver_audio_routing_tone_status(const char *id, gint64 now_us, bool *valid, bool *detected);
+void rrserver_audio_routing_tone_reset(const char *rig_uuid);
 const void *rrserver_audio_routing_process(const void *pcm, size_t bytes, unsigned gain_percent);
 /* Missing row => configured initial routing; saved row always overrides it.
  * INVALID and DB_ERROR are reported, not silently treated as defaults. */

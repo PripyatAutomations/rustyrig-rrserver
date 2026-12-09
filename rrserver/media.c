@@ -75,6 +75,10 @@ static bool media_always_record(const struct rr_mediachan *channel) {
 // subscribers. Neither discovery nor always-recording may claim idle hardware.
 bool rrserver_media_rx_requested(rr_server_rig_t *radio) {
    if (!radio || !rr_server_rig_backend(radio)) return false;
+   if (rrserver_audio_routing_tone_demand(rr_server_rig_id(radio)) &&
+       rrserver_audio_routing_current_rig(rr_server_rig_id(radio)).capture_to_rx) {
+      return true;
+   }
    if (rrserver_serial_rx_demand(radio)) {
       return true;
    }
@@ -1144,6 +1148,23 @@ static void server_audio_dispatch(rr_server_rig_t *radio, const void *samples, s
       }
    }
 }
+/* Run one detector tap at the shared 16 kHz RX clock before per-branch
+ * listening/network gains. Never run once per subscriber or codec. */
+static void server_audio_tone_tap(const int16_t *stereo, size_t frames, void *userdata) {
+   rr_server_audio_host_t *host = userdata;
+   if (!host || !host->radio || !stereo || frames != 320) {
+      return;
+   }
+   const char *uuid = rr_server_rig_id(host->radio);
+   if (!rrserver_audio_routing_tone_demand(uuid)) {
+      return;
+   }
+   if (!rrserver_audio_routing_current_rig(uuid).capture_to_rx) {
+      rrserver_audio_routing_tone_reset(uuid);
+      return;
+   }
+   rrserver_audio_routing_tone_feed(uuid, stereo, frames, 2, g_get_monotonic_time());
+}
 static void server_audio_render(const int16_t *stereo, size_t frames, void *userdata) {
    rr_server_audio_host_t *host = userdata;
    /* The shared mixer has a fixed 20 ms block at 16 kHz. */
@@ -1311,6 +1332,7 @@ static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *rad
       host->sink_fd = -1;
       g_mutex_init(&host->sink_lock);
       host->engine = rr_audio_engine_new(server_audio_render, host);
+      rr_audio_engine_set_pre_gain_tap(host->engine, server_audio_tone_tap, host);
       host->transport_mix = rr_audio_engine_new(server_audio_transport_output, host);
       host->aux_mix = rr_audio_engine_new(server_audio_aux_output, host);
       host->rx_hq = rr_audio_engine_new_rate(host->hq_rate, server_audio_rx_hq_output, host);
@@ -1538,6 +1560,7 @@ void rrserver_media_rx_pcm(rr_server_rig_t *radio, const void *samples, size_t l
    }
    /* Compatibility for mixer construction failure or explicitly disabled
     * engine mode: still apply the shared graph's RX branch policy. */
+   rrserver_audio_routing_tone_feed(rr_server_rig_id(radio), samples, len / sizeof(int16_t), 1, g_get_monotonic_time());
    server_audio_dispatch(radio, samples, len);
 }
 void rrserver_media_audio_attach_rig(rr_server_rig_t *radio) {
@@ -1571,6 +1594,7 @@ void rrserver_media_audio_detach_rig(rr_server_rig_t *radio) {
        * radio after this function returns. Never join under global lock. */
       server_audio_host_free(host);
    }
+   rrserver_audio_routing_tone_reset(rr_server_rig_id(radio));
 }
 void rrserver_media_audio_shutdown(void) {
    if (server_script_sources) {
@@ -1601,6 +1625,7 @@ void rrserver_media_audio_shutdown(void) {
    if (detached) {
       g_hash_table_destroy(detached);
    }
+   rrserver_audio_routing_tone_reset(NULL);
 }
 
 /* Runtime adapter for rx.codec: fwdsp decoder PCM enters the server

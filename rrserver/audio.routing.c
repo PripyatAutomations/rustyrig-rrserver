@@ -7,6 +7,7 @@
 #include "build_config.h"
 #endif
 #include "audio.routing.h"
+#include <librustyrig/audio.processors.h>
 #include <librustyaxe/core.h>
 #include <glib.h>
 #include <string.h>
@@ -28,6 +29,129 @@ extern struct GlobalState rig;
  * No graph allocations, SQL or GTK in a PCM callback. */
 static GMutex route_lock;
 static rr_audio_route_document_t *route_doc;
+
+/* Detector DSP state has its own lock; an analysis window must never hold
+ * the routing document lock. Instances are allocated/configured only when
+ * an administrator applies the graph. Unchanged rows retain their state. */
+typedef struct {
+   rr_audio_route_tone_t config;
+   rr_audio_tone_detector_t dsp;
+   gint64 last_us;
+} tone_runtime_t;
+static GMutex tone_lock;
+static tone_runtime_t *tones[RR_AUDIO_ROUTE_MAX_TONES];
+static bool tone_same(const rr_audio_route_tone_t *a, const rr_audio_route_tone_t *b) {
+   return !strcmp(a->id, b->id) && !g_ascii_strcasecmp(a->source_rig, b->source_rig) &&
+          a->frequency_hz == b->frequency_hz && a->threshold_dbfs == b->threshold_dbfs &&
+          a->tolerance_hz == b->tolerance_hz && a->purity == b->purity;
+}
+static bool tone_stage(const rr_audio_route_document_t *doc, tone_runtime_t **next) {
+   for (unsigned i = 0; i < doc->tone_count; i++) {
+      next[i] = g_new0(tone_runtime_t, 1);
+      next[i]->config = doc->tones[i];
+      if (!rr_audio_tone_detector_set(&next[i]->dsp, 16000, doc->tones[i].frequency_hz,
+                                    doc->tones[i].tolerance_hz, doc->tones[i].threshold_dbfs, doc->tones[i].purity)) {
+         for (unsigned j = 0; j <= i; j++) {
+            g_free(next[j]);
+         }
+         return false;
+      }
+   }
+   return true;
+}
+static void tone_commit(tone_runtime_t **next) {
+   g_mutex_lock(&tone_lock);
+   for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES && next[i]; i++) {
+      for (unsigned j = 0; j < RR_AUDIO_ROUTE_MAX_TONES; j++) {
+         if (tones[j] && tone_same(&tones[j]->config, &next[i]->config)) {
+            g_free(next[i]);
+            next[i] = tones[j];
+            tones[j] = NULL;
+            break;
+         }
+      }
+   }
+   for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES; i++) {
+      g_free(tones[i]);
+      tones[i] = next[i];
+   }
+   g_mutex_unlock(&tone_lock);
+}
+bool rrserver_audio_routing_tone_demand(const char *uuid) {
+   if (!uuid || !*uuid) {
+      return false;
+   }
+   bool demand = false;
+   g_mutex_lock(&tone_lock);
+   for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES && !demand; i++) {
+      demand = tones[i] && !g_ascii_strcasecmp(tones[i]->config.source_rig, uuid);
+   }
+   g_mutex_unlock(&tone_lock);
+   return demand;
+}
+void rrserver_audio_routing_tone_reset(const char *uuid) {
+   g_mutex_lock(&tone_lock);
+   for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES; i++) {
+      tone_runtime_t *t = tones[i];
+      if (t && (!uuid || !g_ascii_strcasecmp(t->config.source_rig, uuid))) {
+         rr_audio_tone_detector_reset(&t->dsp);
+         t->last_us = 0;
+      }
+   }
+   g_mutex_unlock(&tone_lock);
+}
+void rrserver_audio_routing_tone_feed(const char *uuid, const int16_t *pcm, size_t frames,
+                                      unsigned channels, gint64 now_us) {
+   if (!uuid || !*uuid || !pcm || !frames || (channels != 1 && channels != 2) ||
+       frames > SIZE_MAX / channels || now_us <= 0) {
+      return;
+   }
+   g_mutex_lock(&tone_lock);
+   for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES; i++) {
+      tone_runtime_t *t = tones[i];
+      if (!t || g_ascii_strcasecmp(t->config.source_rig, uuid)) {
+         continue;
+      }
+      if (t->last_us && (now_us < t->last_us || now_us - t->last_us > 100000)) {
+         rr_audio_tone_detector_reset(&t->dsp);
+      }
+      for (size_t offset = 0; offset < frames;) {
+         float mono[320];
+         size_t n = MIN(frames - offset, G_N_ELEMENTS(mono));
+         for (size_t k = 0; k < n; k++) {
+            size_t at = (offset + k) * channels;
+            mono[k] = channels == 1 ? pcm[at] / 32768.f : ((int32_t)pcm[at] + pcm[at + 1]) / 65536.f;
+         }
+         rr_audio_tone_detector_process(&t->dsp, mono, n);
+         offset += n;
+      }
+      t->last_us = now_us;
+   }
+   g_mutex_unlock(&tone_lock);
+}
+bool rrserver_audio_routing_tone_status(const char *id, gint64 now_us, bool *valid, bool *detected) {
+   if (!valid || !detected) {
+      return false;
+   }
+   *valid = *detected = false;
+   if (!id || !*id || now_us <= 0) {
+      return false;
+   }
+   bool found = false;
+   g_mutex_lock(&tone_lock);
+   for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES; i++) {
+      const tone_runtime_t *t = tones[i];
+      if (t && !strcmp(t->config.id, id)) {
+         found = true;
+         *valid = t->dsp.valid && t->last_us > 0 && now_us >= t->last_us && now_us - t->last_us <= 100000;
+         *detected = *valid && t->dsp.detected;
+         break;
+      }
+   }
+   g_mutex_unlock(&tone_lock);
+   return found;
+}
+
 typedef struct {
    bool selected;
    char profile[256];
@@ -289,9 +413,15 @@ bool rrserver_audio_routing_apply(const char *text) {
       g_free(next);
       return false;
    }
+   tone_runtime_t *next_tones[RR_AUDIO_ROUTE_MAX_TONES] = {0};
+   if (!tone_stage(next, next_tones)) {
+      g_free(next);
+      return false;
+   }
    g_mutex_lock(&route_lock);
    rr_audio_route_document_t *old = route_doc;
    route_doc = next;
+   tone_commit(next_tones);
    g_mutex_unlock(&route_lock);
    g_free(old);
    return true;

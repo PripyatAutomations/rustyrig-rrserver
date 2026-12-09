@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 #include <librustyaxe/logger.h>
 /* Standalone headless routing test does not link the full logging runtime.
  * Production Log() lives in librustyaxe and is unchanged. */
@@ -812,7 +813,46 @@ static void rig_delete_graph_test(void) {
    g_free(text);
    g_free(doc);
 }
+static void tone_runtime_test(void) {
+   const char *rig_id = "11111111-1111-1111-1111-111111111111";
+   rr_audio_route_document_t *doc = g_new0(rr_audio_route_document_t, 1);
+   rr_audio_route_document_init(doc);
+   doc->tone_count = 1;
+   doc->tones[0] = (rr_audio_route_tone_t){.id = "cw", .frequency_hz = 2600.f,
+      .threshold_dbfs = -40.f, .tolerance_hz = 50.f, .purity = .65f};
+   g_strlcpy(doc->tones[0].source_rig, rig_id, sizeof(doc->tones[0].source_rig));
+   char *snapshot = rr_audio_route_document_format(doc);
+   assert(snapshot && rrserver_audio_routing_apply(snapshot));
+   assert(rrserver_audio_routing_tone_demand(rig_id));
+   bool valid = true, high = true;
+   gint64 ts = 1000000;
+   assert(rrserver_audio_routing_tone_status("cw", ts, &valid, &high) && !valid && !high);
+   int16_t pcm[320];
+   for (unsigned block = 0; block < 8; block++) {
+      for (unsigned i = 0; i < 320; i++) {
+         pcm[i] = (int16_t)(6000. * sin(6.283185307179586 * 2600. * (block * 320 + i) / 16000.));
+      }
+      rrserver_audio_routing_tone_feed(rig_id, pcm, 320, 1, ts);
+      ts += 20000;
+   }
+   assert(rrserver_audio_routing_tone_status("cw", ts, &valid, &high) && valid && high);
+   assert(rrserver_audio_routing_apply(snapshot)); /* layout-only apply preserves state */
+   assert(rrserver_audio_routing_tone_status("cw", ts, &valid, &high) && valid && high);
+   assert(rrserver_audio_routing_tone_status("cw", ts + 100001, &valid, &high) && !valid && !high);
+   rrserver_audio_routing_tone_reset(rig_id);
+   assert(rrserver_audio_routing_tone_status("cw", ts, &valid, &high) && !valid && !high);
+   g_free(snapshot);
+   doc->tones[0].source_rig[0] = 0;
+   snapshot = rr_audio_route_document_format(doc);
+   assert(snapshot && rrserver_audio_routing_apply(snapshot));
+   assert(!rrserver_audio_routing_tone_demand(rig_id));
+   assert(rrserver_audio_routing_tone_status("cw", ts, &valid, &high) && !valid && !high);
+   g_free(snapshot);
+   g_free(doc);
+   assert(rrserver_audio_routing_apply(rrserver_audio_routing_default()));
+}
 int main(void) {
+   tone_runtime_test();
    virtual_sound_devices_test();
    new_rig_default_chain_test();
    rig_delete_graph_test();
