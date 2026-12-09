@@ -88,7 +88,7 @@ run_dir() {
     found=1
     if [[ $SKIP_CODECS == 1 ]]; then
       case "$t" in
-        */test_codec*.sh|*/test_gtk_codec_picker.sh|fwdsp/tests/test_switching.sh|fwdsp/tests/test_video.sh|fwdsp/tests/test_startup_stdout.sh|fwdsp/tests/test_recording_names.sh)
+        */test_codec*.sh|*/test_gtk_codec_picker.sh)
           echo "SKIP (--skip-codecs): $t"; continue ;;
       esac
     fi
@@ -103,26 +103,16 @@ run_suite() {
   local suite="$1"
   case "$suite" in
     libfwdspmgr) echo 'DSP manager tests belong to librustyrig' >&2; return 1 ;;
-    rrbridge)    run_dir "$suite" rrbridge/tests ;;
+    rrbridge)    echo 'Run bridge tests in rustyrig-rrbridge' >&2; return 1 ;;
     fwdsp)       echo 'Run make test-worker in the librustyrig checkout' >&2; return 1 ;;
-    librrprotocol) run_dir "$suite" librrprotocol/tests ;;
+    librrprotocol) echo 'Run protocol tests in librrprotocol' >&2; return 1 ;;
     rrclient)    echo 'Run client tests in rustyrig-client' >&2; return 1 ;;
     rrserver)    run_dir "$suite" rrserver/tests ;;
     selftest)    run_dir "$suite" tests/selftest ;;
     packaging)   run_dir "$suite" packaging/tests ;;
-    librustyirc) run_dir "$suite" librustyaxe/librustyirc ;;
-    librustyaxe) run_dir "$suite" librustyaxe/tests ;;
-    www)
-      local failed=0 test found=0
-      for test in www/tests/*.js; do
-        [[ -f "$test" ]] || continue
-        found=1
-        run_test node "$test" || failed=1
-      done
-      if [[ $found == 0 ]]; then
-        echo "SKIP: no browser tests installed (www was removed)"
-      fi
-      return "$failed" ;;
+    librustyirc) echo 'Run IRC tests in librustyaxe/librustyirc' >&2; return 1 ;;
+    librustyaxe) echo 'Run library tests in librustyaxe' >&2; return 1 ;;
+    www) echo 'Web UI tests belong to the separate web UI repository' >&2; return 1 ;;
     *) echo "Unknown test suite: $suite" >&2; return 1 ;;
   esac
 }
