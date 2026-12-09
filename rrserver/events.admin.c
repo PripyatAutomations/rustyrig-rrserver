@@ -3721,6 +3721,22 @@ static void admin_rig_delete(rrconn_t *client, dict *request) {
    g_free(doc);
    g_free(old);
 }
+/* Browser replies are scoped to the requested room and do not get confused
+ * with the Admin tab's independently selected server. */
+static void admin_room_browser_reply(rrconn_t *client, const char *action,
+                                     const char *room, const char *message) {
+   dict *row = dict_new();
+   if (!row) {
+      return;
+   }
+   dict_add(row, "room", room ? room : "");
+   if (message) {
+      dict_add(row, "message", message);
+   }
+   rrserver_admin_send(client, "room-browser", action, row);
+   dict_free(row);
+}
+
 static void rrserver_handle_admin_cmd(const char *event, const char *data, rrconn_t *client, void *user) {
    (void)event;
    (void)user;
@@ -4063,6 +4079,46 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
       return;
    }
    bool authorized = admin_actor_has_priv(client, "admin|owner");
+   bool browser_ban = !strcmp(action, "room-browser-ban");
+   bool browser_purge = !strcmp(action, "room-browser-purge");
+   bool browser_list = !strcmp(action, "room-browser-list");
+
+   /* The browser sends these only to the directly connected owner. Never
+    * apply a destructive operation to the local server through a relay. */
+   if (browser_ban || browser_purge || browser_list) {
+      const char *room = dict_get(request, "talk.target", "");
+      if (browser_list) {
+         admin_room_browser_reply(client, "list-begin", "", NULL);
+         if (authorized && !rr_relay_remote_for(client) && masterdb) {
+            sqlite3_stmt *st = NULL;
+            if (sqlite3_prepare_v2(masterdb,
+                "SELECT name, topic FROM rooms WHERE deleted=1 ORDER BY name;", -1, &st, NULL) == SQLITE_OK) {
+               while (sqlite3_step(st) == SQLITE_ROW) {
+                  dict *row = dict_new();
+                  if (!row) {
+                     break;
+                  }
+                  const char *name = (const char *)sqlite3_column_text(st, 0);
+                  const char *topic = (const char *)sqlite3_column_text(st, 1);
+                  dict_add(row, "room", name ? name : "");
+                  dict_add(row, "topic", topic ? topic : "");
+                  rrserver_admin_send(client, "room-browser", "list-row", row);
+                  dict_free(row);
+               }
+            }
+            sqlite3_finalize(st);
+         }
+         admin_room_browser_reply(client, "list-end", "", NULL);
+         dict_free(request);
+         return;
+      }
+      if (!authorized || rr_relay_remote_for(client)) {
+         admin_room_browser_reply(client, "error", room,
+             "Admin or owner privileges on the directly connected room owner are required.");
+         dict_free(request);
+         return;
+      }
+   }
 
    if (!authorized) {
       ws_send_error(client, "Admin privileges required (remote: remote-admin plus admin or owner grant)");
@@ -4552,17 +4608,25 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
       return;
    }
 
-   if (!strcmp(action, "room-purge-one")) {
+   if (!strcmp(action, "room-purge-one") || browser_purge) {
       const char *room = dict_get(request, "talk.target", "");
       const char *confirmation = dict_get(request, "talk.data", "");
       bool exists = false, deleted = false;
       if (!room || !*room || !masterdb || !db_room_status(masterdb, room, &exists, &deleted) || !exists || !deleted) {
-         ws_send_error(client, "Only an existing banned room can be permanently deleted");
+         if (browser_purge) {
+            admin_room_browser_reply(client, "error", room, "Only an existing banned room can be permanently deleted");
+         } else {
+            ws_send_error(client, "Only an existing banned room can be permanently deleted");
+         }
          dict_free(request);
          return;
       }
       if (strcmp(confirmation, room)) {
-         ws_send_error(client, "Confirm permanent deletion with the exact room name");
+         if (browser_purge) {
+            admin_room_browser_reply(client, "error", room, "Confirm permanent deletion with the exact room name");
+         } else {
+            ws_send_error(client, "Confirm permanent deletion with the exact room name");
+         }
          dict_free(request);
          return;
       }
@@ -4587,9 +4651,16 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
          ok = sqlite3_exec(masterdb, "RELEASE room_purge_one;", NULL, NULL, NULL) == SQLITE_OK;
       if (!ok) {
          sqlite3_exec(masterdb, "ROLLBACK TO room_purge_one; RELEASE room_purge_one;", NULL, NULL, NULL);
-         ws_send_error(client, "Permanent room deletion failed; no changes committed");
+         if (browser_purge) {
+            admin_room_browser_reply(client, "error", room, "Permanent room deletion failed; no changes committed");
+         } else {
+            ws_send_error(client, "Permanent room deletion failed; no changes committed");
+         }
       } else {
          Log(LOG_AUDIT, "admin", "%s permanently deleted banned room %s", client->chatname, room);
+         if (browser_purge) {
+            admin_room_browser_reply(client, "purged", room, NULL);
+         }
          rrserver_admin_send(client, "rooms", "changed", NULL);
       }
       dict_free(request);
@@ -4638,7 +4709,7 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
       return;
    }
 
-   if (!strcmp(action, "room-remove")) {
+   if (!strcmp(action, "room-remove") || browser_ban) {
       const char *room = dict_get(request, "talk.target", "");
       bool exists, deleted;
 
@@ -4651,7 +4722,7 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
             dict_add(removal, "talk.user", client->chatname);
             dict_add_ulong(removal, "msg.ts", now);
             dict_add(removal, "talk.room", room);
-            dict_add(removal, "talk.action", "admin-remove");
+            dict_add(removal, "talk.action", browser_ban ? "browser-remove" : "admin-remove");
             dict_add_bool(removal, "talk.force", false);
             dict_add_bool(removal, "talk.history", false);
             const char *token = dict_get(request, "talk.data", "");
@@ -4663,7 +4734,11 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
             rrserver_handle_room_delete("room.delete", json, client, NULL);
             free(json);
             dict_free(removal);
+         } else if (browser_ban) {
+            admin_room_browser_reply(client, "error", room, "Unable to allocate room removal");
          }
+      } else if (browser_ban) {
+         admin_room_browser_reply(client, "error", room, "Room is unavailable for removal");
       } else {
          ws_send_error(client, "Room is unavailable for removal");
       }
