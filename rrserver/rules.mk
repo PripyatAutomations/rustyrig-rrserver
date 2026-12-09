@@ -31,12 +31,10 @@ rrserver_objs += cfg.files.o files.o objects.o serial.o gps.o hardware.o hardwar
 bins += ${rrserver}
 
 rrserver_headers += $(wildcard rrserver/*.h)
-rrserver_src = $(addprefix rrserver/,$(patsubst %.o,%.c,$(filter-out rrscript/host.o rrscript/sequence.bindings.o rrscript/audio.bindings.o graph.logic.o graph.control.o graph.audio-engine.o gpio.host.o,$(rrserver_objs))))
+rrserver_src = $(addprefix rrserver/,$(patsubst %.o,%.c,$(filter-out graph.logic.o graph.control.o gpio.host.o,$(rrserver_objs))))
 
 rrserver_objs += acl.o
 # Shared graph topology, validation and profile restore are linked from librustyrig.
-# Retain the independent PCM engine until its divergent copies are reconciled.
-rrserver_objs += graph.audio-engine.o # Shared headless client/server PCM mixer and SRC
 rrserver_objs += amp.o			# Support for amplifiers and their control
 rrserver_objs += atu.o			# Support for auto-tuners and their control
 #rrserver_objs += au.o			 # core abstractions
@@ -174,7 +172,7 @@ RRSERVER_SCRIPT_SDK_READY := $(shell pkg-config --exists librustyscript && echo 
 endif
 ifeq ($(RRSERVER_SCRIPT_SDK_READY),yes)
 rrserver_objs += script.o
-rrserver_objs += rrscript/host.o rrscript/sequence.bindings.o rrscript/audio.bindings.o
+# RustyScript host and common bindings are supplied by librustyrig.
 CFLAGS_RRSERVER += -DRR_HAVE_RUSTYSCRIPT $(shell pkg-config --cflags librustyscript 2>/dev/null)
 RRSERVER_SCRIPT_LIBS := $(shell pkg-config --libs librustyscript 2>/dev/null)
 # Check the actual linked runtime, not just the existence of librustyscript.pc.
@@ -186,23 +184,9 @@ rrserver-rustyscript-link-check:
 	   echo 'ERROR: librustyscript runtime link failed; reinstall rebuilt librustyscript1 and librustyscript-dev'; \
 	   echo 'pkg-config libs:'; pkg-config --libs librustyscript; exit 1; }
 bin/rrserver: rrserver-rustyscript-link-check
-${BUILD_DIR}/rrserver/rrscript/audio.bindings.o: rrscript/audio.bindings.c inc/rrscript/audio.h ${BUILD_HEADERS}
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRSERVER) $(CFLAGS) $(CFLAGS_WARN) -o $@ -c $< || exit 2
-${BUILD_DIR}/rrserver/rrscript/sequence.bindings.o: rrscript/sequence.bindings.c inc/rrscript/sequence.h ${BUILD_HEADERS}
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRSERVER) $(CFLAGS) $(CFLAGS_WARN) -o $@ -c $< || exit 2
-${BUILD_DIR}/rrserver/rrscript/host.o: rrscript/host.c inc/rrscript/host.h ${BUILD_HEADERS}
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRSERVER) $(CFLAGS) $(CFLAGS_WARN) $(shell pkg-config --cflags libcurl) -o $@ -c $< || exit 2
 else
 $(error Installed librustyscript development package required for shared control graph)
 endif
-
-# The PCM engine remains local pending reconciliation with the client engine.
-${BUILD_DIR}/rrserver/graph.audio-engine.o: rrclient/audio.engine.c inc/rrclient/audio.engine.h
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRSERVER) $(CFLAGS) $(CFLAGS_WARN) -o $@ -c $<
 
 rrserver_real_objs := $(foreach x, ${rrserver_objs}, ${BUILD_DIR}/rrserver/${x})
 extra_clean += ${rrserver_real_objs}
