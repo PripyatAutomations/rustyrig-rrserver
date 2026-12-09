@@ -1,0 +1,61 @@
+name: Native server integration build
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/native-server-build.yml'
+      - 'rrserver/**'
+      - 'GNUmakefile'
+      - 'CHANGELOG'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    container: debian:testing
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      DEB_BUILD_OPTIONS: parallel=2
+      RRPK_SOURCES_UPDATED: '1'
+      WITH_SSTV: 'no'
+    steps:
+      - name: Bootstrap build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git bash make coreutils
+          printf 'APT::Get::Assume-Yes "true";\nAPT::Get::AllowUnauthenticated "false";\n' > /etc/apt/apt.conf.d/99rrpk-ci
+      - name: Check out exact server revision
+        uses: actions/checkout@v4
+        with:
+          path: server-under-test
+          persist-credentials: false
+      - name: Fetch rrpk build orchestration
+        run: |
+          git clone --depth 1 --branch master https://github.com/PripyatAutomations/rrpk.git rrpk
+          cd rrpk
+          ./tools/update-all.sh --with-server -j2
+          rm -rf src/rustyrig-rrserver
+          cp -a ../server-under-test src/rustyrig-rrserver
+          git -C src/rustyrig-rrserver rev-parse HEAD
+      - name: Install native server dependencies
+        run: cd rrpk && ./install-deps.sh --with-server -j2
+      - name: Build server and shared Debian packages
+        run: cd rrpk && ./packaging/build-debs.sh --with-server -j2
+      - name: Verify server artifacts and changelog
+        run: |
+          dpkg-parsechangelog -l server-under-test/CHANGELOG -S Version
+          find rrpk/deb -name 'rustyrig-server*.deb' -print -quit | grep -q .
+          for file in rrpk/deb/rustyrig-server*.deb; do dpkg-deb --info "$file" >/dev/null; done
+      - name: Run headless server routing regression
+        run: |
+          pkg-config --exists librustyrig glib-2.0
+          cd rrpk/src/rustyrig-rrserver
+          bash rrserver/tests/test_audio_routing.sh
