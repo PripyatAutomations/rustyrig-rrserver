@@ -30,7 +30,7 @@
 #include <librrprotocol/ws.mediachan.h>
 #include <librustyaxe/transport.h>
 #include <librustyaxe/json.h>
-#include <rustyrig/inventory.delta.h>
+#include <librustyrig/inventory.delta.h>
 
 extern struct GlobalState rig;
 
