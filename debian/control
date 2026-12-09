@@ -12,7 +12,7 @@ Build-Depends:
  librustyaxe-dev (>= 0.2.7),
  librustyrig-dev (>= 1.1.3),
  librustyscript-dev,
- librrprotocol-dev (>= 0.2.0-1),
+ librrprotocol-dev (>= 0.2.6-1),
  librustyirc-dev (>= 0.2.6),
  libcurl4-openssl-dev,
  libflac-dev,
