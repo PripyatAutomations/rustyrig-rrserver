@@ -583,6 +583,10 @@ static void rrserver_room_join_check(const char *event, const void *data, size_t
 
 static void room_browser_remove_reply(rrconn_t *client, const char *action,
                                       const char *room, const char *message) {
+#ifdef USE_SQLITE
+   if (!client || !client->authenticated) {
+      return;
+   }
    dict *row = dict_new();
    if (!row) {
       return;
@@ -593,6 +597,10 @@ static void room_browser_remove_reply(rrconn_t *client, const char *action,
    }
    rrserver_admin_send(client, "room-browser", action, row);
    dict_free(row);
+#else
+   (void)action;
+   rrserver_send_target_error(client, room, "%s", message ? message : "Room administration requires SQLite");
+#endif
 }
 
 /* Validate session-bound confirmation before removing room metadata/history. */
