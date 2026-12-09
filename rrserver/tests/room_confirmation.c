@@ -9,6 +9,7 @@ time_t now;
 bool dying, restarting;
 struct GlobalState rig;
 static int errors, notices;
+static char browser_action[32], browser_token[32];
 /* Isolated server session boundary. Room deletion stays on the real
  * events.rooms + SQLite path; no network peers are attached. */
 http_user_t http_users[HTTP_MAX_USERS];
@@ -39,7 +40,14 @@ bool ws_client_part_room(rrconn_t *client, const char *room) {
 }
 bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *message, int opcode) {
    (void)sender;
-   (void)message;
+   if (message && !strcmp(dict_get(message, "talk.target", ""), "room-browser")) {
+      snprintf(browser_action, sizeof(browser_action), "%s", dict_get(message, "talk.action", ""));
+      dict *row = json2dict(dict_get(message, "talk.data", "{}"));
+      if (row) {
+         snprintf(browser_token, sizeof(browser_token), "%s", dict_get(row, "confirmation", ""));
+         dict_free(row);
+      }
+   }
    return dest && opcode == WEBSOCKET_OP_TEXT;
 }
 
@@ -65,9 +73,12 @@ bool rrserver_rig_room_configured(const char *room) {
    return false;
 }
 
-static void remove_room(rrconn_t *client, const char *token) {
+static void remove_room_action(rrconn_t *client, const char *token, bool browser) {
    dict *d = dict_new();
    dict_add(d, "talk.room", "#expiry");
+   if (browser) {
+      dict_add(d, "talk.action", "browser-remove");
+   }
 
    if (token) {
       dict_add(d, "talk.confirmation", token);
@@ -76,6 +87,10 @@ static void remove_room(rrconn_t *client, const char *token) {
    rrserver_handle_room_delete("room.delete", json, client, NULL);
    free(json);
    dict_free(d);
+}
+
+static void remove_room(rrconn_t *client, const char *token) {
+   remove_room_action(client, token, false);
 }
 
 int main(void) {
@@ -113,6 +128,18 @@ int main(void) {
    client.authenticated = false;
    remove_room(&client, NULL);
    assert(errors == 4 && notices == 2);
+   client.authenticated = true;
+   http_users[1].privs[0] = '\0';
+   remove_room_action(&client, NULL, true);
+   assert(!strcmp(browser_action, "error"));
+   assert(db_room_status(masterdb, "#expiry", &exists, &deleted) && exists && !deleted);
+   snprintf(http_users[1].privs, sizeof(http_users[1].privs), "admin");
+   remove_room_action(&client, NULL, true);
+   assert(!strcmp(browser_action, "confirm") && strlen(browser_token) == 6);
+   snprintf(token, sizeof(token), "%.6s", browser_token);
+   remove_room_action(&client, token, true);
+   assert(!strcmp(browser_action, "banned"));
+   assert(db_room_status(masterdb, "#expiry", &exists, &deleted) && exists && deleted);
    sqlite3_close(masterdb);
    puts("PASS: room confirmations expire, reject reauthenticated sessions, clear on close, and require authentication");
 }
