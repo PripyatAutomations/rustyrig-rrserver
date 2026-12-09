@@ -1,0 +1,35 @@
+RustyRig quickstart — documentation compatibility pointer
+======================================================
+
+This file was an independently maintained installation walkthrough. Its
+legacy examples referenced protocol v1 and manual dependency checkout
+steps that no longer match the current repositories. For the accurate,
+maintained instructions use these sources instead:
+
+  ../QUICKSTART.txt
+       Current install, first login, station setup and client connection
+
+  SERVER_SETUP.md
+       Linux rrserver + GTK client, server-side audio backend details
+
+  server-setup-quickstart.md
+       Script-driven first-run server configuration wizard
+
+  ../TROUBLESHOOTING.md
+       Diagnostic bundles, logging and common failures
+
+  https://github.com/PripyatAutomations/rrpk/blob/master/README.txt
+       Official rrpk packaging toolkit installation frontend
+
+  https://github.com/PripyatAutomations/librrprotocol/blob/main/doc/wire-v2.md
+       Current v2 protocol capabilities and rolling upgrade limitations
+
+The current librrprotocol wire schema declares major version 2 and
+WebSocket subprotocol rustyrig.v2. v1 peers cannot connect to v2 peers.
+Version-specific optional features require negotiation. The GTK and
+terminal clients are the current native interfaces; browser WebUI
+protocol-v2 parity remains under verification.
+
+This pointer is retained for existing links and will become a redirect
+when the documentation is moved to the future rustyrig-doc repository.
+Do not copy the removed historical commands into installation guides.

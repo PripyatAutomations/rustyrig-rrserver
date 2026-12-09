@@ -1,0 +1,187 @@
+Template: rustyrig-server/run-mode
+Type: select
+Choices-C: system, desktop
+Choices: Dedicated rustyrig system service, Logged-in desktop user's audio session
+Default: system
+Description: How should rrserver run?
+ Use the dedicated rustyrig account for unattended/headless service.
+ Select desktop to run rrserver as your usual Linux login, with direct access
+ to that user's PipeWire/PulseAudio and D-Bus session. Works on Devuan
+ (SysVinit/XDG desktop autostart) and on systemd-based distributions.
+ .
+ Only one mode can run at a time. Switching modes preserves the server
+ database and TLS identity but changes ownership of the server state.
+
+Template: rustyrig-server/desktop-user
+Type: string
+Default:
+Description: Login username whose audio session should run rrserver:
+ Enter an existing regular local username (not root or rustyrig). The server
+ starts inside that user's desktop session at login, not as a boot-time
+ system service. Audio access requires their PipeWire/PulseAudio session to be
+ running. Do not choose an untrusted account: it will own the server's private
+ database and signing keys.
+
+Template: rustyrig-server/run-mode-pending
+Type: boolean
+Default: false
+Description: Pending server run-mode selection (internal)
+ An explicit new-install or reconfigure choice is applied by postinst.
+
+Template: rustyrig-server/admin-password
+Type: password
+Default:
+Description: Password for the RustyRig admin account:
+ Choose the password used to log in as the RustyRig admin user.  This is
+ required when creating a new server database.  An existing database is not
+ changed during upgrades.
+
+Template: rustyrig-server/enable-guest
+Type: boolean
+Default: false
+Description: Enable the shared guest account?
+ The shipped guest permissions allow receive audio and chat only. You must
+ choose a separate guest password if enabling this account. Enable this if you want
+ shared guest access to your LAN/VPN station.
+ .
+ The account is disabled by default. This choice applies only when creating
+ a new server database; existing accounts are preserved during upgrades.
+
+Template: rustyrig/admin-users
+Type: string
+Default:
+Description: Local users to add to the rradmin group:
+ Enter existing local usernames separated by spaces. Members can read,
+ modify and delete RustyRig logs and maintain its SQLite databases.
+ Leave empty to add nobody. Existing group members are retained.
+ Users must log in again after being added to the group.
+
+Template: rustyrig/serial-users
+Type: string
+Default:
+Description: Local users to add to the rruser device-access group:
+ Enter existing local usernames separated by spaces. Members can open
+ RustyRig virtual serial ports (including CAT and GPS) created by rrclient.
+ This is separate from rradmin and does not grant administrative permissions.
+ Leave empty to add nobody. Existing memberships are preserved.
+ Members must log out and back in for new group access.
+
+Template: rustyrig-server/hardware-groups
+Type: multiselect
+Choices-C: dialout, audio, video, plugdev
+Choices: dialout — serial CAT/PTT/USB-serial ports, audio — direct ALSA sound cards, video — video capture devices, plugdev — USB SDR and other udev-authorized devices
+Default: dialout, audio, video, plugdev
+Description: Hardware groups for the selected rrserver runtime user:
+ In dedicated mode these permissions apply to the rustyrig system account.
+ In desktop-session mode they apply to the chosen login user running rrserver.
+ They do not change which user rrclient uses.
+ Each checkbox describes the group and hardware access it provides.
+ .
+ These groups can grant direct access to physical hardware. Only groups
+ that already exist on this machine are used; actual permissions also
+ depend on udev rules. Existing supplementary memberships are retained
+ when a group is not selected.
+
+Template: rustyrig-server/hardware-groups-pending
+Type: boolean
+Default: false
+Description: Pending service hardware-group update (internal)
+ This flag applies an explicitly confirmed group selection at package
+ configuration time, not on unrelated upgrades.
+
+Template: rustyrig-server/allow-remote-admin
+Type: boolean
+Default: false
+Description: Allow selected users from linked RustyRig servers to administer this server?
+ Default is no. This grants privileged remote administration only to
+ explicitly listed authenticated user@site identities after their origin
+ server has been securely enrolled and verified. It does not enroll or trust
+ a server certificate. This applies only to a new database.
+
+Template: rustyrig-server/remote-admin-subjects
+Type: string
+Default:
+Description: Remote administrator identities (user@site, space separated):
+ Enter one or more usernames qualified by the authoritative RustyRig site
+ name, such as alice@camp. A user need not exist yet: access is effective
+ only after authentication through a trusted, pinned mesh identity.
+ .
+ user@* grants that username access from ANY authenticated remote site and
+ is substantially broader. Prefer explicit user@site identities. No other
+ users receive remote privileges by default.
+
+Template: rustyrig-server/guest-password
+Type: password
+Default:
+Description: Password for the optional RustyRig guest account:
+ Required when the guest account is enabled. Never use a shared default
+ password; choose a distinct secret and distribute it only to intended users.
+
+Template: rustyrig-server/site-domain
+Type: string
+Default:
+Description: RustyRig mesh domain:
+ Enter the shared mesh domain (for example, ham.example.net).
+ All servers in a mesh must use the same domain.
+ Leave empty to retain the existing setting.
+ Changing the domain of an established server changes its TLS identity
+ and requires an explicit rrserver --factory-reset before reuse.
+
+Template: rustyrig-server/site-name
+Type: string
+Default:
+Description: RustyRig node name:
+ Enter the unique station name within the mesh (for example, dsmiia00).
+ The full node identity is station.name.domain.
+ Leave empty to retain the existing setting.
+ Changing the node name of an established server changes its TLS identity
+ and requires an explicit rrserver --factory-reset before reuse.
+
+Template: rustyrig-server/site-call
+Type: string
+Default:
+Description: Station callsign:
+ Enter the public callsign for this station (for example, N0CALL/P).
+ Leave empty to retain the existing setting.
+
+Template: rustyrig-server/site-grid
+Type: string
+Default:
+Description: Station Maidenhead grid square:
+ Enter the station locator (for example, EN31eo).
+ Leave empty to retain the existing setting.
+
+Template: rustyrig-server/site-location
+Type: string
+Default:
+Description: Station location:
+ Enter the public station location, such as City, State, Country, or MOBILE.
+ Leave empty to retain the existing setting.
+
+Template: rustyrig-server/site-description
+Type: string
+Default:
+Description: Station description:
+ Enter a short public description of the station or receiver.
+ Leave empty to retain the existing setting.
+
+Template: rustyrig-server/site-pending
+Type: boolean
+Default: false
+Description: Pending station metadata update (internal)
+ This flag preserves answers between configuration and package installation.
+
+Template: rustyrig-server/site-identity-reset-warning
+Type: note
+Description: Changing the server name or domain requires a factory reset
+ The RustyRig server name and mesh domain are part of its TLS identity and
+ trust-store bindings. Changing either on an established server is not a
+ normal metadata update: the existing identity and peer trust records are
+ tied to the old name.
+ .
+ To use the new identity, explicitly run rrserver --factory-reset and
+ reconfigure the station and trust relationships. Factory reset is
+ destructive: back up any data you need to keep first. This installer will
+ NOT run factory reset automatically.
+ .
+ Until then, clients or mesh peers may reject the changed identity.

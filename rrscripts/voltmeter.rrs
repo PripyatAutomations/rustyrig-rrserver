@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Script-customizable meter face for the real meter.voltage.1 routing sink.
+// Connect a green VALUE output to the block's 0-10 V input in PatchBay.
+// A source must intentionally publish volts; PCM/PTT aren't auto-converted.
+
+void vm_refresh() {
+    auto probe = routing.voltmeter.get(1)
+    if (probe == null || !probe.valid) {
+        ui.set("vm_voltage", "")
+        ui.set("vm_source", "Disconnected / no valid sample")
+        return
+    }
+    ui.set("vm_voltage", string.str(probe.value))
+    ui.set("vm_source", probe.id)
+}
+void vm_open() {
+    ui.destroy("vm_panel")
+    widget rr_ui_window_18 = ui.panel.create("vm_panel", "RackBay 0–10 V Voltmeter")
+    ui.root("vm_panel", "patchbay")
+    ui.size("vm_panel", 255, 115)
+    widget panel = ui.widget.get("vm_panel")
+    widget contents = ui.column.create(panel, "vm_contents")
+    widget voltage = ui.widget.create(contents, "voltmeter", "vm_voltage", "CV")
+    widget source = ui.widget.create(contents, "labeler", "vm_source", "No numeric cable")
+    contents.pack(voltage, dict { expand=true; fill=true; hexpand=true; padding=3; })
+    contents.pack(source, dict { fill=true; hexpand=true; padding=2; })
+    ui.font("vm_source", "Sans 9")
+    ui.show("vm_panel")
+    state.set("vm.open", true)
+    timer.every("vm_refresh", 250)
+    vm_refresh()
+}
+script("/voltmeter", "Show the customizable 0–10 V probe", {
+    vm_open()
+})
+event script.init {
+    // Do not add unwanted meter blocks to a fresh patchbay.
+    state.set("vm.open", false)
+    if (routing.voltmeter.get(1) != null) { vm_open() }
+}
+event client.voltmeter.changed {
+    // Creating a graph probe opens its script-owned face automatically.
+    if (routing.voltmeter.get(1) != null && !state.get("vm.open")) {
+        vm_open()
+    }
+}
+event ui.close {
+    if (event.id == "vm_panel") {
+        state.set("vm.open", false)
+        timer.cancel("vm_refresh")
+    }
+}
+event ui.timer {
+    if (event.id == "vm_refresh") { vm_refresh() }
+}
+event script.fini {
+    timer.cancel("vm_refresh")
+    ui.destroy("vm_panel")
+    // The routing probe and its cable persist after the face is unloaded.
+}

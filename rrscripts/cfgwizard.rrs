@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The wizard is an ordinary client RustyScript. Each page is a separately
+// discovered executable page module. Only server APIs validate and persist changes.
+
+string wz_profile() {
+    return state.get("wz.profile")
+}
+string wz_owner() {
+    return state.get("wz.owner")
+}
+
+void wz_status(string message) {
+    ui.set("wz_status", message)
+    log.info("Setup wizard: " + message)
+}
+
+void wz_label(string parent, string id, string value) {
+    widget rr_ui_auto_15 = ui.widget.create(parent, "label", id, value)
+    ui.wrap(id, true)
+}
+
+void wz_pending(string kind) {
+    state.set("wz.pending", kind)
+    timer.cancel("wz-timeout")
+    if (kind != "") {
+        timer.after("wz-timeout", 30000)
+    }
+}
+
+void wz_page(int index) {
+    auto pages = state.get("wz.pages")
+    if (pages == null) {
+        return
+    }
+    int count = ui.wizard.count(pages)
+    if (index < 0 || index >= count) {
+        return
+    }
+
+    int previous = state.get("wz.page")
+    if (previous >= 0 && previous < count && previous != index) {
+        dict old_page = ui.wizard.at(pages, previous)
+        ui.wizard.signal("leave", old_page.file)
+    }
+    int i = 0
+    while (i < count) {
+        if (i != index) {
+            ui.hide("wz_page_" + string.str(i))
+        }
+        i++
+    }
+
+    dict page = ui.wizard.at(pages, index)
+    ui.show("wz_page_" + string.str(index))
+    state.set("wz.page", index)
+    ui.wizard.signal("enter", page.file)
+    ui.set("wz_position", string.str(index + 1) + " / " +
+        string.str(count) + "   " + page.title)
+    if (index == count - 1) {
+        ui.set("wz_next", "Finish")
+    } else {
+        ui.set("wz_next", "Next")
+    }
+}
+
+void wz_build() {
+    // Discovery returns file descriptors only. Each .rrs is an ordinary
+    // RustyScript module and owns its own controls, events and save flow.
+    auto pages = ui.wizard.entries(state.get("wz.scope"))
+    state.set("wz.pages", pages)
+    int count = ui.wizard.count(pages)
+    if (count == 0) {
+        wz_status("No configuration wizard scripts were found.")
+        return
+    }
+
+    ui.destroy("wz_scroll")
+    widget scroller = ui.widget.create(ui.widget.get("wz_body"), "scroll", "wz_scroll", "")
+    ui.pack("wz_body", scroller, dict { expand=true; fill=true; hexpand=true; vexpand=true; })
+    int i = 0
+    while (i < count) {
+        dict page = ui.wizard.at(pages, i)
+        string root = "wz_page_" + string.str(i)
+        widget rr_ui_auto_81 = ui.widget.create("wz_scroll", "column", root, "")
+        wz_label(root, root + "_title", page.title)
+        ui.text_style(root + "_title", "B")
+        widget rr_ui_auto_84 = ui.widget.create(root, "separator", root + "_heading_space", "")
+        state.set("wz.page.root", root)
+        bool loaded = ui.wizard.module(page.file, true)
+        state.set("wz.page.loaded.p" + string.str(i), loaded)
+        if (!loaded) {
+            wz_label(root, root + "_failed", "Cannot load page script: " + page.file +
+                ". Check the Script Manager or client log.")
+        }
+        i++
+    }
+    state.set("wz.page.root", "")
+    wz_page(0)
+    wz_status("Configuration loaded. Save changes explicitly before advancing.")
+}
+
+void wz_close() {
+    // Unload page handlers before retiring the controller's shared GUI.
+    state.set("wz.active", false)
+    wz_pending("")
+    auto pages = state.get("wz.pages")
+    if (pages != null) {
+        int i = 0
+        while (i < ui.wizard.count(pages)) {
+            dict page = ui.wizard.at(pages, i)
+            if (state.get("wz.page.loaded.p" + string.str(i)) == true) {
+                ui.wizard.module(page.file, false)
+                state.set("wz.page.loaded.p" + string.str(i), false)
+            }
+            i++
+        }
+    }
+    state.set("wz.pages", null)
+    ui.destroy("wz_dialog")
+}
+
+void wz_open(string profile, string scope, string owner) {
+    if (!hotkeys.gui()) {
+        chat.print("The configuration wizard requires the graphical script UI.")
+        return
+    }
+    if (scope == "server" && profile == "") {
+        chat.print("Connect to a RustyRig server first.")
+        return
+    }
+    if (state.get("wz.active") == true && state.get("wz.pending") != "") {
+        wz_status("Wait for the pending server result before reopening.")
+        return
+    }
+
+    wz_close()
+    state.set("wz.profile", profile)
+    state.set("wz.owner", owner)
+    state.set("wz.scope", scope)
+    state.set("wz.active", true)
+    state.set("wz.catalog", null)
+    state.set("wz.graph", "")
+    state.set("wz.graphvalid", false)
+    state.set("wz.pages", null)
+    state.set("wz.page", 0)
+    state.set("wz.rig.count", 0)
+    state.set("wz.device.count", 0)
+    state.set("wz.setting.count", 0)
+    state.set("wz.user.count", 0)
+    state.set("wz.adminvalid", false)
+
+    string title = "Server Configuration — " + profile
+    if (scope == "client") {
+        title = "Client Configuration Wizard"
+    }
+    widget win = ui.window.create("wz_dialog", title)
+    ui.size(win.id, 540, 520)
+    widget body = ui.column.create(win, "wz_body")
+    widget scroll = ui.widget.create(body, "scroll", "wz_scroll", "")
+    body.pack(scroll, dict { expand=true; fill=true; hexpand=true; vexpand=true; })
+    widget nav = ui.row.create(win, "wz_nav")
+    widget back = ui.button.create(nav, "wz_back", "Back")
+    widget position = ui.widget.create(nav, "label", "wz_position", "")
+    widget next = ui.button.create(nav, "wz_next", "Next")
+    nav.pack(back, dict { side="start"; padding=4; })
+    nav.pack(position, dict { expand=true; fill=true; align="center"; })
+    nav.pack(next, dict { side="end"; padding=4; })
+    wz_label("wz_dialog", "wz_status", "Loading current configuration…")
+    win.show()
+
+    if (scope == "client") {
+        wz_build()
+        return
+    }
+
+    wz_pending("catalog")
+    if (!server.config.refresh(profile, owner)) {
+        wz_pending("")
+        wz_status("Unable to request the private server configuration catalog.")
+    }
+}
+
+script("/server-setup", "Open the selected server configuration wizard", {
+    string profile = event.args
+    if (profile == "") {
+        profile = server.config.profile()
+    }
+    wz_open(profile, "server", "")
+})
+
+script("/client-setup", "Open the client configuration wizard", {
+    wz_open("", "client", "")
+})
+
+event client.setup.wizard.open {
+    if (event.scope == "client") {
+        wz_open("", "client", "")
+    } else {
+        string profile = event.profile
+        if (profile == "") {
+            profile = server.config.profile()
+        }
+        string owner = event.owner
+        if (owner == null) {
+            owner = ""
+        }
+        wz_open(profile, "server", owner)
+    }
+}
+
+event script.init {
+    state.set("wz.active", false)
+    state.set("wz.pending", "")
+    state.set("wz.prompt.profile", "")
+    state.set("wz.prompt.last", "")
+}
+
+event script.fini {
+    if (hotkeys.gui()) {
+        wz_close()
+        ui.destroy("wz_prompt")
+    }
+}
+
+event client.server.config.catalog {
+    if (event.action == "status") {
+        if (event.setup_needed && hotkeys.gui() &&
+            state.get("wz.active") != true &&
+            state.get("wz.prompt.last") != event.profile) {
+            state.set("wz.prompt.profile", event.profile)
+            state.set("wz.prompt.last", event.profile)
+            ui.message("wz_prompt", "Set up " + event.profile,
+                "This server has no configured hardware station. Run the setup wizard? You can reopen it with /server-setup.", "yesno")
+        }
+        return
+    }
+
+    if (state.get("wz.active") != true || event.profile != wz_profile() ||
+        (wz_owner() != "" && event.owner != wz_owner())) {
+        return
+    }
+    if (state.get("wz.pending") != "catalog") {
+        return
+    }
+
+    if (event.action == "begin") {
+        state.set("wz.catalog", event)
+        state.set("wz.rig.count", 0)
+        state.set("wz.device.count", 0)
+        state.set("wz.setting.count", 0)
+        state.set("wz.user.count", 0)
+    } else if (event.action == "rig") {
+        int i = state.get("wz.rig.count")
+        state.set("wz.rig.r" + string.str(i), event)
+        state.set("wz.rig.count", i + 1)
+    } else if (event.action == "device") {
+        int i = state.get("wz.device.count")
+        state.set("wz.device.d" + string.str(i), event)
+        state.set("wz.device.count", i + 1)
+    } else if (event.action == "setting" || event.action == "module") {
+        int i = state.get("wz.setting.count")
+        state.set("wz.setting.s" + string.str(i), event)
+        state.set("wz.setting.count", i + 1)
+    } else if (event.action == "user") {
+        int i = state.get("wz.user.count")
+        state.set("wz.user.u" + string.str(i), event)
+        state.set("wz.user.count", i + 1)
+    } else if (event.action == "graph") {
+        state.set("wz.graph", event.data)
+        state.set("wz.revision", string.int(event.revision))
+        state.set("wz.graphvalid", event.revision_valid)
+    } else if (event.action == "end") {
+        state.set("wz.adminvalid", true)
+        wz_pending("")
+        wz_build()
+    }
+}
+
+
+event ui.response {
+    if (event.id == "wz_prompt" && event.answer == "yes") {
+        wz_open(state.get("wz.prompt.profile"), "server", "")
+    }
+    if (event.id == "wz_dialog") {
+        wz_close()
+    }
+}
+
+event ui.timer {
+    if (event.id == "wz-timeout" && state.get("wz.active") == true) {
+        wz_pending("")
+        state.set("wz.graphvalid", false)
+        state.set("wz.adminvalid", false)
+        wz_status("No server acknowledgment. Reopen to verify what was saved before retrying.")
+    }
+}
+
+event ui.click {
+    if (state.get("wz.active") != true) {
+        return
+    }
+
+    if (event.id == "wz_back") {
+        wz_page(state.get("wz.page") - 1)
+        return
+    }
+    if (event.id == "wz_next") {
+        if (state.get("wz.pending") != "") {
+            wz_status("Wait for the server acknowledgment before advancing.")
+            return
+        }
+        auto pages = state.get("wz.pages")
+        if (pages == null) {
+            return
+        }
+        int i = state.get("wz.page")
+        dict page = ui.wizard.at(pages, i)
+        if (state.get("wz.page.loaded.p" + string.str(i)) != true) {
+            wz_status("This wizard page did not load. Check the script log before continuing.")
+            return
+        }
+        state.set("wz.validation", "")
+        if (!ui.wizard.signal("validate", page.file)) {
+            wz_status("Page validation failed. Check the script log before continuing.")
+            return
+        }
+        string problem = state.get("wz.validation")
+        if (problem != "") {
+            wz_status(problem)
+            return
+        }
+        if (i + 1 >= ui.wizard.count(pages)) {
+            wz_close()
+        } else {
+            wz_page(i + 1)
+        }
+    }
+}

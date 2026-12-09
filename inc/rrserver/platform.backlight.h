@@ -1,0 +1,15 @@
+//      This is part of rustyrig-fw. https://github.com/pripyatautomations/rustyrig-fw
+//
+// SPDX-License-Identifier: GPL-2.0-only
+#ifndef RRSERVER_PLATFORM_BACKLIGHT_H
+#define RRSERVER_PLATFORM_BACKLIGHT_H
+#include <stdbool.h>
+typedef struct {
+   char name[64];
+   int current, minimum, maximum;
+} rr_backlight_state_t;
+/* requested < 0 queries. Returns false when unsupported or write refused. */
+bool rrserver_backlight_control(int requested, rr_backlight_state_t *state);
+/* Real access check under rrserver's effective credentials. */
+bool rrserver_backlight_writable(void);
+#endif

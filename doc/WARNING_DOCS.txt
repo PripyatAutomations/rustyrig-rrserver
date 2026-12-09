@@ -1,0 +1,12 @@
+RustyRig documentation status (December 8, 2026)
+================================================
+
+Current reviewed documentation is maintained in:
+  https://github.com/PripyatAutomations/rustyrig-doc
+
+Only chapters explicitly listed in the new repository's sources.json may
+be used as handbook inputs. Verification limits are documented there.
+
+Historical documents remain in doc/old-v1docs/ and doc/OLD/; other
+retained source-tree guides are working references pending review. Old
+paths for moved documents point to the new canonical chapters or archive.

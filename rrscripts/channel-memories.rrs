@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Scriptable channel memories: same client.db library as Config > Channel Memories.
+// Install in the client scripts directory, then /memories opens this panel.
+// Never transmits or automatically changes TX power.
+
+void memory_load() {
+    int slot = ui.val("memory_slot")
+    string group = ui.val("memory_group")
+    dict memory = channel.get(group, slot)
+    if (memory == null) {
+        ui.set("memory_status", "No saved channel at this group/slot")
+        return
+    }
+    ui.set("memory_name", memory.name)
+    ui.set("memory_frequency", string.str(memory.freq))
+    ui.set("memory_mode", memory.mode)
+    ui.set("memory_width", string.str(memory.bandwidth))
+    ui.set("memory_power", string.str(memory.tx_power))
+    ui.set("memory_notes", memory.notes)
+    ui.set("memory_status", "Loaded " + memory.name + " (receiver unchanged)")
+}
+
+void memory_save() {
+    int slot = ui.val("memory_slot")
+    string f = ui.val("memory_frequency")
+    string w = ui.val("memory_width")
+    string p = ui.val("memory_power")
+    if (!string.regex(f, "^[0-9]+$") || !string.regex(w, "^[0-9]+$") ||
+        !string.regex(p, "^[0-9]+$")) {
+        ui.set("memory_status", "Enter numeric frequency/width/power")
+        return
+    }
+    int freq = string.int(f)
+    int width = string.int(w)
+    int power = string.int(p)
+    if (freq <= 0 || width < 0 || power < 0) {
+        ui.set("memory_status", "Frequency, width and power must be nonnegative Hz/values")
+        return
+    }
+    bool ok = channel.save(ui.val("memory_group"), slot,
+        ui.val("memory_name"), freq, ui.val("memory_mode"),
+        width, power, ui.val("memory_notes"))
+    if (ok) { ui.set("memory_status", "Saved to client channel library") }
+    else { ui.set("memory_status", "Save failed") }
+}
+
+void memory_apply() {
+    int slot = ui.val("memory_slot")
+    string room = ui.val("memory_room")
+    string server = ui.val("memory_server")
+    bool ok = channel.apply(ui.val("memory_group"), slot, room, "A", server)
+    if (ok) { ui.set("memory_status", "Tuning requested (TX unchanged)") }
+    else { ui.set("memory_status", "Unable to tune: check connected server, room and mode") }
+}
+
+event script.init {
+    widget rr_ui_window_57 = ui.panel.create("channel_memories", "Channel Memories")
+    widget layout = ui.column.create(ui.widget.get("channel_memories"), "memory_layout")
+    ui.pack("channel_memories", layout, dict { fit_width=true; padding=5; })
+    widget rr_ui_auto_60 = ui.widget.create("memory_layout", "row", "memory_select", "")
+    widget rr_ui_auto_61 = ui.widget.create("memory_select", "entry", "memory_group", "Group")
+    widget rr_ui_auto_62 = ui.widget.create("memory_select", "spin", "memory_slot", "Slot", "0:99999:1:0")
+    widget rr_ui_auto_63 = ui.widget.create("memory_select", "button", "memory_load", "Load")
+    widget rr_ui_auto_64 = ui.widget.create("memory_select", "button", "memory_save", "Save")
+    widget rr_ui_auto_65 = ui.widget.create("memory_layout", "entry", "memory_name", "Name")
+    widget rr_ui_auto_66 = ui.widget.create("memory_layout", "entry", "memory_frequency", "Frequency (Hz)")
+    widget rr_ui_auto_67 = ui.widget.create("memory_layout", "entry", "memory_mode", "Mode")
+    widget rr_ui_auto_68 = ui.widget.create("memory_layout", "entry", "memory_width", "Bandwidth (Hz)")
+    widget rr_ui_auto_69 = ui.widget.create("memory_layout", "entry", "memory_power", "TX power (stored only)")
+    widget rr_ui_auto_70 = ui.widget.create("memory_layout", "entry", "memory_notes", "Notes")
+    widget rr_ui_auto_71 = ui.widget.create("memory_layout", "entry", "memory_server", "Connected server profile")
+    widget rr_ui_auto_72 = ui.widget.create("memory_layout", "entry", "memory_room", "Target room / &local-sdr")
+    widget rr_ui_auto_73 = ui.widget.create("memory_layout", "button", "memory_apply", "Apply to receiver")
+    widget rr_ui_auto_74 = ui.widget.create("memory_layout", "label", "memory_status", "Choose a memory to load")
+    ui.set("memory_width", "0")
+    ui.set("memory_power", "0")
+    ui.hide("channel_memories")
+}
+
+script("/memories", "Manage saved channel memories", {
+    ui.show("channel_memories")
+})
+
+event ui.click {
+    if (event.id == "memory_load") { memory_load() }
+    if (event.id == "memory_save") { memory_save() }
+    if (event.id == "memory_apply") { memory_apply() }
+}

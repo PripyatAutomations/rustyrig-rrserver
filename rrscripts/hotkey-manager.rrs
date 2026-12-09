@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Shared manager: paged GTK controls (one reset per action), TUI commands.
+void hk_refresh() {
+    int offset = state.get("hk.offset")
+    int i = 0
+    while (i < 6) {
+        auto suffix = string.str(i)
+        auto row = hotkeys.at(ui.val("hk_filter"), offset + i)
+        if (row == null) {
+            state.set("hk.row." + suffix, "")
+            ui.set("hk_label_" + suffix, "")
+            ui.set("hk_keys_" + suffix, "")
+            ui.set("hk_windows_" + suffix, "")
+        } else {
+            state.set("hk.row." + suffix, row.id)
+            auto warning = ""
+            if (row.conflict) { warning = " [possible conflict]" }
+            ui.set("hk_label_" + suffix, row.name + " (" + row.id + ")" + warning)
+            ui.set("hk_keys_" + suffix, row.keys)
+            ui.set("hk_windows_" + suffix, row.windows)
+        }
+        i++
+    }
+    ui.set("hk_page", "Actions " + string.str(offset + 1) + "–" + string.str(offset + 6))
+}
+void hk_open() {
+    ui.destroy("hk_manager")
+    widget rr_ui_window_28 = ui.panel.create("hk_manager", "Hotkey Manager")
+    ui.size("hk_manager", 850, 660)
+    widget form = ui.column.create(ui.widget.get("hk_manager"), "hk_form")
+    ui.pack("hk_manager", form, dict { fit_width=true; padding=5; })
+    widget rr_ui_auto_32 = ui.widget.create("hk_form", "entry", "hk_filter", "Filter actions")
+    widget rr_ui_auto_33 = ui.widget.create("hk_form", "label", "hk_hint", "_ Shift, & Alt, ^ Ctrl, @ Super; semicolon = alternate key; empty = unbound")
+    int i = 0
+    while (i < 6) {
+        auto suffix = string.str(i)
+        widget rr_ui_auto_37 = ui.widget.create("hk_form", "label", "hk_label_" + suffix, "")
+        auto row = "hk_row_" + suffix
+        widget rr_ui_auto_39 = ui.widget.create("hk_form", "row", row, "")
+        widget rr_ui_auto_40 = ui.widget.create(row, "entry", "hk_keys_" + suffix, "Keys")
+        widget rr_ui_auto_41 = ui.widget.create(row, "entry", "hk_windows_" + suffix, "Window regex")
+        widget rr_ui_auto_42 = ui.widget.create(row, "button", "hk_apply_" + suffix, "Apply")
+        widget rr_ui_auto_43 = ui.widget.create(row, "button", "hk_reset_" + suffix, "Reset")
+        i++
+    }
+    widget rr_ui_auto_46 = ui.widget.create("hk_form", "row", "hk_nav", "")
+    widget rr_ui_auto_47 = ui.widget.create("hk_nav", "button", "hk_prev", "Previous")
+    widget rr_ui_auto_48 = ui.widget.create("hk_nav", "label", "hk_page", "")
+    widget rr_ui_auto_49 = ui.widget.create("hk_nav", "button", "hk_next", "Next")
+    widget rr_ui_auto_50 = ui.widget.create("hk_nav", "button", "hk_refresh", "Refresh")
+    widget rr_ui_auto_51 = ui.widget.create("hk_form", "label", "hk_status", "Empty window regex = all windows")
+    state.set("hk.offset", 0)
+    hk_refresh()
+    ui.show("hk_manager")
+}
+script("/hotkeys", "List, edit or reset registered hotkeys", {
+    if (event.args == "") {
+        if (hotkeys.gui()) { hk_open() }
+        else {
+            chat.print(hotkeys.text())
+            chat.print("/hotkeys active | /hotkeys set ID 'KEYS' 'REGEX' | /hotkeys reset ID")
+        }
+    } else if (event.args == "active") {
+        chat.print(hotkeys.active())
+    } else if (hotkeys.command(event.args)) {
+        chat.print("Hotkey updated")
+    } else {
+        chat.print("Invalid action or binding. /hotkeys set ID 'KEYS' 'REGEX' | /hotkeys reset ID")
+    }
+})
+event ui.change {
+    if (event.id == "hk_filter") { state.set("hk.offset", 0); hk_refresh() }
+}
+event ui.click {
+    if (event.id == "hk_refresh") { hk_refresh() }
+    if (event.id == "hk_prev") {
+        int offset = state.get("hk.offset")
+        if (offset > 0) { state.set("hk.offset", offset - 6); hk_refresh() }
+    }
+    if (event.id == "hk_next") {
+        int offset = state.get("hk.offset")
+        if (hotkeys.at(ui.val("hk_filter"), offset + 6) != null) {
+            state.set("hk.offset", offset + 6)
+            hk_refresh()
+        }
+    }
+    int i = 0
+    while (i < 6) {
+        auto suffix = string.str(i)
+        auto id = state.get("hk.row." + suffix)
+        if (id != null && id != "") {
+            if (event.id == "hk_apply_" + suffix) {
+                if (hotkeys.set(id, ui.val("hk_keys_" + suffix), ui.val("hk_windows_" + suffix))) {
+                    ui.set("hk_status", "Saved " + id)
+                    hk_refresh()
+                } else { ui.set("hk_status", "Invalid binding or regex, or save failed") }
+            }
+            if (event.id == "hk_reset_" + suffix) {
+                if (hotkeys.reset(id)) { ui.set("hk_status", "Restored defaults: " + id); hk_refresh() }
+                else { ui.set("hk_status", "Reset failed") }
+            }
+        }
+        i++
+    }
+}

@@ -1,0 +1,50 @@
+#!/bin/sh
+set -e
+
+
+# Co-installed rrclient must not steal an rrserver desktop user's
+# database/recording/log directories during a client package upgrade.
+server_state_owner=rustyrig
+if [ -r /etc/rustyrig/rrserver.run-mode ]; then
+    read -r saved_mode saved_user < /etc/rustyrig/rrserver.run-mode || true
+    if [ "$saved_mode" = desktop ] && [ -n "${saved_user:-}" ] &&
+       getent passwd "$saved_user" >/dev/null; then
+        server_state_owner=$saved_user
+    fi
+fi
+for dir in /var/lib/rustyrig/db /var/lib/rustyrig/recordings/client /var/log/rustyrig /var/run/rustyrig; do
+    install -d -o "$server_state_owner" -g rustyrig -m 0770 "$dir"
+done
+
+# Grant administrative access without changing service ownership.
+/usr/lib/rustyrig/admin-permissions
+if [ -r /usr/share/debconf/confmodule ]; then
+    . /usr/share/debconf/confmodule
+fi
+if command -v db_get >/dev/null 2>&1 && db_get rustyrig/admin-users; then
+    for user in ${RET:-}; do
+        case "$user" in
+            -*|*[!a-zA-Z0-9_.-]*) echo "rustyrig: skipping invalid local username: $user" >&2; continue ;;
+        esac
+        if ! getent passwd "$user" >/dev/null; then
+            echo "rustyrig: skipping unknown local user: $user" >&2
+            continue
+        fi
+        adduser "$user" rradmin
+    done
+fi
+# Grant virtual serial access separately from administrative access.
+if command -v db_get >/dev/null 2>&1 && db_get rustyrig/serial-users; then
+    for user in ${RET:-}; do
+        case "$user" in
+            -*|*[!a-zA-Z0-9_.-]*) echo "rustyrig: skipping invalid local username: $user" >&2; continue ;;
+        esac
+        if ! getent passwd "$user" >/dev/null; then
+            echo "rustyrig: skipping unknown local user: $user" >&2
+            continue
+        fi
+        adduser "$user" rruser
+    done
+fi
+#DEBHELPER#
+exit 0

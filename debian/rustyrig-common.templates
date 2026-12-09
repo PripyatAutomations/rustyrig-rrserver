@@ -1,0 +1,17 @@
+Template: rustyrig-common/map-scales
+Type: multiselect
+Choices-C: 110, 50
+Choices: 110m overview (~0.45 MB), 50m detail (~2.7 MB)
+Default: 110, 50
+Description: Download offline map data for RustyRig?
+ Choose either or both Natural Earth map datasets. The 110m overview
+ provides a world overview; 50m adds finer coastlines and place detail.
+ .
+ Leave both unchecked to skip downloading. You can install them later with
+ dpkg-reconfigure rustyrig-common.
+
+Template: rustyrig-common/maps-pending
+Type: string
+Default:
+Description: Pending selected map scales (internal)
+ This setting is consumed once during rustyrig-common configuration.

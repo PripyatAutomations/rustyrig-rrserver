@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// HF propagation estimates: HAMQSL / N0NBH. Open with /hf.
+// No network requests until the panel is first opened; refresh hourly.
+// Timestamps are stored as decimal strings by setting.set().
+int hf_timestamp(char key) {
+    char value = setting.get(key)
+    if (value == null) { return 0 }
+    if (!string.regex(value, "^[0-9]{1,13}$")) { return 0 }
+    int result = string.int(value)
+    if (result == null) { return 0 }
+    return result
+}
+void hf_status() {
+    int updated = hf_timestamp("hf.cache.updated")
+    if (updated == 0) {
+        ui.set("hf_status", "HAMQSL / N0NBH · no cached data")
+    } else {
+        int minutes = string.int(string.capture(string.str((time.now() - updated) / 60000), "^[0-9]+"))
+        if (minutes == null) { minutes = 0 }
+        if (minutes < 0) { minutes = 0 }
+        ui.set("hf_status", "HAMQSL / N0NBH · " + string.str(minutes) + "m old")
+    }
+}
+void hf_start() {
+    if (state.get("hf.request") != null) { return }
+    hf_status()
+    int now = time.now()
+    int attempted = hf_timestamp("hf.cache.attempted")
+    if (attempted > now || now - attempted < 3600000) { return }
+    // Persist before starting the worker, including unsuccessful attempts.
+    // Fail closed if the database cannot record the rate limit.
+    if (!setting.set("hf.cache.attempted", now)) {
+        ui.set("hf_status", "Cannot persist HTTP rate limit")
+        return
+    }
+    state.set("hf.request", net.http.fetch("https://www.hamqsl.com/solarxml.php"))
+    ui.set("hf_status", "Updating...")
+    timer.every("hf-poll", 500)
+}
+char hf_rating(char xml, char band, char period) {
+    char rating = string.capture(xml, "<band[^>]*name=\"" + band + "\"[^>]*time=\"" + period + "\"[^>]*>[ ]*(Good|Fair|Poor)[ ]*</band>")
+    if (rating == "Good") { return string.chr(3) + "09Good" + string.chr(15) }
+    if (rating == "Fair") { return string.chr(3) + "08Fair" + string.chr(15) }
+    if (rating == "Poor") { return string.chr(3) + "04Poor" + string.chr(15) }
+    return "--"
+}
+char hf_field(char xml, char field) {
+    char value = string.capture(xml, "<" + field + ">([0-9.]+)</" + field + ">")
+    if (value == null) { return "--" }
+    return value
+}
+void hf_row(char xml, char id, char band) {
+    ui.set(id + "_day", hf_rating(xml, band, "day"))
+    ui.set(id + "_night", hf_rating(xml, band, "night"))
+}
+void hf_display(char xml) {
+    ui.set("hf_sfi", "SFI " + hf_field(xml, "solarflux"))
+    ui.set("hf_k", "K " + hf_field(xml, "kindex"))
+    ui.set("hf_a", "A " + hf_field(xml, "aindex"))
+    hf_row(xml, "hf_b80", "80m-40m")
+    hf_row(xml, "hf_b30", "30m-20m")
+    hf_row(xml, "hf_b17", "17m-15m")
+    hf_row(xml, "hf_b12", "12m-10m")
+}
+script("/hf", "Show HF propagation conditions", {
+    widget rr_ui_window_66 = ui.panel.create("hf_conditions", "HF Conditions")
+    widget rr_ui_auto_67 = ui.widget.create("hf_conditions", "row", "hf_indices", "")
+    widget rr_ui_auto_68 = ui.widget.create("hf_indices", "label", "hf_sfi", "SFI --")
+    widget rr_ui_auto_69 = ui.widget.create("hf_indices", "label", "hf_k", "K --")
+    widget rr_ui_auto_70 = ui.widget.create("hf_indices", "label", "hf_a", "A --")
+    widget columns = ui.row.create(ui.widget.get("hf_conditions"), "hf_columns")
+    ui.pack("hf_conditions", columns, dict { fit_width=true; padding=4; })
+    widget rr_ui_auto_73 = ui.widget.create("hf_columns", "column", "hf_bands", "")
+    widget rr_ui_auto_74 = ui.widget.create("hf_columns", "column", "hf_days", "")
+    widget rr_ui_auto_75 = ui.widget.create("hf_columns", "column", "hf_nights", "")
+    widget rr_ui_auto_76 = ui.widget.create("hf_bands", "label", "hf_heading_band", "Band")
+    widget rr_ui_auto_77 = ui.widget.create("hf_days", "label", "hf_heading_day", "Day")
+    widget rr_ui_auto_78 = ui.widget.create("hf_nights", "label", "hf_heading_night", "Night")
+    widget rr_ui_auto_79 = ui.widget.create("hf_bands", "label", "hf_b80", "80–40m")
+    widget rr_ui_auto_80 = ui.widget.create("hf_bands", "label", "hf_b30", "30–20m")
+    widget rr_ui_auto_81 = ui.widget.create("hf_bands", "label", "hf_b17", "17–15m")
+    widget rr_ui_auto_82 = ui.widget.create("hf_bands", "label", "hf_b12", "12–10m")
+    widget rr_ui_auto_83 = ui.widget.create("hf_days", "irc-label", "hf_b80_day", "--")
+    widget rr_ui_auto_84 = ui.widget.create("hf_days", "irc-label", "hf_b30_day", "--")
+    widget rr_ui_auto_85 = ui.widget.create("hf_days", "irc-label", "hf_b17_day", "--")
+    widget rr_ui_auto_86 = ui.widget.create("hf_days", "irc-label", "hf_b12_day", "--")
+    widget rr_ui_auto_87 = ui.widget.create("hf_nights", "irc-label", "hf_b80_night", "--")
+    widget rr_ui_auto_88 = ui.widget.create("hf_nights", "irc-label", "hf_b30_night", "--")
+    widget rr_ui_auto_89 = ui.widget.create("hf_nights", "irc-label", "hf_b17_night", "--")
+    widget rr_ui_auto_90 = ui.widget.create("hf_nights", "irc-label", "hf_b12_night", "--")
+    widget rr_ui_auto_91 = ui.widget.create("hf_conditions", "label", "hf_status", "HAMQSL.com / N0NBH")
+    ui.show("hf_conditions")
+    char cached = setting.get("hf.cache.xml")
+    if (cached != null) { hf_display(cached) }
+    hf_status()
+    if (state.get("hf.started") == null) {
+        state.set("hf.started", true)
+        hf_start()
+        timer.every("hf-hour", 60000)
+    }
+})
+event script.init {
+    state.use("")
+}
+event ui.timer {
+    if (event.id == "hf-hour") { hf_start() }
+    if (event.id == "hf-poll") {
+        char id = state.get("hf.request")
+        if (id != null) {
+            dict response = net.http.result(id)
+            if (response != null) {
+                timer.cancel("hf-poll")
+                state.set("hf.request", null)
+                ui.set("hf_status", "HAMQSL / N0NBH · response received")
+                if (response.error == null && response.status == 200 && string.regex(response.body, "<calculatedconditions>")) {
+                    if (setting.set("hf.cache.xml", response.body)) {
+                        setting.set("hf.cache.updated", time.now())
+                    }
+                    hf_display(response.body)
+                    hf_status()
+                } else {
+                    hf_status()
+                    if (response.error != null) {
+                        log.warn("HF conditions: " + response.error)
+                    } else {
+                        log.warn("HF conditions: HTTP " + string.str(response.status) + "; invalid or unavailable feed")
+                    }
+                }
+            }
+        }
+    }
+}

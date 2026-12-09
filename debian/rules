@@ -1,0 +1,280 @@
+#!/usr/bin/make -f
+export DEB_BUILD_PROFILES := pkg.rustyrig.server-only
+
+export DH_VERBOSE = 1
+.DEFAULT_GOAL := binary
+PROFILE ?= rrserver
+CLIENT_PROFILE ?= rrclient
+RR_BUILD_SERVER := $(if $(filter pkg.rustyrig.client-only,$(DEB_BUILD_PROFILES)),no,yes)
+RR_BUILD_CLIENT := $(if $(filter pkg.rustyrig.server-only,$(DEB_BUILD_PROFILES)),no,yes)
+ifeq ($(RR_BUILD_SERVER)$(RR_BUILD_CLIENT),nono)
+$(error Conflicting RustyRig Debian build profiles)
+endif
+# Headless audio is a server-only package profile; rrclient still uses Pulse.
+DEB_HEADLESS_AUDIO := $(if $(filter pkg.rustyrig.headless-audio,$(DEB_BUILD_PROFILES)),yes,no)
+ifeq ($(DEB_HEADLESS_AUDIO)$(RR_BUILD_CLIENT),yesyes)
+$(error pkg.rustyrig.headless-audio requires pkg.rustyrig.server-only)
+endif
+DEB_HOST_AUDIO_FLAGS := RRSERVER_HOST_AUDIO=$(if $(filter yes,$(DEB_HEADLESS_AUDIO)),no,yes)
+# Debian packages use the native OpenSSL/wslay transport only.
+# Override profile JSON settings without modifying developer configurations.
+DEB_TRANSPORT_FLAGS := USE_MONGOOSE=false
+PKG_CONFIG ?= pkg-config
+# GPIO uses the v2 SDK; an absent or older SDK must not block packaging.
+DEB_GPIO := $(shell $(PKG_CONFIG) --atleast-version=2.0 libgpiod 2>/dev/null && echo true || echo false)
+DEB_GPIO_FLAGS := USE_GPIO=$(if $(filter yes,$(RR_BUILD_SERVER)),$(DEB_GPIO),false)
+GPIO_DH_EXCLUDE := $(if $(filter yestrue,$(RR_BUILD_SERVER)$(DEB_GPIO)),,-Nrustyrig-server-gpiod)
+USE_RTLSDR ?= $(if $(filter pkg.rustyrig.no-rtlsdr,$(DEB_BUILD_PROFILES)),false,true)
+DEB_RTL_FLAGS := USE_RTLSDR=$(USE_RTLSDR)
+# A client-only build must not require the server's optional Hamlib SDK.
+ifeq ($(RR_BUILD_SERVER),no)
+WITH_HAMLIB := no
+endif
+include mk/optional-modules.mk
+include mk/install-paths.mk
+
+OPTIONAL_INSTALL_TARGETS := $(if $(filter yes,$(RR_BUILD_SERVER)),$(addprefix install-optional-,$(ENABLED_OPTIONAL_MODULES)))
+
+# Optional packages are omitted consistently at every debhelper stage.
+define optional_install_rule
+.PHONY: install-optional-$(1)
+install-optional-$(1):
+	install -Dm755 $(OPTIONAL_$(1)_ARTIFACT) debian/$(OPTIONAL_$(1)_PACKAGE)/$(OPTIONAL_$(1)_DEST)
+	$(if $(OPTIONAL_$(1)_EXTRA_ARTIFACT),install -Dm755 $(OPTIONAL_$(1)_EXTRA_ARTIFACT) debian/$(OPTIONAL_$(1)_PACKAGE)/$(OPTIONAL_$(1)_EXTRA_DEST),:)
+endef
+$(foreach m,$(ENABLED_OPTIONAL_MODULES),$(eval $(call optional_install_rule,$(m))))
+
+# Debian builds are parallel by default, including direct debian/rules and
+# dpkg-buildpackage calls without -j. Respect an explicit parallel=N (including
+# parallel=1 for reproducible debugging) or DEB_BUILD_JOBS=N override.
+# nproc honours Linux CPU affinity/cgroup limits where available.
+DEB_CPU_JOBS := $(shell nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+parallel_opt := $(lastword $(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+# An explicit make -jN must not silently become -j1 because a parent
+# packaging environment left DEB_BUILD_OPTIONS=parallel=1 behind.
+DEB_MAKE_JOBS := $(lastword $(patsubst -j%,%,$(filter -j%,$(MAKEFLAGS))))
+DEB_PARALLEL_JOBS := $(patsubst parallel=%,%,$(parallel_opt))
+ifeq ($(origin DEB_BUILD_JOBS),undefined)
+# dpkg-buildpackage -jN generally advertises parallel=N, even if the
+# debhelper parent make runs with fewer jobs itself. Keep that intent.
+DEB_BUILD_JOBS := $(or $(DEB_PARALLEL_JOBS),$(DEB_MAKE_JOBS),$(DEB_CPU_JOBS))
+# Conversely, make -j4 -f debian/rules must not be held to a stale
+# DEB_BUILD_OPTIONS=parallel=1 from a surrounding packaging environment.
+ifneq ($(DEB_MAKE_JOBS),)
+ifeq ($(DEB_PARALLEL_JOBS),1)
+DEB_BUILD_JOBS := $(DEB_MAKE_JOBS)
+endif
+endif
+endif
+ifeq ($(DEB_BUILD_JOBS),auto)
+DEB_BUILD_JOBS := $(DEB_CPU_JOBS)
+endif
+# A malformed override must fail clearly rather than invoking a broken -j flag.
+ifeq ($(shell printf '%s' '$(DEB_BUILD_JOBS)' | grep -Eqx '[1-9][0-9]*' && echo valid),)
+$(error Invalid build job count '$(DEB_BUILD_JOBS)'; use DEB_BUILD_JOBS=N or DEB_BUILD_OPTIONS=parallel=N)
+endif
+
+%:
+	dh $@ $(OPTIONAL_DH_EXCLUDES) $(GPIO_DH_EXCLUDE)
+
+# Keep package builds independent of the optional hardware/integration test suite.
+override_dh_auto_test:
+	:
+
+override_dh_auto_clean:
+	$(MAKE) distclean || true
+	$(MAKE) -C gmatrix clean || true
+
+# Resolve optional GPIO capability once for both the compiler and the
+# installed package's description. Missing libgpiod-v2 disables GPIO.
+override_dh_gencontrol:
+	@printf 'gpiod:Description=%s\n' '$(if $(filter true,$(DEB_GPIO)),enabled (libgpiod v2),disabled (libgpiod v2 development files unavailable))' >> debian/rustyrig-server.substvars
+	dh_gencontrol $(OPTIONAL_DH_EXCLUDES) $(GPIO_DH_EXCLUDE)
+
+override_dh_auto_build:
+	@echo "Optional modules enabled: $(ENABLED_OPTIONAL_MODULES); skipped: $(DISABLED_OPTIONAL_MODULES)"
+	# Binary destinations are shared; force outputs to match their profile even
+	# when packaging follows a prior developer build of a different profile.
+	rm -f bin/rrhashpass bin/rrserver bin/rrhashpass bin/rrserver-gps-nmea.so bin/rrserver-gpsd.so bin/rrserver-hamlib.so bin/rrhamlib bin/rr-dds-si5351 bin/fwdsp bin/rrbridge bin/rrbridge-kiwi.so bin/rrbridge-openwebrx.so bin/rrbridge-rtl_tcp.so bin/rrbridge-spyserver.so bin/rrbridge-fmdx.so bin/rrbridge-novasdr.so bin/rrbridge-ubersdr.so bin/rrbridge-rtlsdr.so bin/rrsdr bin/rustyrig-server-gpiod.so libfwdspmgr.so
+	# Compile server-side binaries and shared helpers with their own profile.
+	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) $(if $(filter no,$(RR_BUILD_SERVER)),BUILD_RRSERVER=false WITH_HAMLIB=no,) $(DEB_TRANSPORT_FLAGS) $(DEB_GPIO_FLAGS) $(DEB_RTL_FLAGS) $(DEB_HOST_AUDIO_FLAGS) $(if $(filter yes,$(RR_BUILD_SERVER)),$(OPTIONAL_MAKE_FLAGS),)
+ifeq ($(RR_BUILD_CLIENT),yes)
+	# Executables live in bin/, not build/PROFILE: prevent cross-profile reuse.
+	rm -f bin/rrclient bin/rrclient-gtk.so gmatrix/gmatrix
+	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(CLIENT_PROFILE) $(DEB_TRANSPORT_FLAGS) USE_GPIO=false $(DEB_RTL_FLAGS) WITH_HAMLIB=no
+endif
+override_dh_auto_install: $(OPTIONAL_INSTALL_TARGETS)
+	# The firmware source owns its headers; the development package owns
+	# their installed copies. Preserve relative include paths for plugins,
+	# tools and downstream standalone worker repositories.
+	@set -eu; \
+		find inc -type f -name '*.h' ! -name autoconf.h -print | while IFS= read -r header; do \
+			install -Dm644 "$$header" "debian/rustyrig-dev/usr/include/$${header#inc/}"; \
+		done; \
+		for directory in libfwdspmgr librrsdrutils librrsdrmgr; do \
+			for header in "$$directory"/*.h; do \
+				[ -f "$$header" ] || continue; \
+				install -Dm644 "$$header" "debian/rustyrig-dev/usr/include/$$header"; \
+			done; \
+		done
+	install -Dm644 packaging/rustyrig-worker.pc debian/rustyrig-dev/usr/share/pkgconfig/rustyrig-worker.pc
+	install -Dm755 packaging/admin-permissions.sh debian/rustyrig-common/usr/lib/rustyrig/admin-permissions
+	# This conffile belongs exclusively to rustyrig-callsign-lookup.
+	# Clear leftovers from older build trees, including prior misplaced copies.
+	rm -f debian/rustyrig-common/etc/rustyrig/callsign-lookup.cfg \
+		debian/rustyrig-server/etc/rustyrig/callsign-lookup.cfg
+	install -Dm755 packaging/mapdata-fetch.sh debian/rustyrig-common/usr/lib/rustyrig/mapdata-fetch
+	install -Dm644 tools/mapdata-import.py debian/rustyrig-common/usr/lib/rustyrig/mapdata-import
+ifeq ($(RR_BUILD_SERVER),yes)
+	install -Dm755 packaging/seed-remote-admin.py debian/rustyrig-server/usr/lib/rustyrig/seed-remote-admin
+	install -Dm755 packaging/configure-site.py debian/rustyrig-server/usr/lib/rustyrig/configure-site
+endif
+ifeq ($(DEB_GPIO),true)
+ifeq ($(RR_BUILD_SERVER),yes)
+	install -Dm755 bin/rustyrig-server-gpiod.so debian/rustyrig-server-gpiod$(MODULEDIR)/rrserver/rustyrig-server-gpiod.so
+endif
+endif
+ifeq ($(RR_BUILD_SERVER),yes)
+	install -Dm755 bin/rrserver debian/rustyrig-server$(BINDIR)/rrserver
+	install -Dm755 bin/rrhashpass debian/rustyrig-server/usr/lib/rustyrig/rrhashpass
+	install -Dm755 bin/rr-dds-si5351 debian/rustyrig-server$(BINDIR)/rr-dds-si5351
+	install -Dm755 bin/rrserver-gps-nmea.so debian/rustyrig-server$(MODULEDIR)/rrserver/rrserver-gps-nmea.so
+	install -Dm755 bin/rrserver-gpsd.so debian/rustyrig-server-gpsd$(MODULEDIR)/rrserver/rrserver-gpsd.so
+endif
+ifeq ($(RR_BUILD_CLIENT),yes)
+	install -Dm755 bin/rrclient debian/rustyrig-client$(BINDIR)/rrclient
+	install -Dm755 bin/rr-time-set-helper debian/rustyrig-client$(LIBEXECDIR)/rr-time-set-helper
+	install -Dm644 packaging/org.rustyrig.set-system-time.policy debian/rustyrig-client/usr/share/polkit-1/actions/org.rustyrig.set-system-time.policy
+	# Read-only reference channel library for the client. First startup seeds
+	# client.db; subsequent upgrades never overwrite user-edited memories.
+	install -Dm644 config/radio.channels.json debian/rustyrig-client/usr/share/rustyrig/channels/radio.channels.json
+	# System ALSA PCM aliases bridge rrclient-vrigN through PipeWire-Pulse/Pulse.
+	install -Dm644 packaging/95-rrclient-vrig.conf debian/rustyrig-client/etc/alsa/conf.d/95-rrclient-vrig.conf
+	install -d debian/rustyrig-client/usr/share/rustyrig/scripts/client/autoload
+	install -m644 rrscripts/hf-conditions.rrs rrscripts/ascii-art.rrs rrscripts/vfo.rrs rrscripts/soundboard.rrs rrscripts/callsign-az.rrs rrscripts/wire-sag.rrs rrscripts/listener-routing.rrs rrscripts/cfgwizard.rrs debian/rustyrig-client/usr/share/rustyrig/scripts/client/autoload/
+	install -d debian/rustyrig-client/usr/share/rustyrig/scripts/client/ui
+	install -m644 rrscripts/ui/*.rrs rrscripts/ui/default.theme debian/rustyrig-client/usr/share/rustyrig/scripts/client/ui/
+	install -d debian/rustyrig-client/usr/share/rustyrig/scripts/client/ui/cfgwizard
+	install -m644 rrscripts/ui/cfgwizard/*.rrs debian/rustyrig-client/usr/share/rustyrig/scripts/client/ui/cfgwizard/
+	install -d debian/rustyrig-client/usr/share/rustyrig/scripts/client/rackbay
+	install -m644 rrscripts/rackbay/*.rrs debian/rustyrig-client/usr/share/rustyrig/scripts/client/rackbay/
+	install -d debian/rustyrig-client$(CONF_DIR)/scripts/client/ui/cfgwizard
+	install -Dm644 rrscripts/ui/README.md debian/rustyrig-client$(CONF_DIR)/scripts/README.md
+	install -Dm755 bin/rrclient-gtk.so debian/rustyrig-client-gtk$(MODULEDIR)/rrclient/rrclient-gtk.so
+	$(MAKE) -C gmatrix -f debian/package.mk install DEB_DESTDIR=../debian/gmatrix
+	install -Dm644 packaging/rustyrig-client.desktop debian/rustyrig-client-gtk/usr/share/applications/rustyrig-client.desktop
+	install -Dm644 packaging/rustyrig-rrr.desktop debian/rustyrig-client-gtk/usr/share/applications/rustyrig-rrr.desktop
+	install -Dm644 res/rustyrig.png debian/rustyrig-client-gtk/usr/share/icons/hicolor/48x48/apps/rustyrig.png
+endif
+	install -Dm755 bin/fwdsp debian/rustyrig-fwdsp$(LIBEXECDIR)/fwdsp
+ifeq ($(RR_BUILD_SERVER),yes)
+	install -Dm755 tools/rr-get-audit-log debian/rustyrig-server$(BINDIR)/rr-get-audit-log
+	install -Dm755 tools/rr-get-chat-log debian/rustyrig-server$(BINDIR)/rr-get-chat-log
+	install -Dm755 tools/rr-get-ptt-log debian/rustyrig-server$(BINDIR)/rr-get-ptt-log
+	install -Dm755 tools/rr-audio-preflight debian/rustyrig-server$(BINDIR)/rr-audio-preflight
+	# Private Ed25519 identity directory; keys are runtime state, never packaged.
+	install -d -m0700 debian/rustyrig-server/var/lib/rustyrig/identity
+	install -d -m0775 debian/rustyrig-server/var/lib/rustyrig/db
+	install -d -m0775 debian/rustyrig-server/var/lib/rustyrig/recordings
+	install -d -m0775 debian/rustyrig-server/var/lib/rustyrig/modems
+	install -d debian/rustyrig-server/var/lib/rustyrig/sql
+	install -d debian/rustyrig-server/var/lib/rustyrig/www
+	install -d debian/rustyrig-server/var/lib/rustyrig/tools
+	install -d debian/rustyrig-server/var/run/rustyrig
+	install -d -m0775 debian/rustyrig-server/var/log/rustyrig
+	install -Dm644 packaging/rustyrig.tmpfiles debian/rustyrig-server/usr/lib/tmpfiles.d/rustyrig.conf
+	cat debian/rustyrig.tmpfiles-acl >> debian/rustyrig-server/usr/lib/tmpfiles.d/rustyrig.conf
+	# Ship the actual SysVinit script (Devuan/OpenRC compatibility). Keep
+	# its name synchronized with update-rc.d, service, and LSB Provides.
+	install -Dm644 packaging/rrserver.service debian/rustyrig-server/usr/lib/systemd/system/rustyrig-server.service
+	install -Dm644 packaging/rrserver-session.service debian/rustyrig-server/usr/lib/systemd/user/rrserver-session.service
+	install -Dm755 packaging/rrserver-session-setup.sh debian/rustyrig-server/usr/lib/rustyrig/rrserver-session-setup
+	install -Dm755 packaging/rrserver-xdg-session.sh debian/rustyrig-server/usr/lib/rustyrig/rrserver-xdg-session
+	install -Dm644 packaging/rrserver-session.desktop debian/rustyrig-server/usr/share/rustyrig/rrserver-session.desktop
+endif
+ifeq ($(RR_BUILD_CLIENT),yes)
+	install -d -m0775 debian/rustyrig-client/var/lib/rustyrig/db
+	install -d debian/rustyrig-client/var/lib/rustyrig/help
+	install -d -m0775 debian/rustyrig-client/var/lib/rustyrig/recordings/client
+	install -d -m0775 debian/rustyrig-client/var/log/rustyrig
+	install -d debian/rustyrig-client/var/run/rustyrig
+	install -d debian/rustyrig-client-gtk$(MODULEDIR)/rrclient
+	install -d debian/rustyrig-client/etc/rustyrig
+endif
+ifeq ($(RR_BUILD_SERVER),yes)
+	install -d debian/rustyrig-server/etc/rustyrig
+	# Install only the selected server profile's channel memories, using
+	# radio.channels.json as the reference default when no override exists.
+	# Do not manufacture rrserver.channels.json or rrclient.channels.json.
+	@if test -f "config/$(PROFILE).channels.json"; then \
+		install -Dm644 "config/$(PROFILE).channels.json" debian/rustyrig-server$(CONF_DIR)/channels.json; \
+	elif test -f "config/radio.channels.json"; then \
+		install -Dm644 "config/radio.channels.json" debian/rustyrig-server$(CONF_DIR)/channels.json; \
+	else \
+		echo "Missing config/$(PROFILE).channels.json and config/radio.channels.json" >&2; \
+		exit 1; \
+	fi
+endif
+
+	# Package .cfg and .md plus the selected profile's channels.json above.
+	for cfg in config/*.cfg config/*.md; do \
+		[ -f "$$cfg" ] || continue; \
+		case "$${cfg##*/}" in callsign-lookup.cfg|rrclient.callsign-lookup.cfg|rrserver.callsign-lookup.cfg) continue ;; rrclient*) pkg=rustyrig-client ;; *) pkg=rustyrig-server ;; esac; \
+		if [ "$$pkg" = rustyrig-server ] && [ "$(RR_BUILD_SERVER)" != yes ]; then continue; fi; \
+		if [ "$$pkg" = rustyrig-client ] && [ "$(RR_BUILD_CLIENT)" != yes ]; then continue; fi; \
+		install -Dm644 "$$cfg" "debian/$$pkg$(CONF_DIR)/$${cfg##*/}"; \
+	done
+ifeq ($(RR_BUILD_SERVER),yes)
+	install -Dm644 config/ua-bans debian/rustyrig-server$(CONF_DIR)/ua-bans
+	install -Dm755 tools/dummy-rigctld.sh debian/rustyrig-server/var/lib/rustyrig/tools/dummy-rigctld.sh
+endif
+ifeq ($(RR_BUILD_CLIENT),yes)
+	# Generated CSS is not a config/ source file.
+	perl tools/releng-dump-css.pl --css > debian/rustyrig-client$(CONF_DIR)/rrclient.css
+	chmod 644 debian/rustyrig-client$(CONF_DIR)/rrclient.css
+	find help -mindepth 1 -maxdepth 1 ! -name .git -exec cp -a {} debian/rustyrig-client/var/lib/rustyrig/help/ \;
+	# The in-tree web UI was removed; do not attempt to stage a nonexistent www/ tree.
+	install -Dm644 sql/sqlite.client.sql debian/rustyrig-client/var/lib/rustyrig/sql/sqlite.client.sql
+endif
+ifeq ($(RR_BUILD_SERVER),yes)
+	install -Dm644 sql/sqlite.master.sql debian/rustyrig-server/var/lib/rustyrig/sql/sqlite.master.sql
+	install -Dm644 sql/sqlite.master.preload.sql debian/rustyrig-server/var/lib/rustyrig/sql/sqlite.master.preload.sql
+endif
+
+	# fwdsp and its manager shared library are one binary package.
+	install -Dm755 libfwdspmgr.so debian/rustyrig-fwdsp$(LIBDIR)/libfwdspmgr.so.0
+	ln -sf libfwdspmgr.so.0 debian/rustyrig-fwdsp$(LIBDIR)/libfwdspmgr.so
+
+ifeq ($(RR_BUILD_SERVER),yes)
+	install -d debian/rustyrig-server/usr/share/doc/rustyrig/config
+	for cfg in config/*.cfg config/*.md; do \
+		[ -f "$cfg" ] && cp -a "$cfg" debian/rustyrig-server/usr/share/doc/rustyrig/config/ || true; \
+	done
+	install -Dm644 config/ua-bans debian/rustyrig-server/usr/share/doc/rustyrig/config/ua-bans
+	cp -a doc debian/rustyrig-server/usr/share/doc/rustyrig/
+endif
+
+# Installing RustyRig must never start or enable rrserver without an
+# administrator's explicit choice. Do not interrupt running radio sessions
+# during package upgrades, either. These flags apply to both SysV-style
+# init integration and systemd installations.
+override_dh_installinit:
+ifeq ($(RR_BUILD_SERVER),yes)
+	# One canonical script. Stage a regular file only for debhelper's named
+	# init integration, then remove it even if dh_installinit fails.
+	set -e; \
+	    rm -f debian/rustyrig-server.rrserver.init; \
+	    trap 'rm -f debian/rustyrig-server.rrserver.init' EXIT; trap 'exit 1' HUP INT TERM; \
+	    install -m755 packaging/rrserver.rc debian/rustyrig-server.rrserver.init; \
+	    dh_installinit -p rustyrig-server --name=rrserver --no-enable --no-start --no-stop-on-upgrade
+else
+	:
+endif
+
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade
+
+override_dh_installdeb:
+	dh_installdeb $(OPTIONAL_DH_EXCLUDES)
+	# dh_installdeb combines package preinst scripts with .maintscript migrations.
+	# Do not overwrite its generated preinst: that would disable rm_conffile.

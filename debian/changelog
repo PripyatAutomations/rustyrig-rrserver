@@ -1,0 +1,5 @@
+rustyrig-rrserver (1.1.0~split1) testing; urgency=medium
+
+  * Split native server from rustyrig-fw into an independently built source package.
+
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Tue, 08 Dec 2026 23:15:00 -0500

@@ -1,0 +1,25 @@
+#!/bin/sh
+set -e
+if [ "${1:-}" = configure ] && [ -r /usr/share/debconf/confmodule ]; then
+    . /usr/share/debconf/confmodule
+    db_get rustyrig-common/maps-pending || true
+    requested=${RET:-}
+    # Consume the one-shot request even if an optional network fetch fails.
+    # Ignore legacy boolean pending values from older packages.
+    db_set rustyrig-common/maps-pending '' || true
+    scales=
+    for scale in $(printf '%s' "$requested" | tr ',' ' '); do
+        case "$scale" in
+            110|50) scales="$scales $scale" ;;
+        esac
+    done
+    if [ -n "$scales" ]; then
+        # Deliberately split the validated 110/50 scale selection.
+        # shellcheck disable=SC2086
+        if ! /usr/lib/rustyrig/mapdata-fetch $scales; then
+            echo "rustyrig-common: optional map download failed; retry with /usr/lib/rustyrig/mapdata-fetch 110 50" >&2
+        fi
+    fi
+fi
+#DEBHELPER#
+exit 0

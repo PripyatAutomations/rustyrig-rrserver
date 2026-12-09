@@ -1,0 +1,75 @@
+============
+= rrserver =
+============
+* Need to clean up a few things related to hamlib (model, host, etc) in
+  pack-eeprom vs rrserver/backend.hamlib.c so they can be stored in eeprom!
+
+* Need to make eeprom contain a 'lite' version of what sqlite db would hold
+
+* DEBUG_PROTO_UNKNOWN ' ' ' -- remove this!
+
+*: authdb on non-posix hosts should be compacted and stored in eeprom fields
+
+[buildconf]
+- Support for loading older (input) eeprom layouts, according to version saved in the EEPROM, for upgrading
+  - see res/archive/*
+
+* Remove need for offset & key properties
+  - Offset should be calculated based on a running offset, then jump to absolute (@1234 style offsets)
+
+
+[eeprom/config]
+* remove need for the key field (why not use the name of the entry itself?) in eeprom_layout
+
+* fix relative offsets in eeprom_layout
+
+? Create a minimal tokenization of eeprom name references, so we don't have to store full strings all over
+
+- Make a tool which converts res/eeprom_layout.json (and eeprom_types.json) to a text file like doc/eeprom.txt
+
+* Fix net/bind to be an ip4 or ip6 type instead of string!
+
+* more work to integrate config into eeprom
+  - work on dict and just load/save changed parts of the eeprom
+    - Read into new empty dict
+    - dict_diff to get changed keys (include option to get unique flags only / both / only changed)
+    - If eeprom write delay expired, save to eeprom
+    - On exit, etc
+
+  - read eeprom into config / channels dict on posix
+
+  ? May just compress the flat-file with a light compressor that will spread eeprom wear and pack that into eeprom?
+
+[elmer mode]
+* Implement request and accept|deny for elevate privileges
+  - store which elmers accepted in the acptr->en_data->elmers
+  - store noobs under elmer's en_data->noobs
+  - If either user disconnects, clear these
+  - If last elmer for the noob leaves, disable their privileges
+  - Once an elmer is online, the user can again request elevate
+
+[i2c/eeprom]
+- EEPROM should contain power on defaults when not living on a posix host
+  - Settings should all be loaded into a dict using eeprom_layout
+  - Config file should override these settings
+- Implement hard coded address for i2c eeprom and a codepath to support it
+- Should we bypass the eeprom step and read directly from the config & channels.json on posix?
+  - Maybe a use sqlite3 db for storing persistent data?
+
+[mqtt]
+* Finish mqtt server stuff (via mongoose)
+
+* Implement mqtt client mode, for sending status to existing server(s)
+
+[Network]
+    net.ip4 and net.ip6 split
+    net.prefer_ip4
+    net.ignore_icmp_echo
+    net.ignore_mcast
+    net.ignore_bcast
+
+[sbitx]
+* Implement support for running this thing
+
+[radioberry]
+* Implement support for this thing

@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Rackbay definitions now ship one module family per .rrs file.
+// This file remains as a starting point for user-created faceplates.
+// To customize a built-in module, copy its matching .rrs into the
+// user scripts/rackbay directory and change its declarations.

@@ -1,0 +1,68 @@
+//
+// rrsever/au.c: Handle receiving/sending audio between this service and audio backends
+// such as fwdsp for gstreamer
+//    This is part of rustyrig-fw.
+// https://github.com/pripyatautomations/rustyrig-fw
+//
+// SPDX-License-Identifier: GPL-2.0-only
+//
+// Here we wrap around our supported audio interfaces
+//
+// Most of the ugly bits should go in the per-backend sources
+//
+#include <stddef.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <unistd.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <errno.h>
+#include <stdio.h>
+#include <sys/un.h>
+#include <fcntl.h>
+#include <librustyaxe/core.h>
+#include <librrprotocol/rrprotocol.h>
+#include <rrserver/au.h>
+#include <rrserver/au.pipe.h>
+#include <fwdsp/fwdsp-shared.h>
+
+// XXX: This needs moved to
+// config/${profile}.fwdsp.json:fwdsp.channels.name['rx'].path
+
+rr_au_backend_interface_t au_backend_null = {.backend_type = AU_BACKEND_NULL_SINK, .init = NULL, .write_samples = NULL, .read_samples = NULL, .cleanup = NULL};
+
+bool rr_au_init(void) {
+   rr_au_backend_interface_t *be = &au_backend_null;
+
+   // Initialize the selected backend
+   if (be && be->init) {
+      return be->init();
+   }
+
+   return true;
+}
+
+bool rr_au_write_samples(rr_au_backend_interface_t *be, const void *samples, size_t size) {
+   if (be->write_samples) {
+      return be->write_samples(samples, size);
+   }
+
+   return false;
+}
+
+rr_au_sample_t **rr_au_read_samples(rr_au_backend_interface_t *be) {
+   if (be->read_samples) {
+      return be->read_samples();
+   }
+
+   return NULL;
+}
+
+void rr_au_cleanup(rr_au_backend_interface_t *be, rr_au_device_t *dev) {
+   if (be->cleanup) {
+      be->cleanup(dev);
+   }
+}

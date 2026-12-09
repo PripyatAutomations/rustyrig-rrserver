@@ -1,0 +1,83 @@
+Source: rustyrig-rrserver
+Section: hamradio
+Priority: optional
+Maintainer: Pripyat Automations <dangerousdevices@istabpeople.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ make,
+ jq,
+ python3,
+ pkg-config,
+ libbsd-dev,
+ librustyaxe-dev (>= 0.2.7),
+ librustyui-dev,
+ librustyui-curses-dev,
+ librustyscript-dev,
+ librrprotocol-dev (>= 0.2.0-1),
+ librustyirc-dev (>= 0.2.6),
+ libcurl4-openssl-dev,
+ libflac-dev,
+ libudev-dev,
+ libogg-dev,
+ libvorbis-dev,
+ libssl-dev,
+ libarchive-dev,
+ libargon2-dev,
+ libwslay-dev,
+ libev-dev,
+ libgpiod-dev (>= 2.0) <pkg.rustyrig.gpio>,
+ libglib2.0-dev,
+ libhamlib-dev <pkg.rustyrig.hamlib>,
+ librtlsdr-dev <!pkg.rustyrig.no-rtlsdr>,
+ libliquid-dev <!pkg.rustyrig.no-rtlsdr>,
+ libfftw3-dev <!pkg.rustyrig.no-rtlsdr>,
+ libgtk-3-dev,
+ libgstreamer1.0-dev,
+ libgstreamer-plugins-base1.0-dev,
+ libncurses-dev,
+ libsqlite3-dev,
+ libsrtp2-dev
+Standards-Version: 4.7.2
+Homepage: https://github.com/PripyatAutomations/rustyrig-rrserver
+Vcs-Git: https://github.com/PripyatAutomations/rustyrig-rrserver.git
+Vcs-Browser: https://github.com/PripyatAutomations/rustyrig-rrserver
+
+Package: rustyrig-server-gpiod
+Build-Profiles: <!pkg.rustyrig.client-only>
+Architecture: any
+Depends: rustyrig-common (>= 1.0.8), ${shlibs:Depends}, ${misc:Depends}
+Description: Optional libgpiod v2 GPIO provider for RustyRig server
+ Provides an independently loadable GPIO chip/line inventory and exclusive
+ line-lease provider for rrserver. rrclient administers its configured blocks through SrvRouting.
+ It does not grant users,
+ scripts or remote peers permission to control physical GPIO lines.
+ Device authorization and patchbay binding belong to the host applications.
+
+Package: rustyrig-server
+Build-Profiles: <!pkg.rustyrig.client-only>
+Architecture: any
+Pre-Depends: adduser
+Depends: rustyrig-common (>= 1.0.8), acl, debconf, jq, sqlite3, python3, rustyrig-fwdsp (>= 1.0.8), librustyaxe1 (>= 0.2.7), ${shlibs:Depends}, ${misc:Depends}
+Recommends: rustyrig-rrbridge (>= 1.0.8), rustyrig-callsign-lookup (>= 1.0.3), rustyrig-modems (>= 1.0.8), librustyaxe-pulseaudio, librustyaxe-alsa
+Suggests: rustyrig-server-hamlib
+Description: RustyRig server
+ Backend server for remote radio operation.
+ GPIO support: ${gpiod:Description}.
+
+Package: rustyrig-server-gpsd
+Build-Profiles: <!pkg.rustyrig.client-only>
+Architecture: any
+Depends: rustyrig-server (= ${binary:Version}), ${shlibs:Depends}, ${misc:Depends}
+Description: GPSD receiver module for RustyRig server
+ Optional GPSD connection for station and rig coordinates, installed in
+ /usr/lib/rustyrig/modules/rrserver. Enable rrserver-gpsd in [modules].
+
+Package: rustyrig-server-hamlib
+Build-Profiles: <!pkg.rustyrig.client-only>
+Architecture: any
+Depends: rustyrig-server (= ${binary:Version}), ${shlibs:Depends}, ${misc:Depends}
+Description: Isolated Hamlib worker and legacy backend for RustyRig
+ Optional legacy in-process Hamlib radio backend and isolated worker.
+ The rrhamlib executable is installed under /usr/libexec/rustyrig.
+ The legacy module is installed in
+ /usr/lib/rustyrig/modules/rrserver. Loaded only when a rig selects backend=hamlib-legacy.

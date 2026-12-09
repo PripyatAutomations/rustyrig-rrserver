@@ -1,0 +1,89 @@
+DOCUMENTATION STATUS (2026-12-08): Retained upstream working/reference notes, not a reviewed current handbook chapter. Reviewed guidance and verification limits: https://github.com/PripyatAutomations/rustyrig-doc/blob/main/handbook/01-getting-started.md. Detailed claims and examples require individual source/live revalidation. Do not automatically publish this file in the handbook.
+
+RustyRig installation
+======================
+
+For a first station and client connection, follow [the current quickstart](../QUICKSTART.txt)
+and [first-run wizard](server-setup-quickstart.md). For a standard Debian
+deployment, prefer the [rrpk packaging toolkit](https://github.com/PripyatAutomations/rrpk/blob/master/README.txt)
+and its root `./reinstall.sh` frontend. This page additionally covers
+low-level source builds and Debian packages.
+Package installation and physical-radio combinations may need additional
+testing on your distribution.
+
+Debian packages
+---------------
+Build packages from this source checkout against **installed** separate
+librustyaxe, librustyirc and librrprotocol development packages:
+
+    sudo apt update
+    sudo apt install jq fakeroot dpkg-dev debhelper librustyaxe-dev librrprotocol-dev librustyirc-dev
+    ./install-deps.sh
+
+Run the apt command it prints with sudo, then:
+
+    make -j4 PROFILE=radio debs
+
+Packages are written to the parent directory. Install only the packages you
+need using sudo apt install with their explicit ./ paths. Shared-library and
+DSP dependencies must come from the same release. Typical selections:
+
+    rustyrig-server       Backend and station configuration
+    rustyrig-client       Native terminal client
+    rustyrig-client-gtk   GTK frontend, installed alongside the client
+    rustyrig-fwdsp        GStreamer audio worker used by server/client
+
+Optional packages include rustyrig-server-gpsd and callsign-lookup. Debug-symbol
+and development packages are not needed for normal operation. apt resolves
+GStreamer runtime dependencies; custom pipelines may require extra plugins.
+
+A fresh server install asks for an admin password and initializes its database.
+It also asks whether to enable the shared guest account, defaulting to No.
+If enabled, its login is guest/guest, with RX and chat privileges only.
+Existing databases and modified configuration are preserved during upgrades.
+Configure /etc/rustyrig/rrserver.cfg before starting:
+
+    sudo systemctl enable --now rustyrig-server
+    sudo journalctl -u rustyrig-server -f
+
+On systemd distributions, the packaged service normally runs as rustyrig
+with /var/lib/rustyrig as its working directory. Devuan/SysVinit desktop and
+service-session setup differs: see [SERVER_SETUP.md](SERVER_SETUP.md) before
+assuming that `systemctl` or a user PulseAudio session is available.
+Database: /var/lib/rustyrig/db/master.db.
+Native config: /etc/rustyrig/rrclient.cfg.
+Modules: /usr/lib/rustyrig/modules/rrserver and .../rrclient.
+Legacy WebUI assets may be installed separately; browser protocol-v2 parity
+is not yet verified. Do not treat a file under /var/lib/rustyrig/www as a
+supported client merely because the package installs it.
+Grant the service account access to the specific audio/serial devices required
+by your station. Keep code/module directories owned by root.
+
+Manual installation (installed runtime only)
+--------------------------------------------
+Source-checkout execution is unsupported. Build first, then install into the
+standard package paths using:
+
+    sudo make PROFILE=radio install
+
+The installation does not overwrite /etc/rustyrig configuration or provision a
+service account/database automatically. Install configuration intentionally,
+then provision writable state and runtime directories for the service user.
+Use installed paths for executables, libraries, modules and SQL templates.
+The default installation prefix is /usr, not /usr/local.
+
+Other distributions
+-------------------
+packaging/PKGBUILD and packaging/rustyrig.spec are starter Arch/RPM packaging.
+See packaging/README.md for their current limitations and module layout.
+
+Upgrades
+--------
+Back up configuration and the database using SQLite's backup facility before
+upgrading. Preserve accounts, quota/audit history and your pipeline/device
+settings. Upgrade server, libraries and native client together. The current wire
+schema requires `rustyrig.v2`; v1 peers cannot connect, and v2 optional
+capabilities need negotiation. Independently built browser WebUI versions
+need separate v2 compatibility testing. See
+[wire-v2](https://github.com/PripyatAutomations/librrprotocol/blob/main/doc/wire-v2.md). Check path.modules in existing
+configs after upgrades, then repeat login, receive-audio and PTT-off checks.

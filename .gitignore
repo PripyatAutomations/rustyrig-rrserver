@@ -1,0 +1,173 @@
+# Independently managed rrpk source checkouts must never be vendored here.
+# PSK and Olivia sources are fetched here by make -C modems.
+/ext/
+#/librustyaxe/
+#/librrprotocol/
+#/callsign-lookup/
+
+.env
+
+
+# Device files
+dev/*
+
+# Automated testing tool artifacts
+/security/fuzzing/results/
+/.venv-fuzz/
+compile_commands.json
+*/compile_commands.json
+*/*/compile_commands.json
+audit-logs/*
+audit-logs/*/*
+
+# Built libraries
+*.o
+*.so
+*.so.0
+*.dll
+
+# Built binaries
+bin/*
+
+# Build artifacts
+build/*
+build/*/*
+build/*/obj/*
+inc/autoconf.h
+
+# Private data
+config/callsign-lookup.*.cfg
+config/*.old
+# Channel memories are profile data and may be tracked in the repository.
+# Do not create rrclient.channels.json or rrserver.channels.json copies.
+config/*.crt
+config/*.cert
+config/*.pem
+config/*.secret
+config/http.users
+
+# Archived (backup) configurations
+config/archive/*
+
+# contact database
+db/*
+
+# Built firmware images
+images/*
+
+# Unsorted crap developers are staging for import
+junk/*
+junk/*/*
+
+# Run-time state
+run/*
+run/*/*
+
+# Audio
+recordings/*
+
+# Log files
+rrserver.log
+rrclient.log
+fwdsp.*.log
+fwdsp.log
+fwdspmgr.log
+
+# core files
+core.*
+core
+*.core
+*.core.*
+
+######################################
+# distclean should remove this stuff #
+######################################
+debian/*.log
+debian/.debhelper/*
+debian/*.debhelper
+debian/.debhelper
+debian/debhelper-build-stamp
+debian/files
+debian/*.substvars
+debian/*/DEBIAN/
+debian/tmp/
+debian/libfwdspmgr/*
+debian/librrprotocol/*
+debian/librustyaxe/*
+debian/libfwdspmgr-dev.substvars
+debian/libfwdspmgr-dev/*
+debian/libfwdspmgr.substvars
+debian/librrprotocol-dev.substvars
+debian/librrprotocol-dev/*
+debian/librrprotocol.substvars
+debian/librustyaxe-dev.substvars
+debian/librustyaxe-dev/*
+debian/librustyaxe.substvars
+debian/rustyrig-client/*
+debian/rustyrig-client-gtk.substvars
+debian/rustyrig-client.substvars
+debian/rustyrig-client-gtk/*
+debian/rustyrig-server-hamlib.substvars
+debian/rustyrig-server-hamlib/*
+debian/rustyrig-server-gpsd.substvars
+debian/rustyrig-server-gpsd/*
+debian/rustyrig-server.postinst.debhelper
+debian/rustyrig-server.postrm.debhelper
+debian/rustyrig-callsign-lookup.substvars
+debian/rustyrig-callsign-lookup/*
+debian/rustyrig/rustyrig-server-gpsd.substvars
+debian/rustyrig/server-gpsd.substvars
+debian/rustyrig/server-gpsd/*
+debian/rustyrig-fwdsp.substvars
+debian/rustyrig-fwdsp/*
+debian/rustyrig-server.substvars
+debian/rustyrig-server/*
+debian/rustyrig-server/*/*
+debian/gmatrix/*
+debian/rustyrig-common/*
+debian/rustyrig-modems/*
+debian/rustyrig-rrbridge/*
+!debian/rustyrig-server.config
+!debian/rustyrig-server.templates
+modems/*/rrmodem-*
+/modems/rrmodem-psk
+/modems/rrmodem-olivia
+/modems/build/
+
+# Built modem executables (source .c files remain tracked).
+/modems/rrmodem-*
+
+# Generated Debian package staging trees; keep debian/control, *.install,
+# maintainer scripts, and other top-level source packaging metadata tracked.
+/debian/rustyrig-*/
+# The trailing slash matters: package metadata such as
+# debian/rustyrig-client.postinst and *.install remains trackable.
+
+# Python integration-test bytecode
+__pycache__/
+*.py[cod]
+
+rrserver/master.db
+*/*.o
+*/*/*.o
+
+# Generated Debian binary package staging trees (not packaging sources)
+/debian/rustyrig-common/
+/debian/rustyrig-rrbridge/
+/debian/rustyrig-server/
+/debian/rustyrig-client/
+/debian/rustyrig-client-gtk/
+/debian/gmatrix/
+/debian/rustyrig-fwdsp/
+/debian/rustyrig-server-gpsd/
+/debian/rustyrig-server-hamlib/
+/debian/rustyrig-modems/
+
+# Versioned shared-library build products
+*.so.*
+
+# Generated package staging trees (directory-only, never *.install or scripts)
+/debian/*-dbgsym/
+
+# Temporary debhelper input copied from packaging/rrserver.rc.
+/debian/rustyrig-server.rrserver.init
