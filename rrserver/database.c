@@ -22,7 +22,7 @@
 #include <librrprotocol/rrprotocol.h>
 #include <rrserver/database.h>
 #include <rrserver/usage.h>
-#include <rustyrig/sql.trace.h>
+#include <librustyrig/sql.trace.h>
 
 #ifdef USE_SQLITE
 #include <sqlite3.h>
