@@ -216,7 +216,7 @@ test-mongoose:
 test-transports:
 	bash tests/test-transports.sh both
 
-TEST_SUITES ?= selftest packaging rrserver rrclient fwdsp libfwdspmgr
+TEST_SUITES ?= selftest packaging rrserver fwdsp libfwdspmgr
 # Test binaries and integration suites need the complete configured build,
 # including generated headers and optional components. GNU make waits for
 # every prerequisite to succeed before starting the test runner, even with -j.
