@@ -581,6 +581,20 @@ static void rrserver_room_join_check(const char *event, const void *data, size_t
 
 #endif
 
+static void room_browser_remove_reply(rrconn_t *client, const char *action,
+                                      const char *room, const char *message) {
+   dict *row = dict_new();
+   if (!row) {
+      return;
+   }
+   dict_add(row, "room", room ? room : "");
+   if (message) {
+      dict_add(row, "message", message);
+   }
+   rrserver_admin_send(client, "room-browser", action, row);
+   dict_free(row);
+}
+
 /* Validate session-bound confirmation before removing room metadata/history. */
 void rrserver_handle_room_delete(const char *event, const char *data, rrconn_t *cptr, void *user) {
    if (!data) {
@@ -592,9 +606,14 @@ void rrserver_handle_room_delete(const char *event, const char *data, rrconn_t *
       return;
    }
    const char *room = dict_get(d, "talk.room", NULL);
+   const bool browser = !strcmp(dict_get(d, "talk.action", ""), "browser-remove");
 
    if (room && (!strcasecmp(room, ws_site_room()) || rrserver_rig_room_configured(room))) {
-      rrserver_send_target_error(cptr, room, "Site and configured rig rooms cannot be removed");
+      if (browser) {
+         room_browser_remove_reply(cptr, "error", room, "Site and configured rig rooms cannot be removed");
+      } else {
+         rrserver_send_target_error(cptr, room, "Site and configured rig rooms cannot be removed");
+      }
       dict_free(d);
 
       return;
@@ -608,7 +627,11 @@ void rrserver_handle_room_delete(const char *event, const char *data, rrconn_t *
    if (!cptr || !cptr->authenticated || !cptr->user || !has_priv(cptr->user->uid, "admin|owner") || !room ||
        strlen(room) >= sizeof(room_confirmations[0].room) || !db_room_status(masterdb, room, &exists, &deleted) || !exists || (deleted && !force) ||
        (history && !force)) {
-      rrserver_send_target_error(cptr, room, "Room is unavailable for removal");
+      if (browser) {
+         room_browser_remove_reply(cptr, "error", room, "Room is unavailable for removal");
+      } else {
+         rrserver_send_target_error(cptr, room, "Room is unavailable for removal");
+      }
       dict_free(d);
 
       return;
@@ -639,7 +662,11 @@ void rrserver_handle_room_delete(const char *event, const char *data, rrconn_t *
       }
 
       if (!challenge) {
-         rrserver_send_target_error(cptr, room, "Unable to issue room removal confirmation");
+         if (browser) {
+            room_browser_remove_reply(cptr, "error", room, "Unable to issue room removal confirmation");
+         } else {
+            rrserver_send_target_error(cptr, room, "Unable to issue room removal confirmation");
+         }
       } else {
          challenge->client = cptr;
          snprintf(challenge->session, sizeof(challenge->session), "%s", cptr->token);
@@ -649,14 +676,14 @@ void rrserver_handle_room_delete(const char *event, const char *data, rrconn_t *
          challenge->force = force;
          challenge->history = history;
 
-         if (!strcmp(dict_get(d, "talk.action", ""), "admin-remove")) {
+         if (browser || !strcmp(dict_get(d, "talk.action", ""), "admin-remove")) {
             dict *row = dict_new();
 
             if (row) {
                dict_add(row, "room", room);
                dict_add(row, "confirmation", challenge->token);
                dict_add_bool(row, "deleted", deleted);
-               rrserver_admin_send(cptr, "rooms", "confirm", row);
+               rrserver_admin_send(cptr, browser ? "room-browser" : "rooms", "confirm", row);
                dict_free(row);
             }
          } else {
@@ -671,7 +698,11 @@ void rrserver_handle_room_delete(const char *event, const char *data, rrconn_t *
 
    if (!challenge || strcmp(challenge->session, cptr->token) || strcmp(challenge->room, room) || strcmp(challenge->token, token) || challenge->force != force ||
        challenge->history != history) {
-      rrserver_send_target_error(cptr, room, "Invalid or expired confirmation; use /room remove %s again", room);
+      if (browser) {
+         room_browser_remove_reply(cptr, "error", room, "Invalid or expired confirmation; try again");
+      } else {
+         rrserver_send_target_error(cptr, room, "Invalid or expired confirmation; use /room remove %s again", room);
+      }
       dict_free(d);
 
       return;
@@ -681,13 +712,21 @@ void rrserver_handle_room_delete(const char *event, const char *data, rrconn_t *
 
    if (!db_room_delete(masterdb, room, cptr->chatname, force, history)) {
       Log(LOG_WARN, "db", "failed to delete room metadata %s", room);
-      rrserver_send_target_error(cptr, room, "Unable to remove room %s", room);
+      if (browser) {
+         room_browser_remove_reply(cptr, "error", room, "Unable to remove room");
+      } else {
+         rrserver_send_target_error(cptr, room, "Unable to remove room %s", room);
+      }
       dict_free(d);
 
       return;
    }
 #else
-   rrserver_send_target_error(cptr, room, "Room removal requires database support");
+   if (browser) {
+      room_browser_remove_reply(cptr, "error", room, "Room removal requires database support");
+   } else {
+      rrserver_send_target_error(cptr, room, "Room removal requires database support");
+   }
    dict_free(d);
 
    return;
@@ -709,7 +748,10 @@ void rrserver_handle_room_delete(const char *event, const char *data, rrconn_t *
    }
 #ifdef USE_SQLITE
 
-   if (!strcmp(dict_get(d, "talk.action", ""), "admin-remove")) {
+   if (browser) {
+      room_browser_remove_reply(cptr, "banned", room, NULL);
+   }
+   if (browser || !strcmp(dict_get(d, "talk.action", ""), "admin-remove")) {
       rrserver_admin_send(cptr, "rooms", "changed", NULL);
    }
 #endif
