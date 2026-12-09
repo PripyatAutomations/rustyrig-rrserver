@@ -244,6 +244,9 @@ endif
 	# fwdsp and its manager shared library are one binary package.
 	install -Dm755 libfwdspmgr.so debian/rustyrig-fwdsp$(LIBDIR)/libfwdspmgr.so.0
 	ln -sf libfwdspmgr.so.0 debian/rustyrig-fwdsp$(LIBDIR)/libfwdspmgr.so
+	@set -eu; for header in libfwdspmgr/*.h; do \
+		install -Dm644 "$header" "debian/rustyrig-fwdsp/usr/include/$header"; \
+	done
 
 ifeq ($(RR_BUILD_SERVER),yes)
 	install -d debian/rustyrig-server/usr/share/doc/rustyrig/config
