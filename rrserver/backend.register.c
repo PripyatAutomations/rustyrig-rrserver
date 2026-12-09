@@ -10,7 +10,7 @@
 void rr_backend_register_builtin_types(void) {
    rr_backend_internal_register();
    rr_backend_yaesu_register();
-#ifdef USE_HAMLIB
+#ifdef RRSERVER_HAMLIB_PROXY_LINKED
    rr_backend_hamlib_subprocess_register();
 #endif
    rr_backend_type_register(rrserver_bridge_backend_type());
