@@ -105,14 +105,10 @@ ${BUILD_DIR}/%.o: | ${EEPROM_GENERATED}
 
 # Callsign lookup is a separate upstream source/build/package.
 include libfwdspmgr/rules.mk
-include librrsdrutils/rules.mk
-# External SDR receiver transports and RTL-SDR helper live in
-# rustyrig-rrbridge. Legacy source remains available only for explicitly
-# requested transitional tests, never in the firmware's normal build.
-WITH_BUNDLED_RECEIVER_TOOLS ?= false
-ifeq ($(WITH_BUNDLED_RECEIVER_TOOLS),true)
-include rrbridge/rules.mk
-include rrsdr/rules.mk
+# Shared IQ descriptor helpers are now provided by librustyrig1.
+# Receiver bridges and RTL-SDR helpers build in rustyrig-rrbridge.
+ifneq ($(filter true,$(WITH_BUNDLED_RECEIVER_TOOLS)),)
+$(error Bundled receiver tools were removed; build rustyrig-rrbridge instead)
 endif
 include rrgpio/rules.mk
 
@@ -225,7 +221,7 @@ TEST_SUITES ?= selftest packaging rrserver rrclient fwdsp libfwdspmgr
 # including generated headers and optional components. GNU make waits for
 # every prerequisite to succeed before starting the test runner, even with -j.
 .PHONY: test tests
-test tests: world bin/rrhashpass test-rrsdrutils
+test tests: world bin/rrhashpass
 	PROFILE='$(PROFILE)' ./tests/run-tests.sh ${TEST_SUITES}
 
 # Keep the historical alias for scripts which invoke "after-eeprom".
