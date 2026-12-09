@@ -184,3 +184,13 @@ rrserver/master.db
 /debian/rustyrig-server-gpiod/
 /gmatrix/gmatrix
 /libfwdspmgr.so.*
+
+# Additional generated Debian packaging state (not source metadata).
+/.pc/
+/debian/files.new
+/debian/*.substvars.new
+/debian/*.debhelper.*
+/debian/tmp-*/
+/debian/autoreconf.before
+/debian/autoreconf.after
+/*.build
