@@ -46,7 +46,7 @@ Vcs-Browser: https://github.com/PripyatAutomations/rustyrig-rrserver
 Package: rustyrig-server-gpiod
 Build-Profiles: <!pkg.rustyrig.client-only>
 Architecture: any
-Depends: rustyrig-common (>= 1.0.8), ${shlibs:Depends}, ${misc:Depends}
+Depends: rustyrig-server (= ${binary:Version}), ${shlibs:Depends}, ${misc:Depends}
 Description: Optional libgpiod v2 GPIO provider for RustyRig server
  Provides an independently loadable GPIO chip/line inventory and exclusive
  line-lease provider for rrserver. rrclient administers its configured blocks through SrvRouting.
