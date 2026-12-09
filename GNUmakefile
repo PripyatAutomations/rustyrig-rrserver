@@ -73,6 +73,9 @@ IRC_SYSTEM_CFLAGS := $(shell $(IRC_PKG_CONFIG) --cflags librustyirc 2>/dev/null)
 IRC_SYSTEM_LDFLAGS := $(shell $(IRC_PKG_CONFIG) --libs-only-L librustyirc 2>/dev/null)
 
 include mk/compile.mk
+# Independent client/server both consume the shared application SDK.
+CFLAGS += $(shell pkg-config --cflags librustyrig 2>/dev/null)
+LDFLAGS += $(shell pkg-config --libs librustyrig 2>/dev/null)
 include mk/database.mk
 include mk/eeprom.mk
 # Only an explicitly enabled legacy backend may build/fetch libmongoose.
