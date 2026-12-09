@@ -171,3 +171,16 @@ rrserver/master.db
 
 # Temporary debhelper input copied from packaging/rrserver.rc.
 /debian/rustyrig-server.rrserver.init
+
+# Generated Debian and build output (keep source packaging metadata tracked).
+/debian/.debhelper/
+*.deb
+*.udeb
+*.ddeb
+*.buildinfo
+*.changes
+/debian/rustyrig-dev/
+/debian/rustyrig-fwdsp-dev/
+/debian/rustyrig-server-gpiod/
+/gmatrix/gmatrix
+/libfwdspmgr.so.*
