@@ -787,6 +787,16 @@ bool rrserver_links_peer_disconnect(const char *uuid, const char *key) {
       struct link_peer *peer = &links.peers[i];
       if (peer_identity_matches(peer, uuid, key)) {
          peer->manually_closed = true;
+         /* Persistent removal also retires the in-memory enrollment dial
+          * target. Restoring permission must not silently resurrect a
+          * deleted endpoint. Static config is retained, but blocked by
+          * the persistent adjacency policy until explicitly restored. */
+         if (peer->enrolled && rrserver_links_peer_removed(peer->node, peer->catalog_key)) {
+            if (peer->url) {
+               peer->url[0] = '\0';
+            }
+            peer->autoconnect = false;
+         }
          found = true;
       }
    }
