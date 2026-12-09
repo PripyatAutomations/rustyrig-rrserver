@@ -31,15 +31,11 @@ rrserver_objs += cfg.files.o files.o objects.o serial.o gps.o hardware.o hardwar
 bins += ${rrserver}
 
 rrserver_headers += $(wildcard rrserver/*.h)
-rrserver_src = $(addprefix rrserver/,$(patsubst %.o,%.c,$(filter-out rrscript/host.o rrscript/sequence.bindings.o rrscript/audio.bindings.o graph.logic.o graph.control.o graph.codec.o graph.audio-model.o graph.audio-core.o graph.audio-engine.o graph.audio-pulse-profiles.o gpio.host.o,$(rrserver_objs))))
+rrserver_src = $(addprefix rrserver/,$(patsubst %.o,%.c,$(filter-out rrscript/host.o rrscript/sequence.bindings.o rrscript/audio.bindings.o graph.logic.o graph.control.o graph.audio-engine.o gpio.host.o,$(rrserver_objs))))
 
 rrserver_objs += acl.o
-# Compile the very same graph evaluator/codec sources for the server;
-# the server never depends on GTK or the rrclient executable.
-rrserver_objs += graph.codec.o
-rrserver_objs += graph.audio-model.o # GTK-free shared PCM graph semantics
-rrserver_objs += graph.audio-pulse-profiles.o # Shared host Pulse/PipeWire profile restore
-rrserver_objs += graph.audio-core.o # Exact same topology/cycle validator as client
+# Shared graph topology, validation and profile restore are linked from librustyrig.
+# Retain the independent PCM engine until its divergent copies are reconciled.
 rrserver_objs += graph.audio-engine.o # Shared headless client/server PCM mixer and SRC
 rrserver_objs += amp.o			# Support for amplifiers and their control
 rrserver_objs += atu.o			# Support for auto-tuners and their control
@@ -203,26 +199,10 @@ else
 $(error Installed librustyscript development package required for shared control graph)
 endif
 
-# Build shared, GTK-free routing sources into rrserver with its own flags.
-${BUILD_DIR}/rrserver/graph.audio-pulse-profiles.o: rrclient/audio.pulse-profiles.c inc/rrclient/audio.pulse-profiles.h inc/rrclient/audio.route.model.h
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRSERVER) $(CFLAGS) $(CFLAGS_WARN)  -o $@ -c $<
-
+# The PCM engine remains local pending reconciliation with the client engine.
 ${BUILD_DIR}/rrserver/graph.audio-engine.o: rrclient/audio.engine.c inc/rrclient/audio.engine.h
 	@mkdir -p $(dir $@)
 	@$(CC) $(CFLAGS_RRSERVER) $(CFLAGS) $(CFLAGS_WARN) -o $@ -c $<
-
-${BUILD_DIR}/rrserver/graph.audio-core.o: rrclient/audio.graph.c inc/rrclient/audio.graph.h
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRSERVER) $(CFLAGS) $(CFLAGS_WARN) -o $@ -c $<
-
-${BUILD_DIR}/rrserver/graph.audio-model.o: rrclient/audio.route.model.c inc/rrclient/audio.route.model.h inc/rrclient/audio.graph.h
-	@mkdir -p $(dir $@)
-	@${CC} ${CFLAGS_RRSERVER} ${CFLAGS} ${CFLAGS_WARN} -o $@ -c $<
-
-${BUILD_DIR}/rrserver/graph.codec.o: rrclient/control.graph.codec.c inc/rrclient/control.graph.h
-	@mkdir -p $(dir $@)
-	@${CC} ${CFLAGS_RRSERVER} ${CFLAGS} ${CFLAGS_WARN} -o $@ -c $<
 
 rrserver_real_objs := $(foreach x, ${rrserver_objs}, ${BUILD_DIR}/rrserver/${x})
 extra_clean += ${rrserver_real_objs}
