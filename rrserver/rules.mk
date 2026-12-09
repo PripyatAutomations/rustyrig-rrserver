@@ -120,7 +120,6 @@ rrserver_objs += receiver.directory.o
 rrserver_objs += receiver.openwebrx.o
 rrserver_objs += receiver.spyserver.o
 rrserver_objs += receiver.public.o
-rrserver_objs += directory.sources.edit.o # Same persisted provider config as standalone clients
 rrserver_objs += relay.o
 rrserver_objs += relay.catalog.o
 rrserver_objs += relay.media.o
