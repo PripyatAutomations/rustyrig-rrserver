@@ -25,6 +25,14 @@ static bool stopping;
 static bool ready(int fd, GIOCondition events, void *arg);
 static bool connect_next(struct mesh_wss *c);
 
+/* Client login and inventory snapshots can contain hundreds of small
+ * control messages in one main-context dispatch. Keep the existing byte
+ * bound and a separate finite allocation-count bound. Mesh peers retain
+ * their tighter limit. Realtime audio has its own lower queue threshold. */
+static size_t queue_frame_limit(const struct mesh_wss *c) {
+   return c->client_route ? 2048u : 256u;
+}
+
 static void reject(struct mesh_wss *c, const char *reason) {
    if (!c->dead) {
       g_strlcpy(c->reason, reason, sizeof(c->reason));
@@ -178,7 +186,7 @@ static void ws_message(wslay_event_context_ptr ws, const struct wslay_event_on_m
       return;
    }
 
-   if (wslay_event_get_queued_msg_count(ws) > 256 || rr_mesh_wss_queued(c->transport) > MESH_QUEUE) {
+   if (wslay_event_get_queued_msg_count(ws) > queue_frame_limit(c) || rr_mesh_wss_queued(c->transport) > MESH_QUEUE) {
       reject(c, "WebSocket control queue exceeded");
 
       return;
@@ -214,7 +222,7 @@ static int queue_message(void *arg, const uint8_t *data, size_t len, uint8_t opc
    size_t queued = rr_mesh_wss_queued(c->transport);
 
    if (len > (c->client_route ? CLIENT_FRAME : MESH_FRAME) || queued > MESH_QUEUE || len + 16 > MESH_QUEUE - queued ||
-       wslay_event_get_queued_msg_count(c->ws) >= 256) {
+       wslay_event_get_queued_msg_count(c->ws) >= queue_frame_limit(c)) {
       return RR_TRANSPORT_BACKPRESSURE;
    }
    struct wslay_event_msg msg = {opcode, data, len};

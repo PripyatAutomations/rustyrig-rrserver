@@ -206,6 +206,9 @@ bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *d, int data_type) {
       return false;
    }
 
+   if (dest->native_transport && rr_transport_state(dest->native_transport) == RR_TRANSPORT_CLOSING) {
+      return false; /* Already logged the reason; do not flood during teardown. */
+   }
    if (!dest->native_transport || rr_transport_state(dest->native_transport) != RR_TRANSPORT_OPEN) {
       Log(LOG_WARN, "rrproto.srv", "Send rejected: destination has no active transport (destination=%p, type=%s, frame=%d)", (void *)dest,
           dict_get(d, "msg.type", "(missing)"), data_type);
@@ -239,9 +242,17 @@ bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *d, int data_type) {
    bool sent = status == RR_TRANSPORT_OK;
 
    if (!sent) {
-      Log(LOG_WARN, "rrproto.srv", "Transport send failed (destination=%p, type=%s, status=%d, bytes=%zu, state=%d, queued=%zu)", (void *)dest,
-          dict_get(d, "msg.type", "(missing)"), status, len, (int)rr_transport_state(dest->native_transport),
-          rr_transport_queued_bytes(dest->native_transport));
+      Log(LOG_WARN, "rrproto.srv", "Transport send failed (destination=%p, type=%s, command=%s, action=%s, status=%d, bytes=%zu, state=%d, queued=%zu)", (void *)dest,
+          dict_get(d, "msg.type", "(missing)"), dict_get(d, "talk.cmd", ""), dict_get(d, "talk.action", ""),
+          status, len, (int)rr_transport_state(dest->native_transport), rr_transport_queued_bytes(dest->native_transport));
+      /* This path is for reliable protocol dictionaries, not realtime PCM.
+       * A lost row or completion marker can corrupt the client's catalog
+       * view. Force a fresh session instead of continuing silently with a
+       * truncated stream. Do not change the mesh peer retry policy. */
+      if (status == RR_TRANSPORT_BACKPRESSURE && !dest->server && dest->is_ws) {
+         Log(LOG_WARN, "rrproto.srv", "Reliable client reply exceeded the bounded queue; closing transport for resynchronization (destination=%p)", (void *)dest);
+         rr_transport_close(dest->native_transport);
+      }
    }
 
    if (sent && dest->server) {
