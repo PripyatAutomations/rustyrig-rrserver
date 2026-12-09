@@ -671,6 +671,162 @@ void rrserver_links_each_neighbor(rr_link_neighbor_fn cb, void *context) {
    }
 }
 
+/* Persist local adjacency removal separately from the trust tables. A
+ * signing key also matches legacy configured peers lacking a node UUID
+ * until they authenticate. Do not let a restart restore removed peers. */
+#ifdef USE_SQLITE
+static bool peer_policy_schema(void) {
+   return masterdb && sqlite3_exec(masterdb,
+      "CREATE TABLE IF NOT EXISTS mesh_removed_peers("
+      "domain TEXT NOT NULL COLLATE NOCASE,node_uuid TEXT NOT NULL,public_key TEXT NOT NULL DEFAULT '',"
+      "PRIMARY KEY(domain,node_uuid))", NULL, NULL, NULL) == SQLITE_OK;
+}
+#endif
+
+bool rrserver_links_peer_removed(const char *uuid, const char *key) {
+#ifdef USE_SQLITE
+   if (!peer_policy_schema()) {
+      return true;
+   }
+   sqlite3_stmt *stmt = NULL;
+   if (sqlite3_prepare_v2(masterdb,
+         "SELECT 1 FROM mesh_removed_peers WHERE domain=?1 "
+         "AND (node_uuid=?2 OR (public_key<>'' AND public_key=?3)) LIMIT 1",
+         -1, &stmt, NULL) != SQLITE_OK) {
+      return true;
+   }
+   sqlite3_bind_text(stmt, 1, links.domain, -1, SQLITE_TRANSIENT);
+   sqlite3_bind_text(stmt, 2, uuid ? uuid : "", -1, SQLITE_TRANSIENT);
+   sqlite3_bind_text(stmt, 3, key ? key : "", -1, SQLITE_TRANSIENT);
+   int rc = sqlite3_step(stmt);
+   sqlite3_finalize(stmt);
+   return rc != SQLITE_DONE;
+#else
+   (void)uuid;
+   (void)key;
+   return false;
+#endif
+}
+
+bool rrserver_links_peer_policy_set(const char *uuid, const char *key, bool removed) {
+#ifdef USE_SQLITE
+   if (!g_uuid_string_is_valid(uuid) || !strcmp(uuid, links.node) || !peer_policy_schema()) {
+      return false;
+   }
+   sqlite3_stmt *stmt = NULL;
+   const char *sql = removed ?
+      "INSERT INTO mesh_removed_peers(domain,node_uuid,public_key) VALUES(?1,?2,?3) "
+      "ON CONFLICT(domain,node_uuid) DO UPDATE SET public_key=excluded.public_key" :
+      "DELETE FROM mesh_removed_peers WHERE domain=?1 AND node_uuid=?2";
+   if (sqlite3_prepare_v2(masterdb, sql, -1, &stmt, NULL) != SQLITE_OK) {
+      return false;
+   }
+   sqlite3_bind_text(stmt, 1, links.domain, -1, SQLITE_TRANSIENT);
+   sqlite3_bind_text(stmt, 2, uuid, -1, SQLITE_TRANSIENT);
+   if (removed) {
+      sqlite3_bind_text(stmt, 3, key ? key : "", -1, SQLITE_TRANSIENT);
+   }
+   bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(masterdb) > 0;
+   sqlite3_finalize(stmt);
+   return ok;
+#else
+   (void)uuid;
+   (void)key;
+   (void)removed;
+   return false;
+#endif
+}
+
+static bool peer_identity_matches(const struct link_peer *peer, const char *uuid, const char *key) {
+   if (uuid && *uuid && *peer->node && strcmp(peer->node, uuid)) {
+      return false;
+   }
+   if (key && *key) {
+      return peer->catalog_key && !strcmp(peer->catalog_key, key);
+   }
+   return uuid && *uuid && !strcmp(peer->node, uuid);
+}
+
+bool rrserver_links_peer_known(const char *uuid, const char *key) {
+   if (!uuid || !*uuid) {
+      return false;
+   }
+   for (size_t i = 0; i < links.peer_count; ++i) {
+      if (peer_identity_matches(&links.peers[i], uuid, key)) {
+         return true;
+      }
+   }
+   return false;
+}
+
+const char *rrserver_links_peer_status(const char *uuid, const char *key) {
+   if (rrserver_links_peer_removed(uuid, key)) {
+      return "Removed";
+   }
+   for (size_t i = 0; i < links.peer_count; ++i) {
+      const struct link_peer *peer = &links.peers[i];
+      if (peer_identity_matches(peer, uuid, key)) {
+         if (peer->manually_closed) {
+            return "Disconnected";
+         }
+         if (peer->session && peer->session->established && !session_closing(peer->session)) {
+            return "Linked";
+         }
+         return "Configured";
+      }
+   }
+   return "Not linked";
+}
+
+bool rrserver_links_peer_disconnect(const char *uuid, const char *key) {
+   if (!uuid || !*uuid || !strcmp(uuid, links.node)) {
+      return false;
+   }
+   bool found = false;
+   for (size_t i = 0; i < links.peer_count; ++i) {
+      struct link_peer *peer = &links.peers[i];
+      if (peer_identity_matches(peer, uuid, key)) {
+         peer->manually_closed = true;
+         found = true;
+      }
+   }
+   /* Also stop pending proofs and sessions that have not been attached to
+    * the peer's main session pointer yet. Never remove unrelated branches. */
+   for (struct link_session *s = links.sessions, *next; s; s = next) {
+      next = s->next;
+      if ((s->peer && peer_identity_matches(s->peer, uuid, key)) ||
+          (!strcmp(s->auth.node, uuid) && (!key || !*key || !strcmp(s->auth.public_key, key)))) {
+         fail_cause(s, "administrative-close", "Peer disconnected by administrator");
+         found = true;
+      }
+   }
+   return found;
+}
+
+void rrserver_links_peer_resume(const char *uuid) {
+   for (size_t i = 0; i < links.peer_count; ++i) {
+      struct link_peer *peer = &links.peers[i];
+      if (!strcmp(peer->node, uuid) && !rrserver_links_peer_removed(uuid, peer->catalog_key)) {
+         peer->manually_closed = false;
+         peer->retry_at = 0;
+      }
+   }
+}
+
+bool rrserver_links_static_identities(rr_link_identity_fn emit, void *context) {
+   if (!emit) {
+      return false;
+   }
+   for (size_t i = 0; i < links.peer_count; ++i) {
+      const struct link_peer *peer = &links.peers[i];
+      if (!peer->enrolled && peer->catalog_key &&
+          !emit(peer->node, peer->site, peer->catalog_key, peer->spki, context)) {
+         return false;
+      }
+   }
+   return true;
+}
+
 void rrserver_links_depart_revoked(const char *uuid, const char *ingress) {
    if (!uuid || !g_uuid_string_is_valid(uuid)) {
       return;
@@ -2046,6 +2202,18 @@ void rrserver_links_poll(void) {
          continue;
       }
 
+      /* Check persisted local policy before dialing even if a static
+       * config or /link open attempted to enable this peer again. */
+      if (rrserver_links_peer_removed(peer->node, peer->catalog_key)) {
+         peer->manually_closed = true;
+         continue;
+      }
+#ifdef USE_SQLITE
+      if (*peer->node && rr_identity_key_revoked(masterdb, links.domain, peer->node, peer->catalog_key)) {
+         peer->manually_closed = true;
+         continue;
+      }
+#endif
       struct link_session *s = new_session();
 
       if (!s) {

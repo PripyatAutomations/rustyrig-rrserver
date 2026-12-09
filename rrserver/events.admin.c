@@ -55,6 +55,7 @@
 #include <rrserver/link.h>
 #include <rrserver/identity.h>
 #include <rrserver/revocation.h>
+#include <librrprotocol/crypto.h>
 #include <rrserver/relay.internal.h>
 #include <rrserver/platform.controls.h>
 #include <rrserver/objects.h>
@@ -3739,6 +3740,7 @@ static void admin_room_browser_reply(rrconn_t *client, const char *action,
    dict_free(row);
 }
 
+#ifdef USE_SQLITE
 /* Local policy revocation never impersonates a remote node's signed
  * self-revocation or broadcasts a fabricated revocation notice. */
 static void admin_security_reply(rrconn_t *client, const char *action, const char *message) {
@@ -3760,6 +3762,28 @@ static bool admin_security_schema(void) {
          "domain TEXT NOT NULL,owner_uuid TEXT NOT NULL,catalog_pubkey TEXT NOT NULL,tls_spki_sha256 TEXT NOT NULL,"
          "enrolled_at INTEGER NOT NULL DEFAULT (unixepoch()),PRIMARY KEY(domain,owner_uuid));",
          NULL, NULL, NULL) == SQLITE_OK;
+}
+
+static bool admin_static_identity(const char *uuid, const char *site, const char *key,
+                                  const char *spki, void *context) {
+   rrconn_t *client = context;
+   dict *row = dict_new();
+   if (!row) {
+      return false;
+   }
+   const char *domain = cfg_get("domain");
+   bool revoked = *uuid && rr_identity_key_revoked(masterdb, domain, uuid, key);
+   dict_add(row, "kind", "Server");
+   dict_add(row, "domain", domain);
+   dict_add(row, "uuid", uuid);
+   dict_add(row, "site", site);
+   dict_add(row, "catalog_key", key);
+   dict_add(row, "tls_spki", spki);
+   dict_add(row, "state", revoked ? "Revoked" : "Configured");
+   dict_add(row, "peer_state", rrserver_links_peer_status(uuid, key));
+   bool sent = rrserver_admin_send(client, "identities", "row", row);
+   dict_free(row);
+   return sent;
 }
 
 static bool admin_security_inventory(rrconn_t *client) {
@@ -3793,6 +3817,14 @@ static bool admin_security_inventory(rrconn_t *client) {
             const char *value = (const char *)sqlite3_column_text(stmt, j);
             dict_add(row, fields[j], value ? value : "");
          }
+         if (!strcmp(dict_get(row, "kind", ""), "Server") &&
+             !g_ascii_strcasecmp(dict_get(row, "domain", ""), cfg_get("domain"))) {
+            const char *uuid = dict_get(row, "uuid", "");
+            const char *key = dict_get(row, "catalog_key", "");
+            dict_add(row, "peer_state", rrserver_links_peer_status(uuid, key));
+            const char *site = rrserver_links_site_name(uuid);
+            dict_add(row, "site", site ? site : "");
+         }
          bool sent = rrserver_admin_send(client, "identities", "row", row);
          dict_free(row);
          if (!sent) {
@@ -3805,7 +3837,7 @@ static bool admin_security_inventory(rrconn_t *client) {
          return false;
       }
    }
-   return true;
+   return rrserver_links_static_identities(admin_static_identity, client);
 }
 
 static bool admin_security_revoke_server(const char *uuid, const char *key) {
@@ -3817,7 +3849,8 @@ static bool admin_security_revoke_server(const char *uuid, const char *key) {
    if (sqlite3_exec(masterdb, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) {
       return false;
    }
-   bool ok = rr_identity_known_signer(masterdb, domain, uuid, key);
+   bool ok = rr_identity_known_signer(masterdb, domain, uuid, key) ||
+             (rrserver_links_peer_known(uuid, key) && !rr_identity_key_revoked(masterdb, domain, uuid, key));
    const char *queries[] = {
       "INSERT INTO mesh_revoked_identity_keys(domain,owner_uuid,public_key) VALUES(?1,?2,?3)",
       "DELETE FROM mesh_explicit_trust WHERE domain=?1 AND owner_uuid=?2 AND catalog_pubkey=?3",
@@ -3842,12 +3875,11 @@ static bool admin_security_revoke_server(const char *uuid, const char *key) {
       return false;
    }
    rr_relay_catalog_revoke_signer(uuid, key);
-   const char *via = rrserver_links_route(uuid);
-   if (via && !strcmp(via, uuid)) {
-      rrserver_links_depart_revoked(uuid, NULL);
-   }
+   rrserver_links_peer_disconnect(uuid, key);
    return true;
 }
+
+#endif /* USE_SQLITE */
 
 static void rrserver_handle_admin_cmd(const char *event, const char *data, rrconn_t *client, void *user) {
    (void)event;
@@ -3906,15 +3938,37 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
 #endif
 
    if (!strcmp(action, "identity-list") || !strcmp(action, "peer-remove") ||
-       !strcmp(action, "identity-revoke-local") || !strcmp(action, "identity-user-revoke")) {
-      if (!admin_actor_has_priv(client, "admin|owner")) {
+       !strcmp(action, "identity-revoke-local") || !strcmp(action, "identity-user-revoke") ||
+       !strcmp(action, "peer-disconnect") || !strcmp(action, "peer-restore")) {
+      if (!admin_actor_has_priv(client, "admin|owner") || rr_relay_remote_for(client)) {
          admin_security_reply(client, "error", "Admin or owner privilege required to manage trust");
          dict_free(request);
 
          return;
       }
 
-      if (!strcmp(action, "identity-revoke-local") || !strcmp(action, "identity-user-revoke")) {
+      if (!strcmp(action, "peer-disconnect") || !strcmp(action, "peer-restore")) {
+         const char *uuid = dict_get(request, "talk.target", "");
+         const char *key = dict_get(request, "talk.data", "");
+         bool restore = !strcmp(action, "peer-restore");
+         bool ok = g_uuid_string_is_valid(uuid) && strcmp(uuid, rrserver_links_node());
+         if (ok && restore) {
+            ok = rrserver_links_peer_policy_set(uuid, key, false);
+            if (ok) {
+               rrserver_links_peer_resume(uuid);
+            }
+         } else if (ok) {
+            ok = rrserver_links_peer_disconnect(uuid, key);
+         }
+         if (ok) {
+            db_add_audit_event(masterdb, client->chatname, restore ? "mesh.peering.restored" : "mesh.peering.disconnected", uuid);
+            admin_security_reply(client, "updated", restore ?
+               "Peering permitted again; removed dial addresses must be configured again." :
+               "Peer disconnected until explicitly reopened or server restarted; trust retained.");
+         } else {
+            admin_security_reply(client, "error", "Peering operation denied or peer no longer present");
+         }
+      } else if (!strcmp(action, "identity-revoke-local") || !strcmp(action, "identity-user-revoke")) {
          const char *subject = dict_get(request, "talk.target", "");
          const char *key = dict_get(request, "talk.data", "");
          bool server = !strcmp(action, "identity-revoke-local");
@@ -3935,6 +3989,10 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
             dict_add(local, "domain", cfg_get("domain"));
             dict_add(local, "site", cfg_get("station.name"));
             dict_add(local, "catalog_key", rr_identity_public_base64());
+            const char *cert = cfg_get("net.http.tls-cert");
+            char *spki = cert && *cert ? rr_crypto_cert_spki_sha256(cert) : NULL;
+            dict_add(local, "tls_spki", spki ? spki : "");
+            free(spki);
             rrserver_admin_send(client, "identities", "begin", local);
             dict_free(local);
          }
@@ -3947,8 +4005,14 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
          const char *uuid = dict_get(request, "talk.target", "");
          const char *confirmation = dict_get(request, "talk.data", "");
          const char *domain = cfg_get("domain");
+         /* New clients send the selected public key. Accept the older
+          * UUID confirmation only for an existing persisted dial record. */
+         bool legacy = !strcmp(confirmation, uuid);
+         bool known = !legacy && strlen(confirmation) == 44 &&
+             (rr_identity_known_signer(masterdb, domain, uuid, confirmation) ||
+              rrserver_links_peer_known(uuid, confirmation));
 
-         if (!g_uuid_string_is_valid(uuid) || !strcmp(uuid, rrserver_links_node()) || strcmp(confirmation, uuid)) {
+         if (!g_uuid_string_is_valid(uuid) || !strcmp(uuid, rrserver_links_node()) || (!legacy && !known)) {
             admin_security_reply(client, "error", "Select a remote peer UUID and confirm it exactly");
          } else {
             sqlite3_stmt *stmt = NULL;
@@ -3974,8 +4038,11 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
                stmt = NULL;
             }
 
-            if (ok && !removed) {
+            if (ok && !removed && !known) {
                ok = false;
+            }
+            if (ok) {
+               ok = rrserver_links_peer_policy_set(uuid, legacy ? "" : confirmation, true);
             }
 
             if (ok) {
@@ -3986,6 +4053,7 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
                sqlite3_exec(masterdb, "ROLLBACK", NULL, NULL, NULL);
                admin_security_reply(client, "error", "Peering removal failed or peer has no stored enrollment/dial record");
             } else {
+               rrserver_links_peer_disconnect(uuid, legacy ? NULL : confirmation);
                char *detail = g_strdup_printf("uuid=%s domain=%s rows=%u", uuid, domain, removed);
 
                if (detail) {
@@ -3994,7 +4062,7 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
                }
                Log(LOG_AUDIT, "mesh.peering", "%s removed peering for %s without revoking identity trust", client->chatname, uuid);
                ws_send_notice(client, "Removed peering configuration for %s; keys and trust retained.", uuid);
-               admin_security_reply(client, "updated", "Peering configuration removed; trust retained.");
+               admin_security_reply(client, "updated", "Peering removed and live link closed; identity trust retained.");
             }
          }
       }

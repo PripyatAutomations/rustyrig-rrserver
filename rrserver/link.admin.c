@@ -282,6 +282,10 @@ void link_command(const char *event, const char *data, rrconn_t *client, void *u
    }
    bool open = !strcasecmp(action, "open");
 
+   if (open && rrserver_links_peer_removed(peer->node, peer->catalog_key)) {
+      ws_send_error(client, "Peering was removed; restore peering explicitly before opening a link");
+      return;
+   }
    if (open && !peer->url[0]) {
       ws_send_error(client, "Peer has no outgoing URL");
 

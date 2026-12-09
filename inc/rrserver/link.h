@@ -37,4 +37,14 @@ typedef void (*rr_link_neighbor_fn)(const char *uuid, void *context);
 void rrserver_links_each_neighbor(rr_link_neighbor_fn cb, void *context);
 /* Gracefully depart after a signed self-revocation is saved and forwarded. */
 void rrserver_links_depart_revoked(const char *uuid, const char *ingress);
+/* Local adjacency policy is independent of cryptographic identity trust. */
+bool rrserver_links_peer_removed(const char *uuid, const char *key);
+bool rrserver_links_peer_policy_set(const char *uuid, const char *key, bool removed);
+bool rrserver_links_peer_known(const char *uuid, const char *key);
+const char *rrserver_links_peer_status(const char *uuid, const char *key);
+bool rrserver_links_peer_disconnect(const char *uuid, const char *key);
+void rrserver_links_peer_resume(const char *uuid);
+typedef bool (*rr_link_identity_fn)(const char *uuid, const char *site, const char *key,
+                                    const char *spki, void *context);
+bool rrserver_links_static_identities(rr_link_identity_fn emit, void *context);
 #endif
