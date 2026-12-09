@@ -1,6 +1,6 @@
 # Source installs deliberately target the files owned by Debian packages,
 # not /usr/local shadow copies. Paths are in mk/install-paths.mk.
-CONFIG_FILES = $(filter-out config/rrclient.callsign-lookup.cfg config/rrserver.callsign-lookup.cfg,$(wildcard config/*.cfg config/*.md)) config/ua-bans
+CONFIG_FILES = $(filter-out config/rrserver.callsign-lookup.cfg,$(wildcard config/rrserver*.cfg config/rrserver*.md)) config/ua-bans
 LOG_TOOLS = tools/rr-get-audit-log tools/rr-get-chat-log tools/rr-get-ptt-log tools/rr-audio-preflight
 # Only libraries still owned by rustyrig-fw may be installed here.
 RUSTYRIG_OWNED_LIBS = $(libs)
@@ -70,48 +70,19 @@ install-dev: install-libs
 	@set -e; for src in $(RUSTYRIG_OWNED_LIBS); do \
 		ln -sfn "$$(basename "$$src").0" "$(DESTDIR)$(LIBDIR)/$$(basename "$$src")"; \
 	done
-	@set -e; \
-		find inc -type f -name '*.h' ! -name autoconf.h -print | while IFS= read -r header; do \
-			install -Dm644 "$$header" "$(DESTDIR)$(PREFIX)/include/$${header#inc/}"; \
-		done; \
-		for component in librrsdrutils librrsdrmgr; do \
-			for header in "$$component"/*.h; do \
-				[ -f "$$header" ] || continue; \
-				install -Dm644 "$$header" "$(DESTDIR)$(PREFIX)/include/$$header"; \
-			done; \
-		done
-	install -Dm644 packaging/rustyrig-worker.pc "$(DESTDIR)$(PREFIX)/share/pkgconfig/rustyrig-worker.pc"
+	@set -e; find inc/rrserver -type f -name '*.h' ! -name autoconf.h -print | while IFS= read -r header; do \
+		install -Dm644 "$$header" "$(DESTDIR)$(PREFIX)/include/$${header#inc/}"; \
+	done
 
+# Client scripts, desktop entries and GTK assets are owned by rustyrig-client.
 install-assets:
-	install -Dm644 config/radio.channels.json "$(DESTDIR)$(PREFIX)/share/rustyrig/channels/radio.channels.json"
-	install -Dm644 packaging/org.rustyrig.set-system-time.policy "$(DESTDIR)$(PREFIX)/share/polkit-1/actions/org.rustyrig.set-system-time.policy"
-	install -d "$(DESTDIR)$(PREFIX)/share/rustyrig/scripts/client/autoload"
-	install -m644 rrscripts/soundboard.rrs rrscripts/rack-keyboard.rrs rrscripts/callsign-az.rrs rrscripts/wire-sag.rrs rrscripts/listener-routing.rrs rrscripts/voltmeter.rrs rrscripts/annotation-editor.rrs rrscripts/hotkey-manager.rrs rrscripts/cfgwizard.rrs "$(DESTDIR)$(PREFIX)/share/rustyrig/scripts/client/autoload/"
-	install -d "$(DESTDIR)$(UI_SCRIPT_DIR)"
-	install -m644 rrscripts/ui/*.rrs rrscripts/ui/default.theme "$(DESTDIR)$(UI_SCRIPT_DIR)/"
-	install -d "$(DESTDIR)$(UI_SCRIPT_DIR)/cfgwizard"
-	install -m644 rrscripts/ui/cfgwizard/*.rrs "$(DESTDIR)$(UI_SCRIPT_DIR)/cfgwizard/"
-	install -d "$(DESTDIR)$(CONF_DIR)/scripts/client/ui/cfgwizard"
-	install -d "$(DESTDIR)$(PREFIX)/share/rustyrig/scripts/client/rackbay"
-	install -m644 rrscripts/rackbay/*.rrs "$(DESTDIR)$(PREFIX)/share/rustyrig/scripts/client/rackbay/"
-	install -d "$(DESTDIR)$(CONF_DIR)/scripts/client/ui"
-	@test -e "$(DESTDIR)$(CONF_DIR)/scripts/README.md" || install -m644 rrscripts/ui/README.md "$(DESTDIR)$(CONF_DIR)/scripts/README.md"
-	# Generated from the built-in stylesheet. Reference only; never loaded by GTK.
-	install -d "$(DESTDIR)$(CONF_DIR)"
-	perl tools/releng-dump-css.pl --css > "$(DESTDIR)$(CONF_DIR)/rrclient.css"
-	chmod 644 "$(DESTDIR)$(CONF_DIR)/rrclient.css"
-	install -Dm644 res/rustyrig.png "$(DESTDIR)$(PREFIX)/share/icons/hicolor/48x48/apps/rustyrig.png"
-	install -Dm644 packaging/rustyrig-client.desktop "$(DESTDIR)$(PREFIX)/share/applications/rustyrig-client.desktop"
-	install -Dm644 packaging/rustyrig-rrr.desktop "$(DESTDIR)$(PREFIX)/share/applications/rustyrig-rrr.desktop"
-	install -d "$(DESTDIR)$(WEB_ROOT)"
-	@if [ -d www ]; then cp -a www/. "$(DESTDIR)$(WEB_ROOT)/"; fi
+	@echo "No client UI assets in the server source package."
 
 # SQL templates are shipped runtime data, unlike operator-maintained config.
 # Update them on every source install; never overwrite the live master.db.
 install-sql:
 	install -Dm644 sql/sqlite.master.sql "$(DESTDIR)$(DATADIR)/sql/sqlite.master.sql"
 	install -Dm644 sql/sqlite.master.preload.sql "$(DESTDIR)$(DATADIR)/sql/sqlite.master.preload.sql"
-	install -Dm644 sql/sqlite.client.sql "$(DESTDIR)$(DATADIR)/sql/sqlite.client.sql"
 	@echo "[install-sql] schema and preload => $(DESTDIR)$(DATADIR)/sql/"
 
 install-tools: bin/rrhashpass
@@ -166,13 +137,6 @@ uninstall:
 		rm -f "$(DESTDIR)$(LIBDIR)/$$(basename "$$src")" "$(DESTDIR)$(LIBDIR)/$$(basename "$$src").0"; \
 	done
 	@set -e; for src in $(LOG_TOOLS); do rm -f "$(DESTDIR)$(BINDIR)/$$(basename "$$src")"; done
-	@for src in rrscripts/ui/*.rrs rrscripts/ui/default.theme; do rm -f "$(DESTDIR)$(UI_SCRIPT_DIR)/${src##*/}"; done
-	@for src in rrscripts/ui/cfgwizard/*.rrs; do rm -f "$(DESTDIR)$(UI_SCRIPT_DIR)/cfgwizard/${src##*/}"; done
-	rm -f "$(DESTDIR)$(PREFIX)/share/rustyrig/scripts/client/autoload/cfgwizard.rrs"
-	rm -f "$(DESTDIR)$(CONF_DIR)/rrclient.css"
 	rm -f "$(DESTDIR)$(PREFIX)/lib/rustyrig/rrhashpass"
-	rm -f "$(DESTDIR)$(PREFIX)/share/icons/hicolor/48x48/apps/rustyrig.png"
-	rm -f "$(DESTDIR)$(PREFIX)/share/applications/rustyrig-client.desktop"
-	rm -f "$(DESTDIR)$(PREFIX)/share/applications/rustyrig-rrr.desktop"
-	rm -f "$(DESTDIR)$(DATADIR)/sql/sqlite.master.sql" "$(DESTDIR)$(DATADIR)/sql/sqlite.master.preload.sql" "$(DESTDIR)$(DATADIR)/sql/sqlite.client.sql"
+	rm -f "$(DESTDIR)$(DATADIR)/sql/sqlite.master.sql" "$(DESTDIR)$(DATADIR)/sql/sqlite.master.preload.sql"
 	@echo "Removed RustyRig-owned installed files; retained configs, state and web data."

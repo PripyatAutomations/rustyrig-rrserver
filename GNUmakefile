@@ -20,7 +20,7 @@ INSTALLER=rrclient.win64.${DATE}.exe
 
 # Diagnose a missing executable before probing installed development libraries.
 # Pure maintenance targets must remain usable without the build toolchain.
-ifneq ($(strip $(if $(MAKECMDGOALS),$(filter-out clean distclean uninstall gmatrix-clean src-deb source-deb,$(MAKECMDGOALS)),all)),)
+ifneq ($(strip $(if $(MAKECMDGOALS),$(filter-out clean distclean uninstall src-deb source-deb,$(MAKECMDGOALS)),all)),)
 ifeq ($(shell pkg-config --version >/dev/null 2>&1 && echo yes),)
 $(error Required build tool 'pkg-config' is missing or not executable. Install pkg-config (Debian/Devuan: apt install pkg-config; Fedora: dnf install pkgconf-pkg-config; Arch: pacman -S pkgconf))
 endif
@@ -48,7 +48,7 @@ RRPROTO_PROBE := $(shell RRPROTO_CC='$(AXE_CC)' RRPROTO_PKG_CONFIG='$(RRPROTO_PK
 IRC_PROBE := $(shell IRC_CC='$(AXE_CC)' IRC_PKG_CONFIG='$(IRC_PKG_CONFIG)' \
     IRC_CPPFLAGS='$(CPPFLAGS)' IRC_CFLAGS='$(CFLAGS) $(shell pkg-config --cflags glib-2.0 2>/dev/null)' \
     IRC_LDFLAGS='$(LDFLAGS)' sh tools/probe-librustyirc.sh)
-ifeq ($(filter clean distclean uninstall gmatrix-clean,$(MAKECMDGOALS)),)
+ifeq ($(filter clean distclean uninstall,$(MAKECMDGOALS)),)
 ifeq ($(AXE_PROBE),none)
 $(error Installed librustyaxe development headers/library required)
 endif
@@ -60,8 +60,8 @@ $(error Installed librustyirc development headers/library required)
 endif
 endif
 # Never link against stale local copies from pre-split checkouts.
-ifeq ($(filter clean distclean uninstall gmatrix-clean,$(MAKECMDGOALS)),)
-ifneq ($(strip $(wildcard librustyaxe.so* librrprotocol.so* librustyirc.so*)),)
+ifeq ($(filter clean distclean uninstall,$(MAKECMDGOALS)),)
+ifneq ($(strip $(wildcard librustyaxe.so* librrprotocol.so* librustyirc.so* libfwdspmgr.so* librrsdrutils.so* librrsdrmgr.so* librustyrig.so*)),)
 $(error Stale local shared libraries in checkout; run make distclean)
 endif
 endif
@@ -85,13 +85,9 @@ endif
 
 extra_clean += $(wildcard ${BUILD_DIR}/*.h) $(wildcard */compile_commands.json)
 extra_clean += ${EEPROM_FILE} librustyaxe.so librustyaxe.so.1 librrprotocol.so librrprotocol.so.1 librustyirc.so librustyirc.so.1
-extra_clean += firmware.log libmongoose.so
+extra_clean += firmware.log libmongoose.so $(wildcard libfwdspmgr.so* librrsdrutils.so* librrsdrmgr.so* librustyrig.so*) bin/fwdsp
 # Remove stale pre-integration standalone editor binaries on make clean.
 extra_clean += bin/rrpipelines
-extra_clean_targets += gmatrix-clean
-.PHONY: gmatrix-clean
-gmatrix-clean:
-	$(MAKE) -C gmatrix clean
 
 # All builds need a generated configuration header; only embedded builds
 # need EEPROM layout/types and a firmware image.
@@ -111,25 +107,10 @@ $(error Bundled receiver tools were removed; build rustyrig-rrbridge instead)
 endif
 include rrgpio/rules.mk
 
-ifeq (${BUILD_RRCLIENT},true)
-include rrclient/rules.mk
-endif
 
-ifeq (${BUILD_RRSERVER},true)
 include rrserver/rules.mk
-endif
 
 # FWDSP is built and packaged by librustyrig; rrserver links its SDK only.
-
-# Optional standalone GTK screensaver. Part of the ordinary build and
-# install-bin artifact list, so 'make install' and Debian packaging agree.
-ifneq ($(filter true,$(USE_GTK)),)
-ifneq ($(OS),DARWIN)
-bins += gmatrix/gmatrix
-gmatrix/gmatrix: gmatrix/gmatrix.c gmatrix/gmatrix.h gmatrix/Makefile
-	$(MAKE) -C gmatrix all
-endif
-endif
 
 include mk/install.mk
 include mk/win64.mk
@@ -162,12 +143,6 @@ modem-workers:
 	@exit 2
 
 world: after-config
-
-# The codec/GPSP harness also runs automatically in make test through
-# rrclient/tests/test_codec_commands.sh (run-tests.sh discovers test_*.sh).
-.PHONY: test-rrclient-codecs
-test-rrclient-codecs: ${bins}
-	bash rrclient/tests/test_codec_commands.sh
 
 # Audit RustyRig-owned files without modifying the sources. External libraries
 # are maintained separately, and third-party assets are excluded.
@@ -219,7 +194,7 @@ test-mongoose:
 test-transports:
 	bash tests/test-transports.sh both
 
-TEST_SUITES ?= selftest packaging rrserver fwdsp
+TEST_SUITES ?= selftest packaging rrserver
 # Test binaries and integration suites need the complete configured build,
 # including generated headers and optional components. GNU make waits for
 # every prerequisite to succeed before starting the test runner, even with -j.
@@ -245,7 +220,7 @@ ptt-log:
 	./tools/rr-get-ptt-log
 
 # Native programs and the child share the codec list and fallback pipelines.
-${BUILD_DIR}/rrclient/defconfig.o ${BUILD_DIR}/rrserver/defconfig.o ${BUILD_DIR}/fwdsp/defconfig.o: /usr/include/fwdsp/default-pipelines.h
+${BUILD_DIR}/rrserver/defconfig.o: /usr/include/fwdsp/default-pipelines.h
 
 # Refresh tracked source-derived privilege catalogs for native and browser editors.
 .PHONY: privileges
