@@ -82,3 +82,16 @@ Description: Isolated Hamlib worker and legacy backend for RustyRig
  The rrhamlib executable is installed under /usr/libexec/rustyrig.
  The legacy module is installed in
  /usr/lib/rustyrig/modules/rrserver. Loaded only when a rig selects backend=hamlib-legacy.
+
+Package: rustyrig-fwdsp
+Architecture: any
+Pre-Depends: adduser
+Depends: gstreamer1.0-tools, gstreamer1.0-plugins-base,
+ gstreamer1.0-plugins-good, gstreamer1.0-pulseaudio, gstreamer1.0-alsa,
+ gstreamer1.0-plugins-bad,
+ ${shlibs:Depends}, ${misc:Depends}
+Conflicts: libfwdspmgr (<< 1.0.2-4~), libfwdspmgr-dev (<< 1.0.2-4~)
+Replaces: libfwdspmgr (<< 1.0.2-4~), libfwdspmgr-dev (<< 1.0.2-4~)
+Description: Rusty Rigs shared audio processing engine
+ RustyRig audio processing engine including the fwdsp GStreamer worker,
+ the shared DSP pipeline manager library, and development headers.
