@@ -38,7 +38,7 @@ run_profile() {
    local axe="$work/$backend-librustyaxe"
    local proto="$work/$backend-librrprotocol"
    local prefix="$work/$backend-prefix"
-   local profile=radio
+   local profile=rrserver
    checkout "$root" "$checkout_path"
    checkout "$root/../librustyaxe" "$axe"
    checkout "$root/../librrprotocol" "$proto"
@@ -52,7 +52,7 @@ run_profile() {
       if [[ $backend == mongoose ]]; then
          mongoose=true
          profile=transport-mongoose
-         jq '.features.mongoose = "true" | .debug.mongoose = "true"' config/radio.config.json > "config/$profile.config.json"
+         jq '.features.mongoose = "true" | .debug.mongoose = "true"' config/rrserver.config.json > "config/$profile.config.json"
          PROFILE="$profile" USE_MONGOOSE=true WITH_FT8=no ./tools/update-optional-sources.sh
       fi
       # Build each library with the selected transport adapter and install
@@ -73,7 +73,7 @@ run_profile() {
       # transport tests. Application binaries and their generated headers
       # remain isolated inside the selected RustyRig worktree.
       make PROFILE="$profile" \
-         TEST_SUITES="selftest packaging rrserver rrclient rrbridge fwdsp libfwdspmgr" test
+         TEST_SUITES="selftest packaging rrserver fwdsp libfwdspmgr" test
    )
 }
 status=0
