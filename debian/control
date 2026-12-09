@@ -54,7 +54,7 @@ Package: rustyrig-server
 Build-Profiles: <!pkg.rustyrig.client-only>
 Architecture: any
 Pre-Depends: librustyrig1 (>= 1.1.2), adduser
-Depends: rustyrig-common (>= 1.1.0), acl, debconf, jq, sqlite3, python3, rustyrig-fwdsp (= ${binary:Version}), librustyaxe1 (>= 0.2.7), ${shlibs:Depends}, ${misc:Depends}
+Depends: rustyrig-common (>= 1.1.0), acl, debconf, jq, sqlite3, python3, rustyrig-fwdsp (>= 1.1.2), librustyaxe1 (>= 0.2.7), ${shlibs:Depends}, ${misc:Depends}
 Recommends: rustyrig-rrbridge (>= 1.0.8), rustyrig-callsign-lookup (>= 1.0.3), rustyrig-modems (>= 1.0.8), librustyaxe-pulseaudio, librustyaxe-alsa
 Suggests: rustyrig-server-hamlib
 Description: RustyRig server
@@ -78,18 +78,3 @@ Description: Isolated Hamlib worker and legacy backend for RustyRig
  The rrhamlib executable is installed under /usr/libexec/rustyrig.
  The legacy module is installed in
  /usr/lib/rustyrig/modules/rrserver. Loaded only when a rig selects backend=hamlib-legacy.
-
-Package: rustyrig-fwdsp
-Architecture: any
-Pre-Depends: adduser
-Depends: gstreamer1.0-tools, gstreamer1.0-plugins-base,
- gstreamer1.0-plugins-good,
- gstreamer1.0-plugins-bad,
- ${shlibs:Depends}, ${misc:Depends}
-Recommends: gstreamer1.0-pulseaudio, gstreamer1.0-alsa
-Conflicts: libfwdspmgr (<< 1.0.2-4~), libfwdspmgr-dev (<< 1.0.2-4~)
-Replaces: libfwdspmgr (<< 1.0.2-4~), libfwdspmgr-dev (<< 1.0.2-4~)
-Description: Rusty Rigs shared audio processing engine
- RustyRig GStreamer audio processing worker. The shared DSP manager
- belongs to librustyrig1.
-
