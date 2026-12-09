@@ -93,8 +93,14 @@ override_dh_auto_build:
 	# Binary destinations are shared; force outputs to match their profile even
 	# when packaging follows a prior developer build of a different profile.
 	rm -f bin/rrhashpass bin/rrserver bin/rrhashpass bin/rrserver-gps-nmea.so bin/rrserver-gpsd.so bin/rrserver-hamlib.so bin/rrhamlib bin/rr-dds-si5351 bin/fwdsp bin/rrbridge bin/rrbridge-kiwi.so bin/rrbridge-openwebrx.so bin/rrbridge-rtl_tcp.so bin/rrbridge-spyserver.so bin/rrbridge-fmdx.so bin/rrbridge-novasdr.so bin/rrbridge-ubersdr.so bin/rrbridge-rtlsdr.so bin/rrsdr bin/rustyrig-server-gpiod.so libfwdspmgr.so
-	# Compile server-side binaries and shared helpers with their own profile.
-	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) $(if $(filter no,$(RR_BUILD_SERVER)),WITH_HAMLIB=no,) $(DEB_TRANSPORT_FLAGS) $(DEB_GPIO_FLAGS) $(DEB_RTL_FLAGS) $(DEB_HOST_AUDIO_FLAGS) $(if $(filter yes,$(RR_BUILD_SERVER)),$(OPTIONAL_MAKE_FLAGS),)
+	# A client-only package build needs the shared fwdsp helper, not rrserver.
+	# Build precisely that target so a workstation never compiles or installs
+	# server binaries just to satisfy rustyrig-client's runtime dependency.
+ifeq ($(RR_BUILD_SERVER),yes)
+	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) $(DEB_TRANSPORT_FLAGS) $(DEB_GPIO_FLAGS) $(DEB_RTL_FLAGS) $(DEB_HOST_AUDIO_FLAGS) $(OPTIONAL_MAKE_FLAGS)
+else
+	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) bin/fwdsp WITH_HAMLIB=no USE_GPIO=false USE_GTK=false $(DEB_TRANSPORT_FLAGS) $(DEB_RTL_FLAGS)
+endif
 ifeq ($(RR_BUILD_CLIENT),yes)
 	# Executables live in bin/, not build/PROFILE: prevent cross-profile reuse.
 	rm -f bin/rrclient bin/rrclient-gtk.so gmatrix/gmatrix
