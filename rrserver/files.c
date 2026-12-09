@@ -22,7 +22,7 @@
 #include <rrserver/files.h>
 #include <rrserver/files.policy.h>
 #include <rrserver/files.limits.h>
-#include <rustyrig/file.transfer-wire.h>
+#include <librustyrig/file.transfer-wire.h>
 #include <librrprotocol/ws.binframe.h>
 #include <librustyaxe/transport.h>
 #define FILE_CHUNK 24576
