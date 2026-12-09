@@ -145,6 +145,12 @@ include mk/packaging.mk
 # Relink programs and libraries when their runtime search paths change.
 ${bins} ${libs}: mk/compile.mk
 
+# A fresh checkout has no bin/ directory (Git does not track empty dirs).
+# Order-only so creating output files does not trigger unrelated relinks.
+$(filter bin/%,$(bins) $(libs) $(extra_build)): | bin
+bin:
+	@mkdir -p "$@"
+
 
 ${BUILD_DIR}/.stamp:
 	mkdir -p "${BUILD_DIR}"
