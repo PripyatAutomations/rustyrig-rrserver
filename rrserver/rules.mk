@@ -162,6 +162,9 @@ rrserver_objs += ws.mediachan.o
 
 # A Hamlib-selected build links only the IPC proxy, never libhamlib.
 ifeq ($(USE_HAMLIB),true)
+# Keep registration in sync with the actual linked backend object, not a
+# potentially stale generated build_config.h feature definition.
+CFLAGS_RRSERVER += -DRRSERVER_HAMLIB_PROXY_LINKED=1
 rrserver_objs += backend.hamlib-proxy.o
 rrserver_objs += hamlib.transport.o     # Per-rig socketpair and process supervision
 endif
