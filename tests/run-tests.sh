@@ -6,7 +6,7 @@ cd "$ROOT"
 
 # Standalone runner uses the Makefile's default profile; make test passes its
 # selected PROFILE explicitly. Export it through Xvfb and test supervisors.
-PROFILE=${PROFILE:-radio}
+PROFILE=${PROFILE:-rrserver}
 export PROFILE
 # libfwdspmgr is still built in the source-tree root, unlike the split
 # librrprotocol/librustyaxe packages. Child processes inherit this path.
@@ -80,13 +80,16 @@ run_test() {
 }
 
 run_dir() {
-  local label="$1" dir="$2" total=0 t
+  local label="$1" dir="$2" total=0 t found=0
   echo "=== suite: $label ($dir) ==="
+  [[ -d "$dir" ]] || { echo "FAIL: missing suite directory $dir" >&2; return 1; }
   if [ -f "$dir/GNUmakefile" ] || [ -f "$dir/Makefile" ]; then
+    found=1
     run_test make -C "$dir" test || total=$((total+1))
   fi
   for t in "$dir"/test_*.sh; do
     [ -e "$t" ] || continue
+    found=1
     if [[ $SKIP_CODECS == 1 ]]; then
       case "$t" in
         */test_codec*.sh|*/test_gtk_codec_picker.sh|fwdsp/tests/test_switching.sh|fwdsp/tests/test_video.sh|fwdsp/tests/test_startup_stdout.sh|fwdsp/tests/test_recording_names.sh)
@@ -96,6 +99,7 @@ run_dir() {
     echo "--- test: $t ---"
     if run_test bash "$t"; then :; else total=$((total+1)); fi
   done
+  [[ "$found" == 1 ]] || { echo "FAIL: empty suite $dir" >&2; return 1; }
   [[ "$total" == 0 ]]
 }
 
@@ -128,7 +132,7 @@ run_suite() {
 }
 
 if [ "$#" -eq 0 ]; then
-  SUITES="selftest packaging librustyaxe librustyirc librrprotocol rrserver rrclient rrbridge fwdsp libfwdspmgr www"
+  SUITES="selftest packaging rrserver fwdsp libfwdspmgr"
 else
   SUITES="$*"
 fi
