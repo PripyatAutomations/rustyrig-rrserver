@@ -598,10 +598,7 @@ static void poll_dir(const char *event, const char *data, rrconn_t *client, void
    (void)unused;
    complete_download();
 
-   /* The server must refresh upstream without requiring a client to open the directory or press Refresh. This work runs in its existing worker. */
-   if (db && !request.thread && time(NULL) >= next_fetch) {
-      start_fetch(false);
-   }
+   /* Upstream fetches start only on an authorized directory request. */
 }
 
 bool rrserver_receiver_spyserver_init(void) {

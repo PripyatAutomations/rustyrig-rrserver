@@ -591,8 +591,8 @@ static void on_poll(const char *event,const char *data,rrconn_t *client,void *us
    (void)event;(void)data;(void)client;(void)user;
    for (guint i=0;i<G_N_ELEMENTS(sources);++i) {
       PublicSource *s=&sources[i];
+      /* Poll only for worker completion. Upstream fetches are demand-driven. */
       collect_finished(s);
-      start_fetch(s,false);
    }
 }
 bool rrserver_receiver_public_init(void) {
