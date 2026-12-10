@@ -146,6 +146,26 @@ void rrserver_audio_routing_tone_feed(const char *uuid, const int16_t *pcm, size
                                       unsigned channels, gint64 now_us) {
    rrserver_audio_routing_tone_feed_bus(uuid, RR_AUDIO_TONE_RX_16, 16000, pcm, frames, channels, now_us);
 }
+size_t rrserver_audio_routing_tone_status_all(gint64 now_us, rrserver_tone_status_t *out, size_t capacity) {
+   if (!out || !capacity || now_us <= 0) {
+      return 0;
+   }
+   size_t count = 0;
+   g_mutex_lock(&tone_lock);
+   for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES && count < capacity; i++) {
+      const tone_runtime_t *t = tones[i];
+      if (!t) {
+         continue;
+      }
+      rrserver_tone_status_t *row = &out[count++];
+      g_strlcpy(row->id, t->config.id, sizeof(row->id));
+      row->valid = t->dsp.valid && t->last_us > 0 && now_us >= t->last_us &&
+         now_us - t->last_us <= 100000;
+      row->detected = row->valid && t->dsp.detected;
+   }
+   g_mutex_unlock(&tone_lock);
+   return count;
+}
 bool rrserver_audio_routing_tone_status(const char *id, gint64 now_us, bool *valid, bool *detected) {
    if (!valid || !detected) {
       return false;

@@ -101,6 +101,11 @@ void rrserver_audio_routing_tone_feed_bus(const char *rig_uuid, rr_audio_tone_bu
    unsigned rate, const int16_t *pcm, size_t frames, unsigned channels, gint64 now_us);
 void rrserver_audio_routing_tone_feed(const char *rig_uuid, const int16_t *pcm, size_t frames,
                                       unsigned channels, gint64 now_us);
+typedef struct {
+   char id[64];
+   bool valid, detected;
+} rrserver_tone_status_t;
+size_t rrserver_audio_routing_tone_status_all(gint64 now_us, rrserver_tone_status_t *out, size_t capacity);
 bool rrserver_audio_routing_tone_status(const char *id, gint64 now_us, bool *valid, bool *detected);
 void rrserver_audio_routing_tone_reset(const char *rig_uuid);
 const void *rrserver_audio_routing_process(const void *pcm, size_t bytes, unsigned gain_percent);

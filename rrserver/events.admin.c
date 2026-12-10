@@ -3483,6 +3483,8 @@ typedef struct {
    gint64 next_due_us;
    guint interval_ms;
    GHashTable *last_rigs; /* UUID -> last capture/playback runtime pair */
+   char last_tones[RR_AUDIO_ROUTE_MAX_TONES * 68u + 1u];
+   gint64 last_tones_us;
 } rr_server_live_viewer_t;
 static GHashTable *rr_server_live_viewers; /* rrconn_t* -> viewer, unowned key */
 static void rr_server_live_viewer_free(gpointer data) {
@@ -3515,6 +3517,7 @@ static void rr_server_audio_live_subscribe(rrconn_t *client, bool enabled, const
    }
    viewer->interval_ms = interval_ms;
    viewer->next_due_us = g_get_monotonic_time();
+   viewer->last_tones_us = 0;
 }
 typedef struct {
    rrconn_t *client;
@@ -3589,6 +3592,34 @@ static void rr_server_audio_live_poll(const char *event, const char *data, rrcon
       rr_server_live_status_t state = {.client = viewer_client, .viewer = viewer};
       if (rig.rigs)
          rr_rig_registry_foreach(rig.rigs, rr_server_audio_rig_live_status, &state);
+      /* One bounded status row per changed detector set, with a heartbeat
+       * for UI expiry. This is observation, not event or PTT dispatch. */
+      if (!state.failed) {
+         rrserver_tone_status_t rows[RR_AUDIO_ROUTE_MAX_TONES];
+         size_t n = rrserver_audio_routing_tone_status_all(now_us, rows, G_N_ELEMENTS(rows));
+         GString *signals = g_string_sized_new(128);
+         for (size_t i = 0; i < n; i++) {
+            g_string_append_printf(signals, "%s=%c;", rows[i].id,
+               !rows[i].valid ? '?' : rows[i].detected ? '1' : '0');
+         }
+         const gint64 heartbeat = MAX(2000000, (gint64)viewer->interval_ms * 2000);
+         if (!viewer->last_tones_us || strcmp(viewer->last_tones, signals->str) ||
+             now_us - viewer->last_tones_us >= heartbeat) {
+            dict *row = dict_new();
+            if (!row) {
+               state.failed = true;
+            } else {
+               dict_add(row, "signals", signals->str);
+               state.failed = !rrserver_admin_send(viewer_client, "server-audio-routing", "status-tone", row);
+               dict_free(row);
+               if (!state.failed) {
+                  g_strlcpy(viewer->last_tones, signals->str, sizeof(viewer->last_tones));
+                  viewer->last_tones_us = now_us;
+               }
+            }
+         }
+         g_string_free(signals, TRUE);
+      }
       if (state.failed) {
          Log(LOG_WARN, "routing", "Stopping SrvRouting runtime status for %s: delivery failed", viewer_client->chatname);
          g_hash_table_iter_remove(&iter);
