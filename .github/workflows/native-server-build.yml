@@ -10,6 +10,7 @@ on:
       - 'CHANGELOG'
       - 'inc/**'
       - 'debian/**'
+      - 'packaging/**'
       - 'tools/**'
   pull_request:
     paths:
@@ -18,6 +19,7 @@ on:
       - '**.mk'
       - 'GNUmakefile'
       - 'debian/**'
+      - 'packaging/**'
       - '.github/workflows/**'
   workflow_dispatch:
 
@@ -67,6 +69,12 @@ jobs:
           dpkg-parsechangelog -l server-under-test/CHANGELOG -S Version
           find rrpk/deb -name 'rustyrig-server*.deb' -print -quit | grep -q .
           for file in rrpk/deb/rustyrig-server*.deb; do dpkg-deb --info "$file" >/dev/null; done
+      - name: Verify packaged state permissions and ACL repair
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends acl sqlite3
+          cd rrpk/src/rustyrig-rrserver
+          bash packaging/tests/test_admin_permissions.sh
       - name: Run headless server routing regression
         run: |
           pkg-config --exists librustyrig glib-2.0
