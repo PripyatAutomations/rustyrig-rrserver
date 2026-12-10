@@ -54,7 +54,8 @@ enum rr_hamlib_ipc_operation {
    RR_HAMLIB_OP_POWER_SET,
    RR_HAMLIB_OP_SPLIT_SET,
    RR_HAMLIB_OP_SWAP,
-   RR_HAMLIB_OP_PTT_ON
+   RR_HAMLIB_OP_PTT_ON,
+   RR_HAMLIB_OP_CW_CHECK /* Query: result[1] = 0 other mode, 1 verified CW. */
 };
 enum rr_hamlib_ipc_mode {
    RR_HAMLIB_MODE_NONE,

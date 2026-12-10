@@ -195,7 +195,7 @@ static void execute_command(RIG *rig, tx_watchdog_t *watch, const uint8_t *comma
    /* Physical CAT state is authoritative. Never change a VFO or controls
     * while transmitting, including external/manual PTT not initiated here.
     */
-   if (operation != RR_HAMLIB_OP_POLL) {
+   if (operation != RR_HAMLIB_OP_POLL && operation != RR_HAMLIB_OP_CW_CHECK) {
       ptt_t keyed = RIG_PTT_ON;
       if (rig_get_ptt(rig, RIG_VFO_CURR, &keyed) != RIG_OK || keyed != RIG_PTT_OFF) {
          return;
@@ -267,6 +267,37 @@ static void execute_command(RIG *rig, tx_watchdog_t *watch, const uint8_t *comma
          rr_hamlib_ipc_put32(reply + 8, wire_mode(mode));
          rr_hamlib_ipc_put32(reply + 12, width > 0 && (uint64_t)width <= UINT32_MAX ? (uint32_t)width : 0);
          reply[1] = rc == RIG_OK && ptt == RIG_PTT_OFF ? 0 : 1;
+         break;
+      }
+      case RR_HAMLIB_OP_CW_CHECK: {
+         if (requested > 1 || atomic_load(&watch->fault) || !atomic_load(&watch->control_active)) {
+            return;
+         }
+         rmode_t mode = RIG_MODE_NONE;
+         pbwidth_t width = 0;
+         if (rig_get_mode(rig, vfo, &mode, &width) != RIG_OK || mode == RIG_MODE_NONE) {
+            return;
+         }
+         if (mode != RIG_MODE_CW && mode != RIG_MODE_CWR) {
+            rc = RIG_OK;
+            break;
+         }
+         vfo_t active = RIG_VFO_NONE, tx_vfo = RIG_VFO_NONE;
+         split_t split = RIG_SPLIT_ON;
+         if (rig_get_vfo(rig, &active) != RIG_OK || active != vfo ||
+             rig_get_split_vfo(rig, vfo, &split, &tx_vfo) != RIG_OK || split != RIG_SPLIT_OFF) {
+            return;
+         }
+         if (requested == 0) {
+            ptt_t keyed = RIG_PTT_ON;
+            if (rig_get_ptt(rig, RIG_VFO_CURR, &keyed) != RIG_OK || keyed != RIG_PTT_OFF) {
+               return;
+            }
+         }
+         /* Break-in can report TX during a mark or hang time. Never
+          * assert CAT PTT or change active VFO in this query. */
+         reply[1] = 1;
+         rc = RIG_OK;
          break;
       }
       case RR_HAMLIB_OP_PTT_ON: {

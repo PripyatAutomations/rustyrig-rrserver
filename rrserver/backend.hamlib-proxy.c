@@ -300,7 +300,7 @@ static rr_vfo_data_t *hp_poll(rr_backend_t *b, rr_server_vfo_t *v) {
    /* Only real backend activity renews TX; the transport heartbeat is
     * deliberately independent and never extends the key-down lease.
     */
-   if (p && index_of(v, &index) && p->transmitting[index] &&
+   if (p && !rr_cw_key_selected(b->cw_key) && index_of(v, &index) && p->transmitting[index] &&
        (!p->transport_active || !rr_hamlib_transport_ready(&p->transport) || !rr_backend_config_get_bool(b, "hamlib.tx-enabled", false) ||
         !renew_tx_lease(b))) {
       p->known[index] = false;
@@ -383,6 +383,17 @@ static rr_vfo_data_t *hp_poll(rr_backend_t *b, rr_server_vfo_t *v) {
    rr_backend_property_observe(b, v, RR_PROP_VFO_WIDTH, VAL_INT, &width);
    return state;
 }
+static int hp_cw_tx_check(rr_backend_t *b, rr_server_vfo_t *v, bool starting) {
+   hamlib_proxy_t *p = proxy(b);
+   uint8_t reply[RR_HAMLIB_IPC_RESULT_SIZE];
+   if (!p || p->tx_inhibit || !rr_backend_config_get_bool(b, "hamlib.tx-enabled", false) ||
+       (starting && p->recovered_ms > 0 && rr_backend_worker_job_queued_ms() <= p->recovered_ms) ||
+       !request(b, v, RR_HAMLIB_OP_CW_CHECK, starting ? 0 : 1, reply)) {
+      return -1;
+   }
+   return reply[1] <= 1 ? reply[1] : -1;
+}
+
 static bool hp_ptt(rr_backend_t *b, rr_server_vfo_t *v, bool keydown) {
    hamlib_proxy_t *p = proxy(b);
    if (keydown) {
@@ -502,6 +513,7 @@ static const rr_backend_funcs_t api = {.create = hp_create,
                                        .poll_state = hp_poll,
                                        .ptt_set = hp_ptt,
                                        .ptt_get = hp_ptt_get,
+                                       .cw_tx_check = hp_cw_tx_check,
                                        .freq_set = hp_freq_set,
                                        .freq_get = hp_freq_get,
                                        .mode_set = hp_mode_set,

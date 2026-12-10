@@ -235,6 +235,9 @@ static void execute(struct rr_backend_worker *worker, backend_job_t *job) {
       goto halted_done;
    }
 
+   if (job->operation != RR_BACKEND_POLL && job->operation != RR_BACKEND_MENU_READ && job->operation != RR_BACKEND_PTT) {
+      rr_cw_key_disarm(backend->cw_key);
+   }
    switch (job->operation) {
       case RR_BACKEND_BRIGHTNESS:
       case RR_BACKEND_SPEAKER_VOLUME: {
@@ -314,7 +317,28 @@ static void execute(struct rr_backend_worker *worker, backend_job_t *job) {
          break;
       }
       case RR_BACKEND_PTT: {
-         job->failed = !api->ptt_set || api->ptt_set(backend, job->vfo, job->value.i);
+         if (!job->value.i) {
+            rr_cw_key_disarm(backend->cw_key);
+            job->failed = !api->ptt_set || api->ptt_set(backend, job->vfo, false);
+            if (!job->failed) {
+               rr_cw_key_finish(backend->cw_key);
+            }
+         } else if (backend->type->cw_serial_key && rr_backend_config_get_bool(backend, "cw.key-enabled", false)) {
+            int route = api->cw_tx_check ? api->cw_tx_check(backend, job->vfo, true) : -1;
+            if (route == 1) {
+               job->failed = !rr_cw_key_prepare(backend->cw_key);
+               if (job->failed) {
+                  rr_backend_log(backend, LOG_WARN, "backend.cw", "CW TX denied: dedicated KEY unavailable or not released");
+               }
+            } else if (route == 0 && !rr_cw_key_selected(backend->cw_key)) {
+               job->failed = !api->ptt_set || api->ptt_set(backend, job->vfo, true);
+            } else {
+               job->failed = true;
+               rr_backend_log(backend, LOG_WARN, "backend.cw", "CW/voice TX selection unverified; refusing PTT");
+            }
+         } else {
+            job->failed = rr_cw_key_selected(backend->cw_key) || !api->ptt_set || api->ptt_set(backend, job->vfo, true);
+         }
          break;
       }
       default: {
@@ -371,8 +395,10 @@ halted_done:
                      (int)job->index, total_ms - control_ms, total_ms);
    }
    job->ptt = api->ptt_get && api->ptt_get(backend, job->vfo);
-   if (job->index == backend->active_vfo && job->operation == RR_BACKEND_POLL && (!job->observed || !job->ptt)) {
-      rr_cw_key_disarm(backend->cw_key);
+   if (job->index == backend->active_vfo && job->operation == RR_BACKEND_POLL && rr_cw_key_selected(backend->cw_key)) {
+      bool healthy = job->observed && job->state.mode == MODE_CW && api->cw_tx_check &&
+                     api->cw_tx_check(backend, job->vfo, false) == 1;
+      rr_cw_key_cat_health(backend->cw_key, healthy);
    }
    /* A backend can discover a missing VFO only after probing hardware.
     * Snapshot on the hardware thread; apply cache + room changes on main. */
@@ -480,7 +506,7 @@ bool rr_backend_worker_submit(rr_backend_t *backend, rr_server_vfo_t *vfo, rr_ba
       return true;
    }
    bool release = operation == RR_BACKEND_PTT && !value.i;
-   if (release) {
+   if (release || (operation != RR_BACKEND_POLL && operation != RR_BACKEND_MENU_READ && operation != RR_BACKEND_PTT)) {
       rr_cw_key_disarm(backend->cw_key);
    }
 

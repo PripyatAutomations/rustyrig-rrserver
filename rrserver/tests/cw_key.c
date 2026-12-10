@@ -55,6 +55,19 @@ static void test_watchdog(void) {
    pthread_condattr_destroy(&attr);
    assert(!pthread_create(&key->thread, NULL, rr_cw_key_watch, key));
 
+   assert(!rr_cw_key_grant(key));
+   assert(rr_cw_key_prepare(key));
+   assert(rr_cw_key_selected(key));
+   assert(rr_cw_key_grant(key));
+   assert(rr_cw_key_granted(key));
+   rr_cw_key_cat_health(key, false);
+   assert(!rr_cw_key_granted(key));
+   assert(!rr_cw_key_grant(key));
+   rr_cw_key_cat_health(key, true);
+   assert(!rr_cw_key_grant(key));
+   rr_cw_key_finish(key);
+   assert(!rr_cw_key_selected(key));
+
    rr_cw_key_arm(key);
    rr_cw_key_sample(key, true, false);
    rr_cw_key_sample(key, true, true);

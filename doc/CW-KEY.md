@@ -17,12 +17,17 @@ Serial adapters may assert control lines briefly during open, reset or USB
 enumeration. Test with RF inhibited and use external fail-safe hardware.
 Modem-line readback verifies the host line, not actual RF.
 
-Patch DETECT to KEY in SrvRouting. This experimental implementation requires
-a separate existing authorized and confirmed PTT/TX session as an arm.
-KEY never asserts PTT itself. It accepts only CW mode and a fresh valid low
-before key-down. Confirm that the radio does not generate a continuous CW
-carrier on PTT before using it. Hamlib TX still requires its existing opt-in
-and subprocess lease.
+Patch DETECT to KEY in SrvRouting. With cw.key-enabled=true, an authorized
+TX request selects the KEY-only path automatically when hardware reports
+CW/CW-R. No CAT PTT ON is sent for that grant; non-CW modes retain normal
+PTT. Mode selection alone never grants TX. Release and re-request TX after
+a mode, VFO, frequency or other hardware control change. Existing ownership,
+quota, accounting and TX timeout rules apply to the whole grant. Configure
+the radio for straight-key input and break-in; native Yaesu checks break-in,
+no split, VFO A and idle TX at grant start. Hamlib requires verified current
+VFO, no split and PTT OFF at grant start. Hamlib TX remains opt-in.
+CW grants expire if CAT verification is not renewed within 1500ms.
+No fallback to CAT PTT on failed CW setup.
 
 Loss of authorization, detector validity or a 100ms refresh deadline releases
 KEY. The watchdog is independent of CAT I/O. An expired high must return low

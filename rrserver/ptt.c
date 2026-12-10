@@ -576,6 +576,7 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
 
    rr_backend_t *backend = rr_backend_for_ptt();
    if (!ptt && backend) {
+      backend->cw_tx_granted = false;
       rr_cw_key_disarm(backend->cw_key);
    }
 
@@ -721,8 +722,13 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
       // clocktick timer halts PTT. PARITY: rrserver/timer.clocktick.c TOT check
       if (ptt) {
          global_tot_time = now + cfg_get_int("rig.tot", 300);
-         if (backend) {
-            rr_cw_key_arm(backend->cw_key);
+         if (backend && rr_cw_key_selected(backend->cw_key)) {
+            if (!rr_cw_key_grant(backend->cw_key)) {
+               ptt_log_stop(ptt_talker, vfo, "cw-grant-expired");
+               global_tot_time = 0;
+               return true;
+            }
+            backend->cw_tx_granted = true;
          }
       } else {
          global_tot_time = 0;
@@ -777,11 +783,20 @@ static bool rr_ptt_cw_service_one(rr_server_rig_t *radio, void *unused) {
                      rr_backend_instance_alias(backend));
    }
    rr_server_rig_t *target = rig.ptt_rig ? rig.ptt_rig : rr_rig_registry_default(rig.rigs);
-   if (radio != target || !whos_talking() || !global_tot_time || time(NULL) >= global_tot_time ||
+   if (!backend->cw_tx_granted || radio != target || !whos_talking() || !global_tot_time || time(NULL) >= global_tot_time ||
        rr_ptt_check_blocked() || rr_rig_halted(radio) ||
        !rr_backend_config_get_bool(backend, "cw.key-enabled", false) ||
        (rrserver_audio_routing_ptt_allowed && !rrserver_audio_routing_ptt_allowed(rr_server_rig_id(radio)))) {
       rr_cw_key_disarm(backend->cw_key);
+      if (backend->cw_tx_granted && radio == target) {
+         backend->cw_tx_granted = false;
+         rr_ptt_set_all_off_reason("cw-authorization-revoked");
+      }
+      return false;
+   }
+   if (!rr_cw_key_granted(backend->cw_key)) {
+      backend->cw_tx_granted = false;
+      rr_ptt_set_all_off_reason("cw-hardware-lease-expired");
       return false;
    }
    char alias[] = {'A' + backend->active_vfo, 0};

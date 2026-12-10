@@ -33,6 +33,8 @@ typedef struct rr_backend_funcs {
 
    bool (*ptt_set)(rr_backend_t *backend, rr_server_vfo_t *vfo, bool state);
    bool (*ptt_get)(rr_backend_t *backend, rr_server_vfo_t *vfo);
+   /* Fresh hardware check: -1 unsafe/unknown, 0 non-CW, 1 CW ready. */
+   int (*cw_tx_check)(rr_backend_t *backend, rr_server_vfo_t *vfo, bool starting);
    bool (*split_mode)(rr_backend_t *backend, rr_server_vfo_t *vfo, const char *args);
    bool (*vfo_swap)(rr_backend_t *backend, rr_server_vfo_t *vfo);
    bool (*tuner_control)(rr_backend_t *backend, rr_server_vfo_t *vfo, const char *args);
@@ -80,6 +82,7 @@ struct rr_backend {
    struct rr_backend_worker *worker;
    const rr_backend_funcs_t *dispatch;
    struct rr_cw_key *cw_key; // Owned by instance, not CAT worker.
+   bool cw_tx_granted; // Main-thread TX authorization, not physical RF state.
 };
 
 /* Before startup and after worker shutdown the original synchronous API remains usable. */

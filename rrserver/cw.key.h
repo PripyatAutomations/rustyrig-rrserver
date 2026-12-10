@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 
 #define RR_CW_KEY_LEASE_US INT64_C(100000)
+#define RR_CW_CAT_LEASE_US INT64_C(1500000)
 
 typedef struct rr_cw_key {
    pthread_mutex_t mutex;
@@ -23,7 +24,8 @@ typedef struct rr_cw_key {
    pthread_t thread;
    int fd, bit;
    bool stop, armed, ready, request, known, level, fault, reported;
-   int64_t until;
+   bool selected, prepared;
+   int64_t until, cat_until;
 } rr_cw_key_t;
 
 static inline int64_t rr_cw_key_now(void) {
@@ -35,6 +37,9 @@ static inline int64_t rr_cw_key_now(void) {
 }
 
 static inline void rr_cw_key_expire(rr_cw_key_t *k, int64_t now) {
+   if (k->prepared && (now < 0 || now >= k->cat_until)) {
+      k->prepared = k->armed = k->ready = k->request = false;
+   }
    if (k->request && (now < 0 || now >= k->until)) {
       k->ready = k->request = false;
    }
@@ -75,19 +80,25 @@ static inline void *rr_cw_key_watch(void *arg) {
             k->level = high;
          } else {
             k->fault = true;
-            k->armed = k->ready = k->request = false;
+            k->prepared = k->armed = k->ready = k->request = false;
             k->known = rr_cw_key_write(k->fd, k->bit, false);
             k->level = false;
          }
       }
       if (now < 0) {
          k->fault = true;
-         k->armed = k->ready = k->request = false;
+         k->prepared = k->armed = k->ready = k->request = false;
          k->known = rr_cw_key_write(k->fd, k->bit, false);
          k->level = false;
          pthread_cond_wait(&k->cond, &k->mutex);
-      } else if (k->request || !k->known) {
-         int64_t due = k->request ? k->until : now + 50000;
+      } else if (k->prepared || k->request || !k->known) {
+         int64_t due = k->request ? k->until : k->prepared ? k->cat_until : now + 50000;
+         if (k->prepared && k->cat_until < due) {
+            due = k->cat_until;
+         }
+         if (!k->known && now + 50000 < due) {
+            due = now + 50000;
+         }
          struct timespec ts = {.tv_sec = due / 1000000, .tv_nsec = (due % 1000000) * 1000};
          pthread_cond_timedwait(&k->cond, &k->mutex, &ts);
       } else {
@@ -183,10 +194,93 @@ static inline void rr_cw_key_arm(rr_cw_key_t *k) {
 static inline void rr_cw_key_disarm(rr_cw_key_t *k) {
    if (k) {
       pthread_mutex_lock(&k->mutex);
-      k->armed = k->ready = k->request = false;
+      k->prepared = k->armed = k->ready = k->request = false;
       pthread_cond_signal(&k->cond);
       pthread_mutex_unlock(&k->mutex);
    }
+}
+
+/* The CAT worker prepares a path; only the main-thread TX grant arms it. */
+static inline bool rr_cw_key_prepare(rr_cw_key_t *k) {
+   if (!k) {
+      return false;
+   }
+   pthread_mutex_lock(&k->mutex);
+   int64_t now = rr_cw_key_now();
+   rr_cw_key_expire(k, now);
+   bool ok = now >= 0 && !k->selected && !k->fault && k->known && !k->level;
+   if (ok) {
+      k->selected = k->prepared = true;
+      k->armed = k->ready = k->request = false;
+      k->cat_until = now + RR_CW_CAT_LEASE_US;
+      pthread_cond_signal(&k->cond);
+   }
+   pthread_mutex_unlock(&k->mutex);
+   return ok;
+}
+
+static inline bool rr_cw_key_selected(rr_cw_key_t *k) {
+   if (!k) {
+      return false;
+   }
+   pthread_mutex_lock(&k->mutex);
+   bool selected = k->selected;
+   pthread_mutex_unlock(&k->mutex);
+   return selected;
+}
+
+static inline bool rr_cw_key_grant(rr_cw_key_t *k) {
+   if (!k) {
+      return false;
+   }
+   pthread_mutex_lock(&k->mutex);
+   rr_cw_key_expire(k, rr_cw_key_now());
+   bool ok = k->selected && k->prepared && !k->fault && k->known;
+   if (ok) {
+      k->armed = true;
+      k->ready = k->request = false;
+      pthread_cond_signal(&k->cond);
+   }
+   pthread_mutex_unlock(&k->mutex);
+   return ok;
+}
+
+static inline bool rr_cw_key_granted(rr_cw_key_t *k) {
+   if (!k) {
+      return false;
+   }
+   pthread_mutex_lock(&k->mutex);
+   rr_cw_key_expire(k, rr_cw_key_now());
+   bool ok = k->selected && k->prepared && k->armed && !k->fault;
+   pthread_mutex_unlock(&k->mutex);
+   return ok;
+}
+
+/* Never resurrect an expired or revoked authorization. */
+static inline void rr_cw_key_cat_health(rr_cw_key_t *k, bool healthy) {
+   if (!k) {
+      return;
+   }
+   pthread_mutex_lock(&k->mutex);
+   int64_t now = rr_cw_key_now();
+   rr_cw_key_expire(k, now);
+   if (!healthy || now < 0) {
+      k->prepared = k->armed = k->ready = k->request = false;
+   } else if (k->prepared) {
+      k->cat_until = now + RR_CW_CAT_LEASE_US;
+   }
+   pthread_cond_signal(&k->cond);
+   pthread_mutex_unlock(&k->mutex);
+}
+
+static inline void rr_cw_key_finish(rr_cw_key_t *k) {
+   if (!k) {
+      return;
+   }
+   pthread_mutex_lock(&k->mutex);
+   k->selected = k->prepared = k->armed = k->ready = k->request = false;
+   pthread_cond_signal(&k->cond);
+   pthread_mutex_unlock(&k->mutex);
 }
 
 static inline void rr_cw_key_sample(rr_cw_key_t *k, bool valid, bool high) {

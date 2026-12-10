@@ -1045,6 +1045,39 @@ static float power_max(rr_backend_t *b, rr_server_vfo_t *v) {
    return s && index_of(v, &i) ? (float)yaesu_power_limit(s, i) : 0;
 }
 
+static int cw_tx_check(rr_backend_t *b, rr_server_vfo_t *v, bool starting) {
+   yaesu_state_t *s = ys(b);
+   rr_vfo_t i;
+   char reply[24];
+   if (!s || !s->profile || !index_of(v, &i) || i != b->active_vfo ||
+       !cat(s, "MD0;", "MD0", reply, sizeof(reply)) || strlen(reply) != 4) {
+      return -1;
+   }
+   rr_mode_t mode = mode_decode(reply[3]);
+   if (mode == MODE_NONE) {
+      return -1;
+   }
+   if (mode != MODE_CW) {
+      return 0;
+   }
+   if (i != VFO_A || !cat(s, "ST;", "ST", reply, sizeof(reply)) || strcmp(reply, "ST0") ||
+       !cat(s, "BI;", "BI", reply, sizeof(reply)) || strcmp(reply, "BI1")) {
+      return -1;
+   }
+   if (starting) {
+      if (s->ptt || !cat(s, "TX;", "TX", reply, sizeof(reply)) || strcmp(reply, "TX0")) {
+         return -1;
+      }
+      rr_vfo_data_t *fresh = state(b, v);
+      bool ok = fresh && fresh->mode == MODE_CW;
+      free(fresh);
+      if (!ok || !yaesu_power_apply(b, s, i)) {
+         return -1;
+      }
+   }
+   return 1;
+}
+
 static bool ptt_set(rr_backend_t *b, rr_server_vfo_t *v, bool on) {
    yaesu_state_t *s = ys(b);
    rr_vfo_t i;
@@ -1649,6 +1682,7 @@ static const rr_backend_funcs_t api = {.create = create,
                                        .widths_get = widths_get,
                                        .ptt_set = ptt_set,
                                        .ptt_get = ptt_get,
+                                       .cw_tx_check = cw_tx_check,
                                        .power_set = power_set,
                                        .power_get = power_get,
                                        .power_max = power_max,
