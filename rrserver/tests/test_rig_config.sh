@@ -16,7 +16,12 @@ vfos=A
 hamlib.device=localhost:4533
 hamlib.baud=9600
 CFG
-${CC:-cc} -std=gnu11 -I. -Iinc -Ibuild/${PROFILE:-radio} \
+profile=${PROFILE:-rrserver}
+if [[ ! -f "build/$profile/build_config.h" ]]; then
+   echo "FAIL: missing server build profile build/$profile/build_config.h (build server first)" >&2
+   exit 1
+fi
+${CC:-cc} -std=gnu11 -I. -Iinc -Ibuild/"$profile" \
    $(pkg-config --cflags glib-2.0) \
    rrserver/tests/rig_config.c rrserver/cfg.rig.c rrserver/tests/config_db_fixture.c rrserver/defconfig.c \
    -L. -Wl,-rpath,"$PWD" -lrrprotocol -lrustyaxe \
