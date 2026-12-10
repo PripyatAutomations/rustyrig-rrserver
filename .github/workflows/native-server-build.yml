@@ -8,6 +8,17 @@ on:
       - 'rrserver/**'
       - 'GNUmakefile'
       - 'CHANGELOG'
+      - 'inc/**'
+      - 'debian/**'
+      - 'tools/**'
+  pull_request:
+    paths:
+      - '**.c'
+      - '**.h'
+      - '**.mk'
+      - 'GNUmakefile'
+      - 'debian/**'
+      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions:
@@ -20,7 +31,7 @@ concurrency:
 jobs:
   server:
     runs-on: ubuntu-latest
-    container: debian:testing
+    container: debian:trixie
     env:
       DEBIAN_FRONTEND: noninteractive
       DEB_BUILD_OPTIONS: parallel=2
@@ -33,7 +44,7 @@ jobs:
           apt-get install -y --no-install-recommends ca-certificates git bash make coreutils udev
           printf 'APT::Get::Assume-Yes "true";\nAPT::Get::AllowUnauthenticated "false";\n' > /etc/apt/apt.conf.d/99rrpk-ci
       - name: Check out exact server revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           path: server-under-test
           persist-credentials: false
@@ -41,7 +52,7 @@ jobs:
         run: |
           git clone --depth 1 --branch master https://github.com/PripyatAutomations/rrpk.git rrpk
           cd rrpk
-          ./tools/update-all.sh --with-server -j2
+          ./tools/fetch-all.sh --with-server -j2
           rm -rf src/rustyrig-rrserver
           cp -a ../server-under-test src/rustyrig-rrserver
           git -C src/rustyrig-rrserver rev-parse HEAD
@@ -59,3 +70,5 @@ jobs:
           pkg-config --exists librustyrig glib-2.0
           cd rrpk/src/rustyrig-rrserver
           bash rrserver/tests/test_audio_routing.sh
+      - name: Standalone CW key safety and timing regression
+        run: make -C rrpk/src/rustyrig-rrserver test-cw-key
