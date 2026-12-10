@@ -96,6 +96,10 @@ bool rr_backend_vfo_supported(rr_server_rig_t *radio, rr_server_vfo_t *object) {
 }
 
 static bool use_worker;
+const char *rr_backend_instance_alias(const rr_backend_t *backend) {
+   return backend ? "rig0" : NULL;
+}
+
 static rr_backend_t fixture_backend = {.owner = (rr_server_rig_t *)1, .worker = (struct rr_backend_worker *)1};
 
 static rr_backend_completion_fn queued_completion;

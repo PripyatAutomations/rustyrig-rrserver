@@ -9,7 +9,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 ${CC:-cc} -I. -Iinc -Ibuild/${PROFILE:-radio} \
    -ffunction-sections -fdata-sections rrserver/tests/hamlib_tx.c \
-   rrserver/rig.registry.c rrserver/tests/rig_media_stubs.c rrserver/backend.instance.c rrserver/backend.worker.c rrserver/rig.properties.c \
+   rrserver/rig.registry.c rrserver/tests/rig_media_stubs.c rrserver/tests/backend_room_fixture.c rrserver/cfg.rig.c rrserver/tests/config_db_fixture.c rrserver/backend.instance.c rrserver/backend.worker.c rrserver/rig.properties.c \
    $(pkg-config --cflags --libs glib-2.0 hamlib) -Wl,--gc-sections -L. -Wl,-rpath,"$PWD" \
-   -lrrprotocol -lrustyaxe -o "$work/hamlib_tx"
+   -lrrprotocol -lrustyaxe -lsqlite3 -o "$work/hamlib_tx"
 "$work/hamlib_tx"

@@ -14,9 +14,9 @@ for mode in disabled enabled; do
       flags=() # Actual libgpiod adapter is loaded from rustyrig-server-gpiod.so
    fi
    ${CC:-cc} ${CFLAGS:-} -std=gnu11 -I. -Iinc -Ibuild/${PROFILE:-radio} \
-      rrserver/tests/hardware.c rrserver/hardware.c rrserver/gpio.c \
-      rrserver/cfg.gpio.c rrserver/cfg.rig.c \
+      rrserver/tests/hardware.c rrserver/hardware.c rrserver/gpio.c rrgpio/host.c \
+      rrserver/cfg.gpio.c rrserver/cfg.rig.c rrserver/tests/config_db_fixture.c \
       $(pkg-config --cflags --libs glib-2.0) "${flags[@]}" \
-      -L. -Wl,-rpath,"$PWD" -lrustyaxe ${LDFLAGS:-} -o "$work/hardware-$mode"
+      -L. -Wl,-rpath,"$PWD" -lrustyaxe ${LDFLAGS:-} -lsqlite3 -o "$work/hardware-$mode"
    "$work/hardware-$mode"
 done

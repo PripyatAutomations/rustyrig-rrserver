@@ -8,8 +8,8 @@ ${CC:-cc} ${CFLAGS:-} -std=gnu11 -Wall -Wextra -I. \
 "$work/si5351"
 ${CC:-cc} ${CFLAGS:-} -std=gnu11 -I. -Iinc -Ibuild/${PROFILE:-radio} \
    rrserver/tests/si5351_registry.c rrserver/hardware.c rrserver/si5351.c \
-   rrserver/hardware.si5351.c rrserver/cfg.si5351.c rrserver/cfg.rig.c \
+   rrserver/hardware.si5351.c rrserver/cfg.si5351.c rrserver/cfg.rig.c rrserver/tests/config_db_fixture.c \
    $(pkg-config --cflags --libs glib-2.0) \
-   -L. -Wl,-rpath,"$PWD" -lrustyaxe ${LDFLAGS:-} -o "$work/registry"
+   -L. -Wl,-rpath,"$PWD" -lrustyaxe ${LDFLAGS:-} -lsqlite3 -o "$work/registry"
 : > "$work/not-i2c"
 "$work/registry" "$work/not-i2c" "$work/config"
