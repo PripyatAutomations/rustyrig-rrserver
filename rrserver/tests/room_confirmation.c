@@ -67,6 +67,19 @@ bool ws_send_notice(rrconn_t *client, const char *fmt, ...) {
    return true;
 }
 
+/* Room administration now uses target-scoped replies. Count them at the
+ * same isolated send boundary as legacy notices/errors. */
+bool rrserver_send_target_error(rrconn_t *client, const char *target, const char *format, ...) {
+   (void)client; (void)target; (void)format;
+   errors++;
+   return true;
+}
+bool rrserver_send_target_notice(rrconn_t *client, const char *target, const char *format, ...) {
+   (void)client; (void)target; (void)format;
+   notices++;
+   return true;
+}
+
 bool rrserver_rig_room_configured(const char *room) {
    (void)room;
 
