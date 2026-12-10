@@ -16,7 +16,7 @@ ${CC:-cc} -std=gnu2x -Wall -Wextra -Werror -I. -Iinc \
 # rrclient; no GTK or X11 dependencies are allowed.
 ${CC:-cc} -std=gnu2x -Wall -Wextra -Werror -I. -Iinc \
    $(pkg-config --cflags glib-2.0) \
-   libfwdspmgr/pipeline.recipe.c rrserver/tests/audio_device_recipe.c \
-   $(pkg-config --libs glib-2.0) -o "$work/audio_device_recipe"
+   rrserver/tests/audio_device_recipe.c \
+   $(pkg-config --libs librustyrig glib-2.0) -o "$work/audio_device_recipe"
 "$work/audio_device_recipe"
 "$work/audio_engine_host"
