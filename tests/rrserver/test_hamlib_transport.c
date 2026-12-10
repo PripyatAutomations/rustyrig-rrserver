@@ -36,7 +36,15 @@ static int fake_worker(int argc, char **argv) {
       return 3;
    }
    const int fd = 3;
-   if (send_test(fd, RR_HAMLIB_IPC_HELLO, 0, NULL, 0)) {
+   /* HELLO now transports a versioned capability snapshot. This fake
+    * worker must exercise the real handshake, not the pre-capability ABI. */
+   rr_hamlib_caps_snapshot_t capabilities = {0};
+   capabilities.model_id = 2;
+   snprintf(capabilities.manufacturer, sizeof(capabilities.manufacturer), "%s", "RustyRig");
+   snprintf(capabilities.model, sizeof(capabilities.model), "%s", "Test worker");
+   uint8_t caps[RR_HAMLIB_CAPS_SIZE];
+   if (!rr_hamlib_caps_encode(caps, sizeof(caps), &capabilities) ||
+       send_test(fd, RR_HAMLIB_IPC_HELLO, 0, caps, sizeof(caps))) {
       return 4;
    }
    uint8_t packet[RR_HAMLIB_IPC_HEADER_SIZE + RR_HAMLIB_IPC_MAX_PAYLOAD];
