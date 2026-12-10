@@ -73,7 +73,7 @@ host={kiwi_host}
 port={kiwi_port}
 rx-audio=true
 [fwdsp]
-path=/usr/bin/fwdsp
+path=/usr/libexec/rustyrig/fwdsp
 subproc.max=24
 pcm-hub=true
 [codecs]

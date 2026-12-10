@@ -66,7 +66,7 @@ driver=kiwi
 host=127.0.0.1
 port={fixture.port}
 [fwdsp]
-path=/usr/bin/fwdsp
+path=/usr/libexec/rustyrig/fwdsp
 subproc.max=24
 pcm-hub=true
 ''' + TEST_ACLS)
