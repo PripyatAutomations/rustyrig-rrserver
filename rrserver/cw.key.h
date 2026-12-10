@@ -235,7 +235,7 @@ static inline bool rr_cw_key_grant(rr_cw_key_t *k) {
    }
    pthread_mutex_lock(&k->mutex);
    rr_cw_key_expire(k, rr_cw_key_now());
-   bool ok = k->selected && k->prepared && !k->fault && k->known;
+   bool ok = k->selected && k->prepared && !k->fault && k->known && !k->level;
    if (ok) {
       k->armed = true;
       k->ready = k->request = false;

@@ -783,7 +783,12 @@ static bool rr_ptt_cw_service_one(rr_server_rig_t *radio, void *unused) {
                      rr_backend_instance_alias(backend));
    }
    rr_server_rig_t *target = rig.ptt_rig ? rig.ptt_rig : rr_rig_registry_default(rig.rigs);
-   if (!backend->cw_tx_granted || radio != target || !whos_talking() || !global_tot_time || time(NULL) >= global_tot_time ||
+   /* A CAT worker may have prepared a grant whose completion is still
+    * queued. Do not revoke it before the ownership callback runs. */
+   if (!backend->cw_tx_granted) {
+      return false;
+   }
+   if (radio != target || !whos_talking() || !global_tot_time || time(NULL) >= global_tot_time ||
        rr_ptt_check_blocked() || rr_rig_halted(radio) ||
        !rr_backend_config_get_bool(backend, "cw.key-enabled", false) ||
        (rrserver_audio_routing_ptt_allowed && !rrserver_audio_routing_ptt_allowed(rr_server_rig_id(radio)))) {
@@ -803,7 +808,13 @@ static bool rr_ptt_cw_service_one(rr_server_rig_t *radio, void *unused) {
    rr_server_vfo_t *vfo = rr_server_vfo_find_alias(radio, alias);
    const rr_backend_funcs_t *api = rr_backend_api(backend);
    bool valid = false, high = false;
-   if (vfo && api->mode_get && api->mode_get(backend, vfo) == MODE_CW && rrserver_audio_routing_key_status) {
+   if (!vfo || !api->mode_get || api->mode_get(backend, vfo) != MODE_CW) {
+      rr_cw_key_disarm(backend->cw_key);
+      backend->cw_tx_granted = false;
+      rr_ptt_set_all_off_reason("cw-mode-changed");
+      return false;
+   }
+   if (rrserver_audio_routing_key_status) {
       rrserver_audio_routing_key_status(rr_server_rig_id(radio), g_get_monotonic_time(), &valid, &high);
    }
    rr_cw_key_sample(backend->cw_key, valid, high);

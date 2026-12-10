@@ -235,8 +235,14 @@ static void execute(struct rr_backend_worker *worker, backend_job_t *job) {
       goto halted_done;
    }
 
-   if (job->operation != RR_BACKEND_POLL && job->operation != RR_BACKEND_MENU_READ && job->operation != RR_BACKEND_PTT) {
+   if (job->operation != RR_BACKEND_POLL && job->operation != RR_BACKEND_MENU_READ && job->operation != RR_BACKEND_PTT &&
+       rr_cw_key_selected(backend->cw_key)) {
+      /* A mode/frequency change must never race physical key release.
+       * Revoke the grant; the user can retry after TX release completes. */
       rr_cw_key_disarm(backend->cw_key);
+      job->failed = true;
+      rr_backend_log(backend, LOG_WARN, "backend.cw", "Rig control deferred until CW TX release");
+      goto halted_done;
    }
    switch (job->operation) {
       case RR_BACKEND_BRIGHTNESS:
