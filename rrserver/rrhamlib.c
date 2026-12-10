@@ -99,7 +99,7 @@ static rmode_t physical_mode(uint32_t mode) {
    }
 }
 static uint32_t wire_mode(rmode_t mode) {
-   if (mode == RIG_MODE_CW) {
+   if (mode == RIG_MODE_CW || mode == RIG_MODE_CWR) {
       return RR_HAMLIB_MODE_CW;
    }
    if (mode == RIG_MODE_AM) {

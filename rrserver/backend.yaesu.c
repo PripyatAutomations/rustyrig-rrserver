@@ -517,7 +517,11 @@ static rr_vfo_data_t *state(rr_backend_t *b, rr_server_vfo_t *v) {
       /* WSJT-X queries ST before enabling Rig split. Keep the property synchronized with the hardware, including front-panel changes. */
       char split_reply[24];
 
-      if (cat(s, "ST;", "ST", split_reply, sizeof(split_reply)) && strlen(split_reply) == 3 && (split_reply[2] == '0' || split_reply[2] == '1')) {
+      const char *split_read = s->model_id == 670 ? "FT;" : "ST;";
+
+      const char *split_prefix = s->model_id == 670 ? "FT" : "ST";
+
+      if (cat(s, split_read, split_prefix, split_reply, sizeof(split_reply)) && strlen(split_reply) == 3 && (split_reply[2] == '0' || split_reply[2] == '1')) {
          dict_value_t split = {.i = split_reply[2] == '1'};
          rr_backend_property_observe(b, v, "split", VAL_INT, &split);
       }
@@ -1060,7 +1064,10 @@ static int cw_tx_check(rr_backend_t *b, rr_server_vfo_t *v, bool starting) {
    if (mode != MODE_CW) {
       return 0;
    }
-   if (i != VFO_A || !cat(s, "ST;", "ST", reply, sizeof(reply)) || strcmp(reply, "ST0") ||
+   const char *tx_read = s->model_id == 670 ? "FT;" : "ST;";
+   const char *tx_prefix = s->model_id == 670 ? "FT" : "ST";
+   const char *tx_a = s->model_id == 670 ? "FT0" : "ST0";
+   if (i != VFO_A || !cat(s, tx_read, tx_prefix, reply, sizeof(reply)) || strcmp(reply, tx_a) ||
        !cat(s, "BI;", "BI", reply, sizeof(reply)) || strcmp(reply, "BI1")) {
       return -1;
    }
