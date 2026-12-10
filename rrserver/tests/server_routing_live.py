@@ -154,7 +154,11 @@ enabled=false
             card_saved = result(owner, "audio-devices", "configured")
             assert card_saved["name"] == "alsa_card.usb-Test_RustyRig"
             assert card_saved["selected"] == "true"
-            assert card_saved["restart_required"] == "true"
+            # Device choices are applied live; failure to open a physical
+            # profile in headless CI is reported via 'applied', not a
+            # misleading restart requirement.
+            assert card_saved["restart_required"] == "false", card_saved
+            assert card_saved["applied"] in ("true", "false"), card_saved
             with sqlite3.connect(database) as db:
                 card = db.execute(
                     "SELECT selected,profile FROM server_audio_cards "
