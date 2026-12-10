@@ -11,6 +11,7 @@
 #include <string.h>
 #include <time.h>
 #include <rrserver/backend.worker.h>
+#include "cw.key.h"
 #include <rrserver/rig.registry.h>
 #include <rrserver/rig.rooms.h>
 
@@ -370,6 +371,9 @@ halted_done:
                      (int)job->index, total_ms - control_ms, total_ms);
    }
    job->ptt = api->ptt_get && api->ptt_get(backend, job->vfo);
+   if (job->index == backend->active_vfo && job->operation == RR_BACKEND_POLL && (!job->observed || !job->ptt)) {
+      rr_cw_key_disarm(backend->cw_key);
+   }
    /* A backend can discover a missing VFO only after probing hardware.
     * Snapshot on the hardware thread; apply cache + room changes on main. */
    job->supported = !api->vfo_supported || api->vfo_supported(backend,job->vfo);
@@ -476,6 +480,9 @@ bool rr_backend_worker_submit(rr_backend_t *backend, rr_server_vfo_t *vfo, rr_ba
       return true;
    }
    bool release = operation == RR_BACKEND_PTT && !value.i;
+   if (release) {
+      rr_cw_key_disarm(backend->cw_key);
+   }
 
    if (rr_rig_halted(backend->owner) && operation != RR_BACKEND_POLL && operation != RR_BACKEND_MENU_READ && !release) {
       Log(LOG_WARN,"backend.worker","Rig %s operation %u rejected: rig halted (PTT release remains permitted)",

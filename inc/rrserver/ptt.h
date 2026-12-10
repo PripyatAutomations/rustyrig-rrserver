@@ -10,6 +10,7 @@
 #include <librrprotocol/rrprotocol.h>
 
 extern void rr_ptt_register_accounting_events(void);
+extern void rr_ptt_cw_service(void);
 extern bool rr_ptt_accounting_locked(void);
 extern bool rr_ptt_check_blocked(void);
 extern bool rr_ptt_set_blocked(bool blocked);

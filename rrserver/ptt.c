@@ -36,6 +36,7 @@
 #include <rrserver/recording.h>
 #include <rrserver/rig.properties.h>
 #include <rrserver/timer.h>
+#include "cw.key.h"
 #ifdef USE_SQLITE
 #include <rrserver/database.h>
 #endif
@@ -43,6 +44,7 @@
 /* Standalone PTT tests omit the routing module. In a normal server the
  * routing executor supplies this additional inhibit-only gate. */
 extern bool rrserver_audio_routing_ptt_allowed(const char *uuid) __attribute__((weak));
+extern bool rrserver_audio_routing_key_status(const char *uuid, gint64 now_us, bool *valid, bool *high) __attribute__((weak));
 extern struct GlobalState rig; // Global state
 extern time_t ptt_tot_time;
 
@@ -573,6 +575,9 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
 #endif // USE_SQLITE
 
    rr_backend_t *backend = rr_backend_for_ptt();
+   if (!ptt && backend) {
+      rr_cw_key_disarm(backend->cw_key);
+   }
 
    if (backend && backend->worker && !completing_ptt) {
       static bool registered;
@@ -716,6 +721,9 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
       // clocktick timer halts PTT. PARITY: rrserver/timer.clocktick.c TOT check
       if (ptt) {
          global_tot_time = now + cfg_get_int("rig.tot", 300);
+         if (backend) {
+            rr_cw_key_arm(backend->cw_key);
+         }
       } else {
          global_tot_time = 0;
       }
@@ -755,6 +763,42 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
    }
 
    return false;
+}
+
+/* Graph KEY is not a grant of TX authority. */
+static bool rr_ptt_cw_service_one(rr_server_rig_t *radio, void *unused) {
+   (void)unused;
+   rr_backend_t *backend = rr_server_rig_backend(radio);
+   if (!backend || !backend->cw_key) {
+      return false;
+   }
+   if (rr_cw_key_fault_once(backend->cw_key)) {
+      rr_backend_log(backend, LOG_CRIT, "backend.cw", "%s: CW key line I/O fault; inhibited until backend restart",
+                     rr_backend_instance_alias(backend));
+   }
+   rr_server_rig_t *target = rig.ptt_rig ? rig.ptt_rig : rr_rig_registry_default(rig.rigs);
+   if (radio != target || !whos_talking() || !global_tot_time || time(NULL) >= global_tot_time ||
+       rr_ptt_check_blocked() || rr_rig_halted(radio) ||
+       !rr_backend_config_get_bool(backend, "cw.key-enabled", false) ||
+       (rrserver_audio_routing_ptt_allowed && !rrserver_audio_routing_ptt_allowed(rr_server_rig_id(radio)))) {
+      rr_cw_key_disarm(backend->cw_key);
+      return false;
+   }
+   char alias[] = {'A' + backend->active_vfo, 0};
+   rr_server_vfo_t *vfo = rr_server_vfo_find_alias(radio, alias);
+   const rr_backend_funcs_t *api = rr_backend_api(backend);
+   bool valid = false, high = false;
+   if (vfo && api->mode_get && api->mode_get(backend, vfo) == MODE_CW && rrserver_audio_routing_key_status) {
+      rrserver_audio_routing_key_status(rr_server_rig_id(radio), g_get_monotonic_time(), &valid, &high);
+   }
+   rr_cw_key_sample(backend->cw_key, valid, high);
+   return false;
+}
+
+void rr_ptt_cw_service(void) {
+   if (rig.rigs) {
+      rr_rig_registry_foreach(rig.rigs, rr_ptt_cw_service_one, NULL);
+   }
 }
 
 bool rr_ptt_set_reason(rr_vfo_t vfo, bool ptt, const char *reason) {

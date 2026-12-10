@@ -16,6 +16,7 @@
 #include <rrserver/rig.registry.h>
 #include "hamlib.ipc.h"
 #include "hamlib.transport.h"
+#include "cw.key.h"
 
 typedef struct {
    rr_hamlib_transport_t transport;
@@ -213,6 +214,7 @@ static bool hp_reconnect(rr_backend_t *b, hamlib_proxy_t *p) {
     */
    p->next_reconnect_ms = now + interval;
    p->reconnecting = true;
+   rr_cw_key_disarm(b->cw_key);
    hp_invalidate(p);
    if (p->transport_active) {
       rr_hamlib_transport_close(&p->transport);
@@ -305,6 +307,7 @@ static rr_vfo_data_t *hp_poll(rr_backend_t *b, rr_server_vfo_t *v) {
       p->ptt_known[index] = false;
       p->transmitting[index] = false; /* never renew an old session again */
       p->tx_inhibit = true;
+      rr_cw_key_disarm(b->cw_key);
       rr_backend_property_unavailable(b, v, RR_PROP_VFO_FREQUENCY);
       rr_backend_property_unavailable(b, v, RR_PROP_VFO_MODE);
       rr_backend_property_unavailable(b, v, RR_PROP_VFO_WIDTH);
@@ -509,7 +512,7 @@ static const rr_backend_funcs_t api = {.create = hp_create,
                                        .split_mode = hp_split,
                                        .vfo_swap = hp_swap};
 const rr_backend_type_t rr_backend_hamlib_subprocess = {
-   .name = "hamlib", .description = "Supervised external Hamlib subprocess", .uses_property_state = true, .api = &api};
+   .name = "hamlib", .description = "Supervised external Hamlib subprocess", .uses_property_state = true, .cw_serial_key = true, .api = &api};
 void rr_backend_hamlib_subprocess_register(void) {
    rr_backend_type_register(&rr_backend_hamlib_subprocess);
 }

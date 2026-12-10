@@ -1183,6 +1183,7 @@ int main(int argc, char **argv) {
 #endif
       extern void rrserver_objects_poll(void);
       rr_backend_drain_all();
+      rr_ptt_cw_service();
       rrserver_bridges_poll();
       rrserver_sdr_local_poll();
       rrserver_hardware_watch_poll();

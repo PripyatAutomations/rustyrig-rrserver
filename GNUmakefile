@@ -154,6 +154,12 @@ license-migrate:
 	perl tools/releng-gplv2-headers.pl
 
 # Build configured programs and run the maintained project test suites.
+.PHONY: test-cw-key
+test-cw-key:
+	@mkdir -p $(BUILD_DIR)/tests
+	$(CC) -std=gnu2x -Wall -Wextra -Werror -O2 -pthread -o $(BUILD_DIR)/tests/test-cw-key rrserver/tests/cw_key.c
+	$(BUILD_DIR)/tests/test-cw-key
+
 .PHONY: test-hamlib-ipc
 test-hamlib-ipc:
 	@mkdir -p $(BUILD_DIR)/tests

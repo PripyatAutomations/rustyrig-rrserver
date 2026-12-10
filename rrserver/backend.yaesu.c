@@ -1662,7 +1662,7 @@ static const rr_backend_funcs_t api = {.create = create,
                                        .menu_read = yaesu_menu_read,
                                        .menu_write = yaesu_menu_write};
 
-const rr_backend_type_t rr_backend_yaesu = {.name = "yaesu", .description = "Native Yaesu FT-891 CAT", .uses_property_state = true, .api = &api};
+const rr_backend_type_t rr_backend_yaesu = {.name = "yaesu", .description = "Native Yaesu FT-891 CAT", .uses_property_state = true, .cw_serial_key = true, .api = &api};
 void rr_backend_yaesu_register(void) {
    rr_backend_type_register(&rr_backend_yaesu);
 }

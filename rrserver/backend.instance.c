@@ -14,6 +14,8 @@
 #include <rrserver/backend.worker.h>
 #include <rrserver/cfg.rig.h>
 #include <rrserver/rig.properties.h>
+#include <librustyaxe/core.h>
+#include "cw.key.h"
 
 typedef struct backend_control_completion {
    void (*complete)(rr_control_result_t, void *);
@@ -214,6 +216,20 @@ rr_backend_t *rr_backend_instance_new(const rr_backend_type_t *type, rr_server_r
       return NULL;
    }
 
+   if (type->cw_serial_key && rr_backend_config_get_bool(backend, "cw.key-enabled", false)) {
+      char *device = rr_backend_config_get_exp(backend, "cw.key-device");
+      char *cat = rr_backend_config_get_exp(backend, !strcmp(type->name, "yaesu") ? "yaesu.device" : "hamlib.device");
+      if (!cat || !*cat) {
+         free(cat);
+         cat = rr_backend_config_get_exp(backend, "hamlib.device");
+      }
+      const char *line = rr_backend_config_get(backend, "cw.key-line");
+      backend->cw_key = rr_cw_key_open(device, line && *line ? line : "dtr", cat);
+      rr_backend_log(backend, backend->cw_key ? LOG_INFO : LOG_WARN, "backend.cw", "%s: dedicated CW KEY line %s",
+                     config_alias, backend->cw_key ? "initialized low; awaiting authorized TX" : "unavailable; KEY inhibited");
+      free(device);
+      free(cat);
+   }
    return backend;
 }
 
@@ -222,8 +238,13 @@ void rr_backend_instance_free(rr_backend_t *backend) {
       return;
    }
 
+   rr_cw_key_disarm(backend->cw_key);
    bool threaded = backend->worker != NULL;
    rr_backend_worker_stop(backend);
+   if (!rr_cw_key_close(backend->cw_key)) {
+      rr_backend_log(backend, LOG_CRIT, "backend.cw", "%s: final CW KEY release unconfirmed", backend->config_alias);
+   }
+   backend->cw_key = NULL;
 
    if (!threaded && backend->type && backend->type->api && rr_backend_api(backend)->destroy) {
       rr_backend_api(backend)->destroy(backend);

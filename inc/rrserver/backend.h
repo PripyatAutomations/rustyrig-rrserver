@@ -66,6 +66,7 @@ struct rr_backend_type {
    const char *description;
    bool uses_property_state;
    bool event_driven; // Nonblocking backend callbacks already run on the server loop.
+   bool cw_serial_key; // Optional independent straight-key transport.
    const rr_backend_funcs_t *api;
 };
 
@@ -78,6 +79,7 @@ struct rr_backend {
    rr_vfo_t active_vfo;
    struct rr_backend_worker *worker;
    const rr_backend_funcs_t *dispatch;
+   struct rr_cw_key *cw_key; // Owned by instance, not CAT worker.
 };
 
 /* Before startup and after worker shutdown the original synchronous API remains usable. */
