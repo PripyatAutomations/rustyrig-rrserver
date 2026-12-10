@@ -106,6 +106,8 @@ typedef struct {
    bool valid, detected;
 } rrserver_tone_status_t;
 size_t rrserver_audio_routing_tone_status_all(gint64 now_us, rrserver_tone_status_t *out, size_t capacity);
+/* Logical CW key request only. A backend must separately authorize and apply it. */
+bool rrserver_audio_routing_key_status(const char *uuid, gint64 now_us, bool *valid, bool *high);
 bool rrserver_audio_routing_tone_status(const char *id, gint64 now_us, bool *valid, bool *detected);
 void rrserver_audio_routing_tone_reset(const char *rig_uuid);
 const void *rrserver_audio_routing_process(const void *pcm, size_t bytes, unsigned gain_percent);

@@ -189,6 +189,34 @@ bool rrserver_audio_routing_tone_status(const char *id, gint64 now_us, bool *val
    return found;
 }
 
+/* Read the graph's logical KEY input, not physical key state. Use the
+ * same route -> tone lock order as graph apply, so an old binding cannot
+ * observe a newly swapped detector instance with the same name. */
+bool rrserver_audio_routing_key_status(const char *uuid, gint64 now_us, bool *valid, bool *high) {
+   if (!valid || !high) {
+      return false;
+   }
+   *valid = *high = false;
+   if (!uuid || !*uuid || now_us <= 0) {
+      return false;
+   }
+   bool found = false;
+   g_mutex_lock(&route_lock);
+   for (unsigned i = 0; route_doc && i < route_doc->rig_count; i++) {
+      const rr_audio_route_rig_t *r = &route_doc->rigs[i];
+      if (g_ascii_strcasecmp(r->uuid, uuid)) {
+         continue;
+      }
+      found = true;
+      if (g_str_has_prefix(r->key_source, "tone.")) {
+         rrserver_audio_routing_tone_status(r->key_source + 5, now_us, valid, high);
+      }
+      break;
+   }
+   g_mutex_unlock(&route_lock);
+   return found;
+}
+
 typedef struct {
    bool selected;
    char profile[256];

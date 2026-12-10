@@ -821,6 +821,9 @@ static void tone_runtime_test(void) {
    doc->tones[0] = (rr_audio_route_tone_t){.id = "cw", .frequency_hz = 2600.f,
       .threshold_dbfs = -40.f, .tolerance_hz = 50.f, .purity = .65f};
    g_strlcpy(doc->tones[0].source_rig, rig_id, sizeof(doc->tones[0].source_rig));
+   rr_audio_route_rig_t *target = rr_audio_route_document_ensure(doc, rig_id);
+   assert(target);
+   g_strlcpy(target->key_source, "tone.cw", sizeof(target->key_source));
    char *snapshot = rr_audio_route_document_format(doc);
    assert(snapshot && rrserver_audio_routing_apply(snapshot));
    assert(rrserver_audio_routing_tone_demand(rig_id));
@@ -836,6 +839,8 @@ static void tone_runtime_test(void) {
       ts += 20000;
    }
    assert(rrserver_audio_routing_tone_status("cw", ts, &valid, &high) && valid && high);
+   assert(rrserver_audio_routing_key_status(rig_id, ts, &valid, &high) && valid && high);
+   assert(rrserver_audio_routing_key_status(rig_id, ts + 100001, &valid, &high) && !valid && !high);
    assert(rrserver_audio_routing_apply(snapshot)); /* layout-only apply preserves state */
    assert(rrserver_audio_routing_tone_status("cw", ts, &valid, &high) && valid && high);
    assert(rrserver_audio_routing_tone_status("cw", ts + 100001, &valid, &high) && !valid && !high);
@@ -850,6 +855,7 @@ static void tone_runtime_test(void) {
    assert(rr_audio_route_document_parse(snapshot, copy, NULL, 0));
    assert(copy->tone_count == 1 && copy->tones[0].source_bus == RR_AUDIO_TONE_RX_HQ && copy->tones[0].x == 123.);
    assert(rr_audio_route_tone_remove(copy, 0) && !copy->tone_count);
+   assert(!copy->rigs[0].key_source[0]);
    g_free(copy);
    int16_t hq[960];
    for (unsigned block = 0; block < 8; block++) {
@@ -979,11 +985,11 @@ int main(void) {
    assert(graph.edges[2].src == 0 && graph.edges[2].dst == 3);
    /* Rig blocks have stable, shared, typed port descriptors. Their
     * presence never grants physical PTT or TX authority. */
-   assert(rr_audio_route_rig_control_port_count() == 6);
+   assert(rr_audio_route_rig_control_port_count() == 7);
    /* PCM belongs to independent codec and audio device blocks. */
-   assert(rr_audio_route_rig_port_count(true, true) == 10);
-   assert(rr_audio_route_rig_port_count(true, false) == 8);
-   assert(rr_audio_route_rig_port_count(false, false) == 6);
+   assert(rr_audio_route_rig_port_count(true, true) == 11);
+   assert(rr_audio_route_rig_port_count(true, false) == 9);
+   assert(rr_audio_route_rig_port_count(false, false) == 7);
    rr_audio_route_port_descriptor_t rig_port;
    assert(rr_audio_route_rig_port_at("rig-uuid", 0, true, true, &rig_port));
    assert(!strcmp(rig_port.block_id, "rig-uuid"));
@@ -995,18 +1001,20 @@ int main(void) {
    assert(!strcmp(rig_port.pin_id, "VFO_OUT") && rig_port.output && rig_port.signal == RR_AUDIO_ROUTE_PORT_NUMBER);
    assert(rr_audio_route_rig_port_at("rig-uuid", 5, true, true, &rig_port));
    assert(!strcmp(rig_port.pin_id, "MODE_OUT") && rig_port.output && rig_port.signal == RR_AUDIO_ROUTE_PORT_NUMBER);
-   assert(rr_audio_route_rig_port_at("rig-uuid", 6, true, true, &rig_port));
+   assert(rr_audio_route_rig_port_at("rig-uuid", RR_AUDIO_ROUTE_RIG_KEY_PORT, true, true, &rig_port));
+   assert(!strcmp(rig_port.pin_id, "KEY") && !rig_port.output && rig_port.signal == RR_AUDIO_ROUTE_PORT_BOOLEAN);
+   assert(rr_audio_route_rig_port_at("rig-uuid", 7, true, true, &rig_port));
    assert(!strcmp(rig_port.pin_id, "RX_PCM") && rig_port.output);
-   assert(rr_audio_route_rig_port_at_rate("rig-uuid", 7, true, true, 44100, &rig_port));
+   assert(rr_audio_route_rig_port_at_rate("rig-uuid", 8, true, true, 44100, &rig_port));
    assert(!strcmp(rig_port.pin_id, "RX_HQ") && rig_port.output && rig_port.rate_hz == 44100);
-   assert(rr_audio_route_rig_port_at("rig-uuid", 8, true, true, &rig_port));
+   assert(rr_audio_route_rig_port_at("rig-uuid", 9, true, true, &rig_port));
    assert(!strcmp(rig_port.pin_id, "TX_PCM") && !rig_port.output && rig_port.rate_hz == 16000);
-   assert(rr_audio_route_rig_port_at_rate("rig-uuid", 9, true, true, 48000, &rig_port));
+   assert(rr_audio_route_rig_port_at_rate("rig-uuid", 10, true, true, 48000, &rig_port));
    assert(!strcmp(rig_port.pin_id, "TX_HQ") && !rig_port.output && rig_port.rate_hz == 48000);
-   assert(rr_audio_route_rig_port_at("rig-uuid", 6, false, true, &rig_port));
+   assert(rr_audio_route_rig_port_at("rig-uuid", 7, false, true, &rig_port));
    assert(!strcmp(rig_port.pin_id, "TX_PCM"));
-   assert(!rr_audio_route_rig_port_at_rate("rig-uuid", 7, true, true, 32000, &rig_port));
-   assert(!rr_audio_route_rig_port_at("rig-uuid", 6, false, false, &rig_port));
+   assert(!rr_audio_route_rig_port_at_rate("rig-uuid", 8, true, true, 32000, &rig_port));
+   assert(!rr_audio_route_rig_port_at("rig-uuid", 7, false, false, &rig_port));
    assert(!rr_audio_route_rig_port_at("", 0, true, true, &rig_port));
    /* One fan-out/fan-in PCM endpoint pair per rig; the worker manager
     * remains rrserver's existing subscriber-aware fwdsp codec hub. */
