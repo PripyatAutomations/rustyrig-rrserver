@@ -19,6 +19,8 @@ done
 mv "$work/var/lib/rustyrig/sql/fixture" "$work/var/lib/rustyrig/sql/sqlite.client.sql"
 chmod 770 "$work/var/lib/rustyrig/sql/sqlite.client.sql"
 chmod 770 "$work/var/lib/rustyrig/tools/fixture"
+# The executable group bit must be on the owning group, not only the ACL mask.
+setfacl -m g::rx "$work/var/lib/rustyrig/tools/fixture"
 : > "$work/outside"
 chmod 600 "$work/outside"
 ln -s "$work/outside" "$work/var/log/rustyrig/link"
@@ -48,7 +50,7 @@ for name, filename, mode in (
     directory = root/'var/lib/rustyrig'/name
     file = directory/filename
     assert stat.S_IMODE(directory.stat().st_mode) == 0o755
-    assert stat.S_IMODE(file.stat().st_mode) == mode
+    assert stat.S_IMODE(file.stat().st_mode) == mode, (str(file), oct(stat.S_IMODE(file.stat().st_mode)), oct(mode))
     for path in (directory, file):
         acl = subprocess.check_output(['getfacl', '-cpn', str(path)], text=True)
         assert 'group:60001:' not in acl and 'group:60002:' not in acl
