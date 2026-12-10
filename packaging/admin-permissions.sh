@@ -19,7 +19,14 @@ for tree in "$data/sql" "$data/help" "$data/tools"; do
     find "$tree" -type d -exec setfacl -b -k {} +
     find "$tree" -type d -exec chmod 0755 {} +
     find "$tree" -type f -exec setfacl -b {} +
-    find "$tree" -type f -exec chmod u+rw,go+r,go-w {} +
+    # SQL and help are non-executable shipped data. ACL masks from older
+    # installs can leave spurious group execute bits (e.g. 0654); reset
+    # these files to canonical package modes after removing the ACL.
+    if [ "$tree" = "$data/tools" ]; then
+        find "$tree" -type f -exec chmod u+rw,go+r,go-w {} +
+    else
+        find "$tree" -type f -exec chmod 0644 {} +
+    fi
 done
 # SQL is data, not executable code.
 if [ -d "$data/sql" ] && [ ! -L "$data/sql" ]; then
