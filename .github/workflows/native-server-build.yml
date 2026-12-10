@@ -75,6 +75,10 @@ jobs:
           apt-get install -y --no-install-recommends acl sqlite3
           cd rrpk/src/rustyrig-rrserver
           bash packaging/tests/test_admin_permissions.sh
+      - name: Verify shipped rig configuration and multi-rig parser fixture
+        run: |
+          cd rrpk/src/rustyrig-rrserver
+          bash rrserver/tests/test_rig_config.sh
       - name: Run headless server routing regression
         run: |
           pkg-config --exists librustyrig glib-2.0
