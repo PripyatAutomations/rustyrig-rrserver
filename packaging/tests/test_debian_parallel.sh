@@ -3,6 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 command -v jq >/dev/null || { echo 'SKIP: Debian parallel build test requires jq'; exit 0; }
+# This test controls the inner make invocation itself; do not inherit
+# the outer make test -jN or its jobserver flags.
+unset MAKEFLAGS MFLAGS MAKEOVERRIDES DEB_BUILD_JOBS DEB_BUILD_OPTIONS
 cpu=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 if [[ ! $cpu =~ ^[1-9][0-9]*$ ]]; then
    echo 'FAIL: cannot discover positive host CPU count' >&2

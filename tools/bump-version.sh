@@ -123,7 +123,7 @@ updates = {root / '.version': next_version + '\n',
 source_history = root / 'CHANGELOG'
 if source_history.is_file():
     existing = source_history.read_text()
-    if not re.match(r'^' + re.escape(package) + r' \([^)]+\)', existing):
+    if not re.match(r'^(?:' + re.escape(package) + r'|rustyrig-fw) \([^)]+\)', existing):
         raise SystemExit('Unexpected CHANGELOG header; refusing to replace it')
     source_entry = (f'{package} ({debian_upstream}) testing; urgency=medium\n\n'
                     f'  * Prepare {package} {next_version} release.\n\n'
