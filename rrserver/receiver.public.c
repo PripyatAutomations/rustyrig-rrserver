@@ -7,6 +7,7 @@
 #include <glib/gstdio.h>
 #include <sqlite3.h>
 #include <curl/curl.h>
+#include "receiver.fetch.h"
 #include <string.h>
 #include <stdlib.h>
 #include <time.h>
@@ -49,6 +50,7 @@ static PublicSource sources[] = {
    {.provider="rbkiwi", .default_url="https://www.receiverbook.de/map?type=kiwisdr"}
 };
 static sqlite3 *db;
+static gint fetch_cancelled;
 static char *cache_path;
 
 static bool source_allowed(const char *url) {
@@ -428,7 +430,7 @@ static gpointer fetch(gpointer user) {
 #else
       curl_easy_setopt(curl,CURLOPT_PROTOCOLS,CURLPROTO_HTTPS);
 #endif
-      s->job.result=curl_easy_perform(curl);
+      s->job.result=rr_receiver_fetch_perform(curl, &fetch_cancelled);
       curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&s->job.http);
       char *content_type = NULL;
       curl_easy_getinfo(curl,CURLINFO_CONTENT_TYPE,&content_type);
@@ -489,6 +491,7 @@ static void collect_finished(PublicSource *s) {
    s->job.size=0;
 }
 static void start_fetch(PublicSource *s,bool force) {
+   if (g_atomic_int_get(&fetch_cancelled)) return;
    if (!db || s->job.thread || (!force && time(NULL)<s->next)) return;
    g_autofree char *url=rr_directory_source_url(s->provider,s->default_url);
    if (!source_allowed(url)) { Log(LOG_WARN,"receiver.public","Directory fetch skipped: provider=%s disabled/invalid URL",s->provider); s->next=time(NULL)+RETRY;return; }
@@ -593,6 +596,7 @@ static void on_poll(const char *event,const char *data,rrconn_t *client,void *us
    }
 }
 bool rrserver_receiver_public_init(void) {
+   g_atomic_int_set(&fetch_cancelled, 0);
    cache_path=g_build_filename(g_get_user_cache_dir(),"rustyrig","server-public-sdrs.sqlite3",NULL);
    char *dir=g_path_get_dirname(cache_path);
    bool okay=!g_mkdir_with_parents(dir,0700) && sqlite3_open(cache_path,&db)==SQLITE_OK;
@@ -631,7 +635,12 @@ bool rrserver_receiver_public_init(void) {
    event_on("server.poll",on_poll,NULL);
    return true;
 }
+void rrserver_receiver_public_cancel(void) {
+   g_atomic_int_set(&fetch_cancelled, 1);
+}
+
 void rrserver_receiver_public_shutdown(void) {
+   rrserver_receiver_public_cancel();
    for (guint i=0;i<G_N_ELEMENTS(sources);++i) {
       PublicSource *s=&sources[i];
       if (s->job.thread) g_thread_join(s->job.thread);

@@ -1221,6 +1221,11 @@ int main(int argc, char **argv) {
    rr_ptt_set_blocked(true);
    if (rr_ptt_set_all_off_reason("server-shutdown"))
       Log(LOG_WARN, "ptt", "Shutdown PTT release request incomplete; backend finalizers will attempt hardware release");
+   /* Cancel all independent HTTP workers before joining any of them. */
+   rrserver_receiver_public_cancel();
+   rrserver_receiver_spyserver_cancel();
+   rrserver_receiver_openwebrx_cancel();
+   rrserver_receiver_directory_cancel();
    event_emit("shutdown", NULL, NULL);
 
    /* Stop accepting clients and gracefully detach peers while the event bus, relay state and module callbacks are still alive. In particular, do not destroy a

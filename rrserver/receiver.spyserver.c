@@ -8,6 +8,7 @@
 #include <glib/gstdio.h>
 #include <sqlite3.h>
 #include <curl/curl.h>
+#include "receiver.fetch.h"
 #include <string.h>
 #include <time.h>
 #include <stdlib.h>
@@ -24,6 +25,7 @@
 #define DIR_RETRY (3600)
 #define DIR_STALE (48 * 3600) /* Upstream publication warning threshold */
 static sqlite3 *db;
+static gint fetch_cancelled;
 static char *snapshot, *source_url, *validator, *modified;
 static char digest[65];
 static time_t next_fetch, fetched_at, published_at, last_attempt;
@@ -218,7 +220,7 @@ static gpointer downloader(gpointer unused) {
       curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
 #endif
       curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-      request.result = curl_easy_perform(curl);
+      request.result = rr_receiver_fetch_perform(curl, &fetch_cancelled);
       curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &request.http_status);
       char *content_type = NULL;
       curl_easy_getinfo(curl, CURLINFO_CONTENT_TYPE, &content_type);
@@ -408,6 +410,7 @@ static void complete_download(void) {
 }
 
 static void start_fetch(bool forced) {
+   if (g_atomic_int_get(&fetch_cancelled)) return;
    if (request.thread) {
       return;
    }
@@ -602,6 +605,7 @@ static void poll_dir(const char *event, const char *data, rrconn_t *client, void
 }
 
 bool rrserver_receiver_spyserver_init(void) {
+   g_atomic_int_set(&fetch_cancelled, 0);
    const char *configured = cfg_get("receiver-directory.spyserver-cache");
    /* Expand configured paths before creating directories or opening SQLite. */
    db_path = configured && *configured ? expand_path(configured) : g_build_filename(g_get_user_cache_dir(), "rustyrig", "server-spyserver.sqlite3", NULL);
@@ -672,7 +676,12 @@ bool rrserver_receiver_spyserver_init(void) {
    return true;
 }
 
+void rrserver_receiver_spyserver_cancel(void) {
+   g_atomic_int_set(&fetch_cancelled, 1);
+}
+
 void rrserver_receiver_spyserver_shutdown(void) {
+   rrserver_receiver_spyserver_cancel();
    if (request.thread) {
       g_thread_join(request.thread);
       request.thread = NULL;

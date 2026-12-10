@@ -6,5 +6,6 @@
 #define RRSERVER_RECEIVER_DIRECTORY_H
 #include <stdbool.h>
 bool rrserver_receiver_directory_init(void);
+void rrserver_receiver_directory_cancel(void);
 void rrserver_receiver_directory_shutdown(void);
 #endif

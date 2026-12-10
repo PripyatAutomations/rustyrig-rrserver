@@ -4,5 +4,6 @@
 #include <stdbool.h>
 /* Independent OpenWebRX catalog authority, not a live SDR stream. */
 bool rrserver_receiver_openwebrx_init(void);
+void rrserver_receiver_openwebrx_cancel(void);
 void rrserver_receiver_openwebrx_shutdown(void);
 #endif

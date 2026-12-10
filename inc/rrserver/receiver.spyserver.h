@@ -4,5 +4,6 @@
 #include <stdbool.h>
 /* Server-owned, metadata-only SpyServer catalog. */
 bool rrserver_receiver_spyserver_init(void);
+void rrserver_receiver_spyserver_cancel(void);
 void rrserver_receiver_spyserver_shutdown(void);
 #endif
