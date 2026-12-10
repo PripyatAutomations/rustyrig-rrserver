@@ -63,7 +63,7 @@ record.always.vfo_a=true
 [bridge]
 instances=receiver
 path={ROOT.parent}/rustyrig-rrbridge/bin/rrbridge
-modules={ROOT}/bin
+modules={ROOT.parent}/rustyrig-rrbridge/bin
 rx-min-hz=500000
 rx-max-hz=25000000
 rx-modes=USB AM

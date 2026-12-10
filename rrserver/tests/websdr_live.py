@@ -60,7 +60,7 @@ websdr.idle-timeout=2
 [bridge]
 instances=configured
 path={ROOT.parent}/rustyrig-rrbridge/bin/rrbridge
-modules={ROOT}/bin
+modules={ROOT.parent}/rustyrig-rrbridge/bin
 [bridge:configured]
 driver=kiwi
 host=127.0.0.1
