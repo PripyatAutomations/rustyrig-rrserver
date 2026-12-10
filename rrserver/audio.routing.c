@@ -29,6 +29,7 @@ extern struct GlobalState rig;
  * No graph allocations, SQL or GTK in a PCM callback. */
 static GMutex route_lock;
 static rr_audio_route_document_t *route_doc;
+static uint64_t key_graph_generation;
 
 /* Detector DSP state has its own lock; an analysis window must never hold
  * the routing document lock. Instances are allocated/configured only when
@@ -36,10 +37,17 @@ static rr_audio_route_document_t *route_doc;
 typedef struct {
    rr_audio_route_tone_t config;
    rr_audio_tone_detector_t dsp;
-   gint64 last_us;
+   gint64 last_us, sample_end_us;
+   rr_cw_edge_history_t edges;
 } tone_runtime_t;
 static GMutex tone_lock;
 static tone_runtime_t *tones[RR_AUDIO_ROUTE_MAX_TONES];
+static uint64_t tone_epoch;
+
+static void tone_edges_reset(tone_runtime_t *t) {
+   rr_cw_edge_history_reset(&t->edges, ++tone_epoch);
+   t->sample_end_us = 0;
+}
 static bool tone_same(const rr_audio_route_tone_t *a, const rr_audio_route_tone_t *b) {
    return !strcmp(a->id, b->id) && !g_ascii_strcasecmp(a->source_rig, b->source_rig) &&
           a->source_bus == b->source_bus && a->frequency_hz == b->frequency_hz && a->threshold_dbfs == b->threshold_dbfs &&
@@ -74,6 +82,9 @@ static void tone_commit(tone_runtime_t **next) {
    for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES; i++) {
       g_free(tones[i]);
       tones[i] = next[i];
+      if (tones[i] && !tones[i]->edges.epoch) {
+         tone_edges_reset(tones[i]);
+      }
    }
    g_mutex_unlock(&tone_lock);
 }
@@ -96,6 +107,7 @@ void rrserver_audio_routing_tone_reset(const char *uuid) {
       tone_runtime_t *t = tones[i];
       if (t && (!uuid || !g_ascii_strcasecmp(t->config.source_rig, uuid))) {
          rr_audio_tone_detector_reset(&t->dsp);
+         tone_edges_reset(t);
          t->last_us = 0;
       }
    }
@@ -109,7 +121,7 @@ void rrserver_audio_routing_tone_feed_bus(const char *uuid, rr_audio_tone_bus_t 
       return;
    }
    if (!uuid || !*uuid || !pcm || !frames || (channels != 1 && channels != 2) ||
-       frames > SIZE_MAX / channels || now_us <= 0) {
+       frames > SIZE_MAX / channels || frames > rate || now_us <= 0) {
       return;
    }
    g_mutex_lock(&tone_lock);
@@ -120,24 +132,40 @@ void rrserver_audio_routing_tone_feed_bus(const char *uuid, rr_audio_tone_bus_t 
       }
       if (t->dsp.rate != rate) {
          t->last_us = 0;
+         tone_edges_reset(t);
          if (!rr_audio_tone_detector_set(&t->dsp, rate, t->config.frequency_hz,
                 t->config.tolerance_hz, t->config.threshold_dbfs, t->config.purity)) {
             continue;
          }
       }
-      if (t->last_us && (now_us < t->last_us || now_us - t->last_us > 100000)) {
+      const gint64 duration = (gint64)frames * 1000000 / rate;
+      gint64 end_us = t->sample_end_us ? t->sample_end_us + duration : now_us;
+      /* Sample-clock timestamps tolerate normal callback jitter, not
+       * missing blocks or a substantial clock discontinuity. */
+      if (t->last_us && (now_us < t->last_us || now_us - t->last_us > 100000 ||
+          end_us - now_us > 40000 || now_us - end_us > 40000)) {
          rr_audio_tone_detector_reset(&t->dsp);
+         tone_edges_reset(t);
+         end_us = now_us;
       }
       for (size_t offset = 0; offset < frames;) {
          float mono[320];
          size_t n = MIN(frames - offset, G_N_ELEMENTS(mono));
+         unsigned to_analysis = t->dsp.filled < t->dsp.window ?
+            t->dsp.window - t->dsp.filled : t->dsp.hop - t->dsp.since_analysis;
+         n = MIN(n, to_analysis ? to_analysis : 1u);
          for (size_t k = 0; k < n; k++) {
             size_t at = (offset + k) * channels;
             mono[k] = channels == 1 ? pcm[at] / 32768.f : ((int32_t)pcm[at] + pcm[at + 1]) / 65536.f;
          }
          rr_audio_tone_detector_process(&t->dsp, mono, n);
          offset += n;
+         if (t->dsp.valid) {
+            gint64 at_us = end_us - (gint64)(frames - offset) * 1000000 / rate;
+            rr_cw_edge_history_observe(&t->edges, at_us, t->dsp.detected);
+         }
       }
+      t->sample_end_us = end_us;
       t->last_us = now_us;
    }
    g_mutex_unlock(&tone_lock);
@@ -214,6 +242,46 @@ bool rrserver_audio_routing_key_status(const char *uuid, gint64 now_us, bool *va
       break;
    }
    g_mutex_unlock(&route_lock);
+   return found;
+}
+
+/* Consume a bounded history independently for each rig KEY sink. */
+bool rrserver_audio_routing_key_edges(const char *uuid, gint64 now_us,
+   rr_cw_edge_cursor_t *cursor, rr_cw_edge_batch_t *batch) {
+   if (!cursor || !batch) {
+      return false;
+   }
+   *batch = (rr_cw_edge_batch_t){0};
+   if (!uuid || !*uuid || now_us <= 0) {
+      *cursor = (rr_cw_edge_cursor_t){0};
+      return false;
+   }
+   bool found = false;
+   g_mutex_lock(&route_lock);
+   for (unsigned i = 0; route_doc && i < route_doc->rig_count; ++i) {
+      const rr_audio_route_rig_t *r = &route_doc->rigs[i];
+      if (g_ascii_strcasecmp(r->uuid, uuid)) {
+         continue;
+      }
+      found = true;
+      if (g_str_has_prefix(r->key_source, "tone.")) {
+         g_mutex_lock(&tone_lock);
+         for (unsigned j = 0; j < RR_AUDIO_ROUTE_MAX_TONES; ++j) {
+            const tone_runtime_t *t = tones[j];
+            if (t && !strcmp(t->config.id, r->key_source + 5) && t->dsp.valid &&
+                t->last_us > 0 && now_us >= t->last_us && now_us - t->last_us <= 100000) {
+               rr_cw_edge_history_read(&t->edges, key_graph_generation, t->last_us, cursor, batch);
+               break;
+            }
+         }
+         g_mutex_unlock(&tone_lock);
+      }
+      break;
+   }
+   g_mutex_unlock(&route_lock);
+   if (!batch->valid) {
+      *cursor = (rr_cw_edge_cursor_t){0};
+   }
    return found;
 }
 
@@ -486,6 +554,7 @@ bool rrserver_audio_routing_apply(const char *text) {
    g_mutex_lock(&route_lock);
    rr_audio_route_document_t *old = route_doc;
    route_doc = next;
+   ++key_graph_generation;
    tone_commit(next_tones);
    g_mutex_unlock(&route_lock);
    g_free(old);

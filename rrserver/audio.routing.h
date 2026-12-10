@@ -2,6 +2,7 @@
 #ifndef RRSERVER_AUDIO_ROUTING_H
 #define RRSERVER_AUDIO_ROUTING_H
 #include <rrclient/audio.route.model.h>
+#include "cw.edges.h"
 /* Compatibility aliases for the existing server-facing event/PCM handlers.
  * Descriptor data and validation belong to the shared client/server model. */
 typedef rr_audio_route_state_t rrserver_audio_route_t;
@@ -108,6 +109,8 @@ typedef struct {
 size_t rrserver_audio_routing_tone_status_all(gint64 now_us, rrserver_tone_status_t *out, size_t capacity);
 /* Logical CW key request only. A backend must separately authorize and apply it. */
 bool rrserver_audio_routing_key_status(const char *uuid, gint64 now_us, bool *valid, bool *high);
+bool rrserver_audio_routing_key_edges(const char *uuid, gint64 now_us,
+   rr_cw_edge_cursor_t *cursor, rr_cw_edge_batch_t *batch);
 bool rrserver_audio_routing_tone_status(const char *id, gint64 now_us, bool *valid, bool *detected);
 void rrserver_audio_routing_tone_reset(const char *rig_uuid);
 const void *rrserver_audio_routing_process(const void *pcm, size_t bytes, unsigned gain_percent);

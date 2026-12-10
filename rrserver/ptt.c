@@ -44,7 +44,8 @@
 /* Standalone PTT tests omit the routing module. In a normal server the
  * routing executor supplies this additional inhibit-only gate. */
 extern bool rrserver_audio_routing_ptt_allowed(const char *uuid) __attribute__((weak));
-extern bool rrserver_audio_routing_key_status(const char *uuid, gint64 now_us, bool *valid, bool *high) __attribute__((weak));
+extern bool rrserver_audio_routing_key_edges(const char *uuid, gint64 now_us,
+   rr_cw_edge_cursor_t *cursor, rr_cw_edge_batch_t *batch) __attribute__((weak));
 extern struct GlobalState rig; // Global state
 extern time_t ptt_tot_time;
 
@@ -807,17 +808,20 @@ static bool rr_ptt_cw_service_one(rr_server_rig_t *radio, void *unused) {
    char alias[] = {'A' + backend->active_vfo, 0};
    rr_server_vfo_t *vfo = rr_server_vfo_find_alias(radio, alias);
    const rr_backend_funcs_t *api = rr_backend_api(backend);
-   bool valid = false, high = false;
    if (!vfo || !api->mode_get || api->mode_get(backend, vfo) != MODE_CW) {
       rr_cw_key_disarm(backend->cw_key);
       backend->cw_tx_granted = false;
       rr_ptt_set_all_off_reason("cw-mode-changed");
       return false;
    }
-   if (rrserver_audio_routing_key_status) {
-      rrserver_audio_routing_key_status(rr_server_rig_id(radio), g_get_monotonic_time(), &valid, &high);
+   rr_cw_edge_batch_t batch = {0};
+   if (rrserver_audio_routing_key_edges) {
+      rrserver_audio_routing_key_edges(rr_server_rig_id(radio), g_get_monotonic_time(),
+         &backend->cw_key->cursor, &batch);
    }
-   rr_cw_key_sample(backend->cw_key, valid, high);
+   if (!rr_cw_key_submit_edges(backend->cw_key, &batch)) {
+      backend->cw_key->cursor = (rr_cw_edge_cursor_t){0};
+   }
    return false;
 }
 

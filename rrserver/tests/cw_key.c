@@ -102,6 +102,45 @@ static void test_watchdog(void) {
    assert(rr_cw_key_close(key));
 }
 
+static void test_timed_edges(void) {
+   rr_cw_edge_history_t h = {0};
+   rr_cw_edge_cursor_t cursor = {0};
+   rr_cw_edge_batch_t batch;
+   rr_cw_key_t key = {.armed = true};
+   rr_cw_edge_history_reset(&h, 1);
+   rr_cw_edge_history_observe(&h, 1000000, false);
+   rr_cw_edge_history_read(&h, 1, 1000000, &cursor, &batch);
+   assert(batch.resync && batch.valid && !batch.high && !batch.count);
+   assert(rr_cw_key_accept_edges(&key, &batch, 1000000));
+   rr_cw_edge_history_observe(&h, 1010000, true);
+   rr_cw_edge_history_observe(&h, 1030000, false);
+   rr_cw_edge_history_read(&h, 1, 1040000, &cursor, &batch);
+   assert(!batch.resync && batch.count == 2);
+   assert(rr_cw_key_accept_edges(&key, &batch, 1040000));
+   rr_cw_key_run_edge(&key, 1059999);
+   assert(!key.request);
+   rr_cw_key_run_edge(&key, 1060000);
+   assert(key.request);
+   rr_cw_key_run_edge(&key, 1080000);
+   assert(!key.request && !key.edge_count);
+
+   /* A lost deadline cannot replay a mark or compress two edges. */
+   rr_cw_edge_history_observe(&h, 1050000, true);
+   rr_cw_edge_history_observe(&h, 1060000, false);
+   rr_cw_edge_history_read(&h, 1, 1070000, &cursor, &batch);
+   assert(rr_cw_key_accept_edges(&key, &batch, 1070000));
+   rr_cw_key_run_edge(&key, 1110000);
+   assert(!key.request && key.resync_needed && !key.edge_count);
+
+   rr_cw_edge_history_observe(&h, 1120000, true);
+   rr_cw_edge_history_read(&h, 2, 1120000, &cursor, &batch);
+   assert(batch.resync && batch.high && !batch.count);
+   assert(rr_cw_key_accept_edges(&key, &batch, 1120000));
+   assert(!key.ready && !key.request);
+   rr_cw_key_expire(&key, 1220000);
+   assert(!key.request);
+}
+
 int main(void) {
    rr_cw_key_t k = {0};
    rr_cw_key_sample_locked(&k, true, true, 1000);
@@ -130,6 +169,7 @@ int main(void) {
    assert(!k.request);
    assert(!rr_cw_key_open("/dev/null", "invalid", NULL));
    assert(!rr_cw_key_open("/dev/null", "dtr", "/dev/null"));
+   test_timed_edges();
    test_watchdog();
    return 0;
 }

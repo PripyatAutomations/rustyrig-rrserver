@@ -35,9 +35,13 @@ before re-key. I/O faults inhibit KEY until backend restart. Shutdown attempts
 release. A hung kernel/driver, USB disconnect or power loss cannot be made
 fail-safe in software alone.
 
-The main loop samples the current detector level, not timestamped edges.
-Short pulses can be missed under load. Accurate high-speed remote CW and an
-independent CW-only grant/accounting path remain follow-up work.
+The detector records each analysis-hop transition on the PCM sample clock.
+A bounded per-detector history and per-sink deadline queue preserve the
+observed mark/space intervals with 50ms playout delay. Overwrite, stale PCM,
+graph replacement, or missed deadlines discard pending edges and release
+KEY. A baseline high never starts a mark. Actual detection speed remains
+limited by the tone detector's analysis window; timing cannot reconstruct
+marks missed by DSP. Native paddle/KEY transport is future work.
 
 Run make test-cw-key for logical lease/edge regression tests.
 Physical dummy-load testing is required before on-air use.

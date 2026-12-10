@@ -14,6 +14,7 @@
 #include <sys/ioctl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include "cw.edges.h"
 
 #define RR_CW_KEY_LEASE_US INT64_C(100000)
 #define RR_CW_CAT_LEASE_US INT64_C(1500000)
@@ -26,6 +27,10 @@ typedef struct rr_cw_key {
    bool stop, armed, ready, request, known, level, fault, reported;
    bool selected, prepared;
    int64_t until, cat_until;
+   bool timed, resync_needed;
+   unsigned edge_head, edge_count;
+   rr_cw_edge_t edges[RR_CW_EDGE_CAP];
+   rr_cw_edge_cursor_t cursor; /* Main-thread consumer only. */
 } rr_cw_key_t;
 
 static inline int64_t rr_cw_key_now(void) {
@@ -36,18 +41,28 @@ static inline int64_t rr_cw_key_now(void) {
    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
 }
 
+static inline void rr_cw_key_clear_edges(rr_cw_key_t *k) {
+   k->edge_head = k->edge_count = 0;
+   k->ready = k->request = false;
+   k->resync_needed = true;
+}
+
 static inline void rr_cw_key_expire(rr_cw_key_t *k, int64_t now) {
    if (k->prepared && (now < 0 || now >= k->cat_until)) {
-      k->prepared = k->armed = k->ready = k->request = false;
+      k->prepared = k->armed = false;
+      rr_cw_key_clear_edges(k);
    }
-   if (k->request && (now < 0 || now >= k->until)) {
-      k->ready = k->request = false;
+   if ((k->request || (k->timed && (k->ready || k->edge_count))) &&
+       (now < 0 || now >= k->until)) {
+      rr_cw_key_clear_edges(k);
    }
 }
 
 /* Invalid input or expiry requires a fresh valid low before key-down. */
 static inline void rr_cw_key_sample_locked(rr_cw_key_t *k, bool valid, bool high, int64_t now) {
    rr_cw_key_expire(k, now);
+   k->timed = false;
+   k->edge_head = k->edge_count = 0;
    if (!k->armed || k->fault || !valid || now < 0) {
       k->ready = k->request = false;
    } else if (!high) {
@@ -66,6 +81,75 @@ static inline bool rr_cw_key_write(int fd, int bit, bool high) {
           ((actual & bit) != 0) == high;
 }
 
+/* Under mutex: never compress overdue marks into a burst of writes. */
+static inline void rr_cw_key_run_edge(rr_cw_key_t *k, int64_t now) {
+   if (!k->edge_count) {
+      return;
+   }
+   if (!k->armed || k->fault || now < 0) {
+      rr_cw_key_clear_edges(k);
+      return;
+   }
+   rr_cw_edge_t e = k->edges[k->edge_head];
+   if (e.at_us > now) {
+      return;
+   }
+   unsigned next = (k->edge_head + 1) % RR_CW_EDGE_CAP;
+   if (now - e.at_us > RR_CW_EDGE_LATE_US ||
+       (k->edge_count > 1 && k->edges[next].at_us <= now)) {
+      rr_cw_key_clear_edges(k);
+      return;
+   }
+   k->edge_head = next;
+   --k->edge_count;
+   if (!e.high) {
+      k->ready = true;
+      k->request = false;
+   } else if (k->ready) {
+      k->request = true;
+   }
+}
+
+/* Under mutex; lease is based on producer freshness, not polling time. */
+static inline bool rr_cw_key_accept_edges(rr_cw_key_t *k, const rr_cw_edge_batch_t *b, int64_t now) {
+   rr_cw_key_expire(k, now);
+   k->timed = true;
+   if (!k->armed || k->fault || !b->valid || now < 0 || b->observed_us <= 0 ||
+       b->observed_us > now || now - b->observed_us >= RR_CW_KEY_LEASE_US ||
+       b->count > RR_CW_EDGE_CAP) {
+      rr_cw_key_clear_edges(k);
+      return false;
+   }
+   k->until = b->observed_us + RR_CW_KEY_LEASE_US;
+   if (b->resync || k->resync_needed) {
+      rr_cw_key_clear_edges(k);
+      k->ready = !b->high;
+      k->resync_needed = false;
+      return true;
+   }
+   if (b->count > RR_CW_EDGE_CAP - k->edge_count) {
+      rr_cw_key_clear_edges(k);
+      return false;
+   }
+   int64_t last = k->edge_count ? k->edges[(k->edge_head + k->edge_count - 1) % RR_CW_EDGE_CAP].at_us : 0;
+   for (unsigned i = 0; i < b->count; ++i) {
+      rr_cw_edge_t e = b->edges[i];
+      if (e.at_us <= 0 || e.at_us > b->observed_us + 40000 ||
+          e.at_us > INT64_MAX - RR_CW_EDGE_DELAY_US) {
+         rr_cw_key_clear_edges(k);
+         return false;
+      }
+      e.at_us += RR_CW_EDGE_DELAY_US;
+      if (e.at_us <= now || e.at_us <= last) {
+         rr_cw_key_clear_edges(k);
+         return false;
+      }
+      k->edges[(k->edge_head + k->edge_count++) % RR_CW_EDGE_CAP] = e;
+      last = e.at_us;
+   }
+   return true;
+}
+
 /* Independent of CAT and main-loop scheduling; no CAT I/O in this thread. */
 static inline void *rr_cw_key_watch(void *arg) {
    rr_cw_key_t *k = arg;
@@ -73,6 +157,7 @@ static inline void *rr_cw_key_watch(void *arg) {
    while (!k->stop) {
       int64_t now = rr_cw_key_now();
       rr_cw_key_expire(k, now);
+      rr_cw_key_run_edge(k, now);
       bool high = k->armed && k->request && !k->fault;
       if (!k->known || k->level != high) {
          k->known = rr_cw_key_write(k->fd, k->bit, high);
@@ -80,19 +165,25 @@ static inline void *rr_cw_key_watch(void *arg) {
             k->level = high;
          } else {
             k->fault = true;
-            k->prepared = k->armed = k->ready = k->request = false;
+            k->prepared = k->armed = false;
+            rr_cw_key_clear_edges(k);
             k->known = rr_cw_key_write(k->fd, k->bit, false);
             k->level = false;
          }
       }
       if (now < 0) {
          k->fault = true;
-         k->prepared = k->armed = k->ready = k->request = false;
+         k->prepared = k->armed = false;
+         rr_cw_key_clear_edges(k);
          k->known = rr_cw_key_write(k->fd, k->bit, false);
          k->level = false;
          pthread_cond_wait(&k->cond, &k->mutex);
-      } else if (k->prepared || k->request || !k->known) {
-         int64_t due = k->request ? k->until : k->prepared ? k->cat_until : now + 50000;
+      } else if (k->prepared || k->request || k->edge_count || (k->timed && k->ready) || !k->known) {
+         int64_t due = (k->request || k->edge_count || (k->timed && k->ready)) ?
+            k->until : k->prepared ? k->cat_until : now + 50000;
+         if (k->edge_count && k->edges[k->edge_head].at_us < due) {
+            due = k->edges[k->edge_head].at_us;
+         }
          if (k->prepared && k->cat_until < due) {
             due = k->cat_until;
          }
@@ -194,7 +285,8 @@ static inline void rr_cw_key_arm(rr_cw_key_t *k) {
 static inline void rr_cw_key_disarm(rr_cw_key_t *k) {
    if (k) {
       pthread_mutex_lock(&k->mutex);
-      k->prepared = k->armed = k->ready = k->request = false;
+      k->prepared = k->armed = false;
+      rr_cw_key_clear_edges(k);
       pthread_cond_signal(&k->cond);
       pthread_mutex_unlock(&k->mutex);
    }
@@ -211,7 +303,8 @@ static inline bool rr_cw_key_prepare(rr_cw_key_t *k) {
    bool ok = now >= 0 && !k->selected && !k->fault && k->known && !k->level;
    if (ok) {
       k->selected = k->prepared = true;
-      k->armed = k->ready = k->request = false;
+      k->armed = false;
+      rr_cw_key_clear_edges(k);
       k->cat_until = now + RR_CW_CAT_LEASE_US;
       pthread_cond_signal(&k->cond);
    }
@@ -238,7 +331,8 @@ static inline bool rr_cw_key_grant(rr_cw_key_t *k) {
    bool ok = k->selected && k->prepared && !k->fault && k->known && !k->level;
    if (ok) {
       k->armed = true;
-      k->ready = k->request = false;
+      rr_cw_key_clear_edges(k);
+      k->cursor = (rr_cw_edge_cursor_t){0};
       pthread_cond_signal(&k->cond);
    }
    pthread_mutex_unlock(&k->mutex);
@@ -265,7 +359,8 @@ static inline void rr_cw_key_cat_health(rr_cw_key_t *k, bool healthy) {
    int64_t now = rr_cw_key_now();
    rr_cw_key_expire(k, now);
    if (!healthy || now < 0) {
-      k->prepared = k->armed = k->ready = k->request = false;
+      k->prepared = k->armed = false;
+      rr_cw_key_clear_edges(k);
    } else if (k->prepared) {
       k->cat_until = now + RR_CW_CAT_LEASE_US;
    }
@@ -278,9 +373,21 @@ static inline void rr_cw_key_finish(rr_cw_key_t *k) {
       return;
    }
    pthread_mutex_lock(&k->mutex);
-   k->selected = k->prepared = k->armed = k->ready = k->request = false;
+   k->selected = k->prepared = k->armed = false;
+   rr_cw_key_clear_edges(k);
    pthread_cond_signal(&k->cond);
    pthread_mutex_unlock(&k->mutex);
+}
+
+static inline bool rr_cw_key_submit_edges(rr_cw_key_t *k, const rr_cw_edge_batch_t *b) {
+   if (!k || !b) {
+      return false;
+   }
+   pthread_mutex_lock(&k->mutex);
+   bool ok = rr_cw_key_accept_edges(k, b, rr_cw_key_now());
+   pthread_cond_signal(&k->cond);
+   pthread_mutex_unlock(&k->mutex);
+   return ok;
 }
 
 static inline void rr_cw_key_sample(rr_cw_key_t *k, bool valid, bool high) {
