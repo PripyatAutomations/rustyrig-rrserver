@@ -10,9 +10,11 @@ if ! grep -q '^#define USE_HAMLIB' "build/${PROFILE:-radio}/build_config.h" ||
    echo 'SKIP: object protocol live test requires a Hamlib/SQLite-enabled profile'
    exit 0
 fi
+client_root=${RRPK_CLIENT_SOURCE:-"$PWD/../rustyrig-client"}
+test -d "$client_root/rrclient" || { echo "Missing client source: $client_root" >&2; exit 1; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-${CC:-cc} ${CFLAGS:-} -pthread -ffunction-sections -fdata-sections -Wl,--gc-sections -std=gnu11 -DRR_TEST_OBJECT_PROTOCOL -I. -Iinc -Ibuild/${PROFILE:-radio} \
+${CC:-cc} ${CFLAGS:-} -pthread -ffunction-sections -fdata-sections -Wl,--gc-sections -std=gnu11 -DRR_TEST_OBJECT_PROTOCOL -I. -Iinc -I"$client_root" -I"$client_root/inc" -Ibuild/${PROFILE:-radio} \
    $(pkg-config --cflags glib-2.0 hamlib sqlite3) \
    rrserver/tests/multirig_live.c rrserver/backend.c \
    rrserver/backend.instance.c rrserver/backend.worker.c rrserver/backend.register.c rrserver/bridge.manager.c \
@@ -21,7 +23,7 @@ ${CC:-cc} ${CFLAGS:-} -pthread -ffunction-sections -fdata-sections -Wl,--gc-sect
    rrserver/backend.internal.c rrserver/backend.hamlib.c \
    rrserver/rig.properties.c rrserver/rig.compat.c rrserver/rig.registry.c rrserver/tests/rig_media_stubs.c \
    rrserver/cfg.rig.c rrserver/rig.rooms.c rrserver/database.c rrserver/database.rooms.c rrserver/database.users.c rrserver/database.accounting.c rrserver/defconfig.c \
-   rrserver/objects.c rrserver/gps.c rrclient/objects.c \
+   rrserver/objects.c rrserver/gps.c "$client_root/rrclient/objects.c" \
    -L. -Wl,-rpath,"$PWD" -lrrprotocol -lrustyaxe -lfwdspmgr \
    $(pkg-config --libs glib-2.0 hamlib sqlite3) -lm ${LDFLAGS:-} \
    -o "$work/multirig-live"

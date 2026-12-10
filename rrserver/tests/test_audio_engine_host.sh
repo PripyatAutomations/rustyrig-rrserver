@@ -17,6 +17,6 @@ ${CC:-cc} -std=gnu2x -Wall -Wextra -Werror -I. -Iinc \
 ${CC:-cc} -std=gnu2x -Wall -Wextra -Werror -I. -Iinc \
    $(pkg-config --cflags glib-2.0) \
    rrserver/tests/audio_device_recipe.c \
-   $(pkg-config --libs librustyrig glib-2.0) -o "$work/audio_device_recipe"
+   $(pkg-config --libs librustyrig glib-2.0) -lfwdspmgr -o "$work/audio_device_recipe"
 "$work/audio_device_recipe"
 "$work/audio_engine_host"

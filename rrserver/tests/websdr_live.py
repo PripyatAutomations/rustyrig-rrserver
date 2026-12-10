@@ -12,7 +12,7 @@ import sys
 import time
 from ws_helpers import test_password_hash, TEST_ACLS, WebSocket
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'rrbridge/tests'))
+sys.path.insert(0, str(ROOT.parent / 'rustyrig-rrbridge/rrbridge/tests'))
 from kiwi_fixture import KiwiFixture
 work = Path(sys.argv[1])
 fixture = KiwiFixture()
@@ -59,14 +59,14 @@ websdr.max-temporary=1
 websdr.idle-timeout=2
 [bridge]
 instances=configured
-path={ROOT}/bin/rrbridge
+path={ROOT.parent}/rustyrig-rrbridge/bin/rrbridge
 modules={ROOT}/bin
 [bridge:configured]
 driver=kiwi
 host=127.0.0.1
 port={fixture.port}
 [fwdsp]
-path={ROOT}/bin/fwdsp
+path=/usr/bin/fwdsp
 subproc.max=24
 pcm-hub=true
 ''' + TEST_ACLS)

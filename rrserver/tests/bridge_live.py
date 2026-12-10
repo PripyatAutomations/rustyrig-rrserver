@@ -58,7 +58,7 @@ backend=internal
 vfos=A
 [bridge]
 instances=east west kiwi disabled
-path={ROOT}/bin/rrbridge
+path={ROOT.parent}/rustyrig-rrbridge/bin/rrbridge
 modules={work}
 [bridge:east]
 driver=mock

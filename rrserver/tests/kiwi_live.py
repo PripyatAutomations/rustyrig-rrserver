@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 from ws_helpers import test_password_hash, TEST_ACLS, WebSocket
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "rrbridge/tests"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2].parent / "rustyrig-rrbridge/rrbridge/tests"))
 from kiwi_fixture import KiwiFixture
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,7 +62,7 @@ codecs.allowed=pc16
 record.always.vfo_a=true
 [bridge]
 instances=receiver
-path={ROOT}/bin/rrbridge
+path={ROOT.parent}/rustyrig-rrbridge/bin/rrbridge
 modules={ROOT}/bin
 rx-min-hz=500000
 rx-max-hz=25000000
@@ -73,7 +73,7 @@ host={kiwi_host}
 port={kiwi_port}
 rx-audio=true
 [fwdsp]
-path={ROOT}/bin/fwdsp
+path=/usr/bin/fwdsp
 subproc.max=24
 pcm-hub=true
 [codecs]
