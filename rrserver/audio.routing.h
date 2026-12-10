@@ -97,6 +97,8 @@ bool rrserver_audio_routing_document_validate(const char *text, char *error, siz
  * Time is monotonic microseconds; a missing/stale source invalidates DETECT.
  * No function here requests or grants transmitter keying. */
 bool rrserver_audio_routing_tone_demand(const char *rig_uuid);
+void rrserver_audio_routing_tone_feed_bus(const char *rig_uuid, rr_audio_tone_bus_t bus,
+   unsigned rate, const int16_t *pcm, size_t frames, unsigned channels, gint64 now_us);
 void rrserver_audio_routing_tone_feed(const char *rig_uuid, const int16_t *pcm, size_t frames,
                                       unsigned channels, gint64 now_us);
 bool rrserver_audio_routing_tone_status(const char *id, gint64 now_us, bool *valid, bool *detected);

@@ -1109,6 +1109,8 @@ static void server_audio_transport_output(const int16_t *stereo, size_t frames, 
    }
    /* This is the existing fwdsp subscriber-aware encoder entry point.
     * A source mixed here never keys TX or owns PTT. */
+   rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(host->radio), RR_AUDIO_TONE_NETWORK_16,
+      16000, mono, frames, 1, g_get_monotonic_time());
    server_codec_tx_pcm(host->radio, mono, sizeof(mono), false);
 }
 static void server_audio_aux_output(const int16_t *stereo, size_t frames, void *userdata) {
@@ -1125,6 +1127,8 @@ static void server_audio_aux_output(const int16_t *stereo, size_t frames, void *
    for (size_t i = 0; i < frames; i++) {
       mono[i] = (int16_t)(((int32_t)stereo[i * 2] + stereo[i * 2 + 1]) / 2);
    }
+   rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(host->radio), RR_AUDIO_TONE_AUX_16,
+      16000, mono, frames, 1, g_get_monotonic_time());
    rrserver_serial_rx_pcm(host->radio, mono, sizeof(mono));
 }
 static void server_audio_dispatch(rr_server_rig_t *radio, const void *samples, size_t len) {
@@ -1138,12 +1142,18 @@ static void server_audio_dispatch(rr_server_rig_t *radio, const void *samples, s
    if (rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_TRANSPORT)) {
       const void *rx = rrserver_audio_routing_process(samples, len, plan.gain[RR_AUDIO_ROUTE_SINK_TRANSPORT]);
       if (rx) {
+         rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(radio), RR_AUDIO_TONE_NETWORK_16,
+            16000, rx, len / sizeof(int16_t), 1, g_get_monotonic_time());
          server_codec_tx_pcm(radio, rx, len, false);
       }
    }
    if (rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_AUX_PCM)) {
       const void *serial = rrserver_audio_routing_process(samples, len, plan.gain[RR_AUDIO_ROUTE_SINK_AUX_PCM]);
       if (serial) {
+         if (rrserver_audio_routing_current_rig(rr_server_rig_id(radio)).modem_input_enabled) {
+            rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(radio), RR_AUDIO_TONE_AUX_16,
+               16000, serial, len / sizeof(int16_t), 1, g_get_monotonic_time());
+         }
          rrserver_serial_rx_pcm(radio, serial, len);
       }
    }
@@ -1160,7 +1170,6 @@ static void server_audio_tone_tap(const int16_t *stereo, size_t frames, void *us
       return;
    }
    if (!rrserver_audio_routing_current_rig(uuid).capture_to_rx) {
-      rrserver_audio_routing_tone_reset(uuid);
       return;
    }
    rrserver_audio_routing_tone_feed(uuid, stereo, frames, 2, g_get_monotonic_time());
@@ -1216,6 +1225,10 @@ static void server_audio_rx_hq_output(const int16_t *stereo, size_t frames, void
        * two graph input lanes are wired, average their stereo sum. */
       mono[i] = (int16_t)(graph_mask == 1 ? stereo[2 * i] : graph_mask == 2 ? stereo[2 * i + 1] : ((int32_t)stereo[2 * i] + stereo[2 * i + 1]) / 2);
    }
+   if (rrserver_audio_routing_current_rig(rr_server_rig_id(host->radio)).capture_to_rx) {
+      rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(host->radio), RR_AUDIO_TONE_RX_HQ,
+         host->hq_rate, mono, frames, 1, g_get_monotonic_time());
+   }
    rr_audio_engine_push_pcm(host->engine, "rig.rx.hq", mono, frames);
    /* High-rate modem inputs (APRS9600 or multimon-ng) consume genuine
     * hardware-rate samples before the 16k decimator, never invented HQ. */
@@ -1237,6 +1250,8 @@ static void server_audio_tx_hq_output(const int16_t *stereo, size_t frames, void
    if (!host || !stereo || frames != host->hq_rate / 50u) {
       return;
    }
+   rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(host->radio), RR_AUDIO_TONE_TX_HQ,
+      host->hq_rate, stereo, frames, 2, g_get_monotonic_time());
    /* Device output is an explicit audio-graph cable. This gates both the
     * rig-local fwdsp playback fd and graph-owned physical speaker lanes.
     * It does not gate network TX arbitration or change physical PTT. */

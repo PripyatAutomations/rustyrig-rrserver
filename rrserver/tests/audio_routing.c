@@ -842,6 +842,26 @@ static void tone_runtime_test(void) {
    rrserver_audio_routing_tone_reset(rig_id);
    assert(rrserver_audio_routing_tone_status("cw", ts, &valid, &high) && !valid && !high);
    g_free(snapshot);
+   doc->tones[0].source_bus = RR_AUDIO_TONE_RX_HQ;
+   doc->tones[0].x = 123.;
+   snapshot = rr_audio_route_document_format(doc);
+   assert(snapshot && rrserver_audio_routing_apply(snapshot));
+   rr_audio_route_document_t *copy = g_new0(rr_audio_route_document_t, 1);
+   assert(rr_audio_route_document_parse(snapshot, copy, NULL, 0));
+   assert(copy->tone_count == 1 && copy->tones[0].source_bus == RR_AUDIO_TONE_RX_HQ && copy->tones[0].x == 123.);
+   assert(rr_audio_route_tone_remove(copy, 0) && !copy->tone_count);
+   g_free(copy);
+   int16_t hq[960];
+   for (unsigned block = 0; block < 8; block++) {
+      for (unsigned i = 0; i < 960; i++) {
+         hq[i] = (int16_t)(6000. * sin(6.283185307179586 * 2600. * (block * 960 + i) / 48000.));
+      }
+      rrserver_audio_routing_tone_feed(rig_id, pcm, 320, 1, ts);
+      rrserver_audio_routing_tone_feed_bus(rig_id, RR_AUDIO_TONE_RX_HQ, 48000, hq, 960, 1, ts);
+      ts += 20000;
+   }
+   assert(rrserver_audio_routing_tone_status("cw", ts, &valid, &high) && valid && high);
+   g_free(snapshot);
    doc->tones[0].source_rig[0] = 0;
    snapshot = rr_audio_route_document_format(doc);
    assert(snapshot && rrserver_audio_routing_apply(snapshot));

@@ -30,7 +30,7 @@ jobs:
       - name: Bootstrap build tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git bash make coreutils
+          apt-get install -y --no-install-recommends ca-certificates git bash make coreutils udev
           printf 'APT::Get::Assume-Yes "true";\nAPT::Get::AllowUnauthenticated "false";\n' > /etc/apt/apt.conf.d/99rrpk-ci
       - name: Check out exact server revision
         uses: actions/checkout@v4
