@@ -65,6 +65,7 @@ install -d -o "$server_state_owner" -g rustyrig -m 0770 /var/run/rustyrig
 # Restrict the directory itself without touching existing private keys.
 install -d -o "$server_state_owner" -g rustyrig -m 0700 /var/lib/rustyrig/identity
 # Only the server runtime owner can inspect unpublished support reports.
+[ ! -L /var/lib/rustyrig/bug-reports ] || { echo "Refusing symlink in support report path" >&2; exit 1; }
 install -d -o "$server_state_owner" -g rustyrig -m 0700 /var/lib/rustyrig/bug-reports
 
 # The preload SQL contains a disabled admin placeholder with an empty password.
