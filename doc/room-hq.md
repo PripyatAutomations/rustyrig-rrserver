@@ -18,6 +18,7 @@ transmitter, serial, or SDR hardware permissions:
 | `+v USER / -v USER` | Grant/revoke the named member's room voice privilege; this is not a rig PTT grant. Supports the verified `USER@home-site` identity. |
 | `+o USER / -o USER` | Grant/revoke room operator. Operators can change `+m`, `+H`, and `+v`; only server staff can appoint/revoke operators. |
 | `+H / -H` | Prefer HQ audio/return to normal audio. Does not change the speaker or operator permissions. |
+| `+b REGEX / -b REGEX` | Add/remove a persistent case-insensitive POSIX extended-regex ban matching authenticated usernames. A matching member cannot join, send text or room voice, publish typing presence, change modes, or edit the topic. |
 
 Room membership is required before changing modes. Mode changes are
 broadcast to the joined room and audited. The `+m` and `+H` room flags
@@ -25,7 +26,16 @@ and all `+v`/`+o` member grants are **persistent SQLite state**; JOIN,
 PART, disconnect, and ordinary server restart do not revoke them.
 Every JOIN and explicit `/mode #room` query replays the stored flags
 and the member grants, including those of users who are currently offline.
-Use explicit `-m`, `-H`, `-v USER`, and `-o USER` to revoke modes.
+Use explicit `-m`, `-H`, `-v USER`, `-o USER`, and
+`-b REGEX` to revoke modes and bans. A room operator cannot install
+a `+b` regex matching their own authenticated account name. Bans
+apply immediately to already-joined users (who are quieted but remain
+present until they PART), and prevent subsequent JOIN until removed.
+Regex patterns are case-insensitive, are at most 96 characters, and
+must be sent as one argument without whitespace. The `+b` list is
+included in the persisted mode snapshot after JOIN. Topic updates
+are always operator-only (`+o` or server admin/owner); users may still
+read topics without operator status.
 The grants remain tied to the verified `username@home-site` identity
 across sessions, not a temporary connection or nickname slot. If `+m`, `-v`, or `-o`
 revokes an already-keyed voice member's right to speak, the server
