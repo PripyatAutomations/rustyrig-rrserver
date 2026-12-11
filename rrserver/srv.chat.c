@@ -1700,6 +1700,11 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
                 "MODE denied: operator required (+o restricted to local server staff)");
             return false;
          }
+         if (mode == 's') {
+            /* A visibility mode change affects signed client catalogs,
+             * including remote trees, not just the local chat mode list. */
+            rr_relay_refresh_catalog();
+         }
          if (mode == 'H') {
             /* Reevaluate each active Opus listener before announcing the
              * media policy. Incompatible listeners force 16 kHz fallback. */
