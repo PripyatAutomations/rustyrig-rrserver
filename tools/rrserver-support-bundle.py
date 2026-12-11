@@ -26,10 +26,17 @@ STATUS_FIELDS = frozenset((
 def private_directory(path: Path) -> None:
     if not path.is_absolute():
         raise ValueError("Support dump directory must be absolute")
-    try:
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    except FileExistsError:
-        pass
+    # pathlib's parents=True applies mode only to the final directory;
+    # create each missing ancestor privately as well.
+    missing = []
+    parent = path
+    while not parent.exists():
+        missing.append(parent)
+        if parent == parent.parent:
+            break
+        parent = parent.parent
+    for directory in reversed(missing):
+        directory.mkdir(mode=0o700, exist_ok=True)
     info = path.lstat()  # Do not accept a symlink to a different directory.
     if not stat.S_ISDIR(info.st_mode):
         raise ValueError("Support dump directory must be a real directory")
