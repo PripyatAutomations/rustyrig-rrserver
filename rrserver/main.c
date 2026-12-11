@@ -190,67 +190,110 @@ static gboolean rrserver_sighup(gpointer user) {
    return G_SOURCE_CONTINUE;
 }
 
-/* Opt-in, local-only support snapshot. GLib dispatch avoids doing file I/O
- * inside an async signal handler. This does not invoke a debugger or stop PTT. */
+/* Keep support dumps local. The helper creates a private archive in a
+ * separate process; the server's GLib/audio loop never waits on compression. */
+typedef struct {
+   GPid pid;
+   guint timeout_source;
+   gchar *archive;
+} rr_support_capture_t;
+
+static gboolean rrserver_support_timeout(gpointer data) {
+   rr_support_capture_t *capture = data;
+   capture->timeout_source = 0;
+   Log(LOG_WARN, "support", "Support report helper timed out; stopping PID %ld",
+       (long)capture->pid);
+   kill(capture->pid, SIGKILL);
+   return G_SOURCE_REMOVE;
+}
+
+static void rrserver_support_finished(GPid pid, gint status, gpointer data) {
+   rr_support_capture_t *capture = data;
+   if (capture->timeout_source) {
+      g_source_remove(capture->timeout_source);
+   }
+   GError *error = NULL;
+   if (g_spawn_check_wait_status(status, &error)) {
+      Log(LOG_INFO, "support",
+          "Saved LOCAL server support report: %s (review before submitting; not uploaded)",
+          capture->archive);
+   } else {
+      Log(LOG_WARN, "support", "Server support report failed (%s): %s",
+          capture->archive, error ? error->message : "helper exited unsuccessfully");
+   }
+   g_clear_error(&error);
+   g_spawn_close_pid(pid);
+   g_free(capture->archive);
+   g_free(capture);
+}
+
 static gboolean rrserver_sigusr1(gpointer user) {
    (void)user;
-   if (dying || !(cfg_get("support.sigusr1") && !g_ascii_strcasecmp(cfg_get("support.sigusr1"), "true"))) {
-      Log(LOG_INFO, "support", "SIGUSR1 diagnostic request ignored (disabled or shutting down)");
+   const char *enabled = cfg_get("support.sigusr1");
+   if (dying || !enabled || g_ascii_strcasecmp(enabled, "true")) {
+      Log(LOG_INFO, "support", "SIGUSR1 support report ignored (disabled or shutting down)");
       return G_SOURCE_CONTINUE;
    }
    const char *source = cfg_get("log.file");
    if (!source || !*source) {
-      Log(LOG_WARN, "support", "SIGUSR1 dump unavailable: log.file is not configured");
+      source = "/var/log/rustyrig/rrserver.log";
+   }
+   const char *configured_dir = cfg_get("support.dump-dir");
+   if (!configured_dir || !*configured_dir) {
+      configured_dir = "/var/lib/rustyrig/bug-reports";
+   }
+   if (!g_path_is_absolute(configured_dir)) {
+      Log(LOG_WARN, "support", "support.dump-dir must be an absolute path");
       return G_SOURCE_CONTINUE;
    }
-   FILE *input = fopen(source, "rb");
-   if (!input) {
-      Log(LOG_WARN, "support", "Cannot open support log %s: %s", source, g_strerror(errno));
-      return G_SOURCE_CONTINUE;
+   /* Never place support bundles in the server's HTTP-served document root. */
+   gchar *directory = g_canonicalize_filename(configured_dir, NULL);
+   const char *root_setting = cfg_get("net.http.www-root");
+   if (!root_setting || !*root_setting) {
+      root_setting = "/var/lib/rustyrig/www";
    }
-   /* Capture only the most recent 1 MiB; avoid loading unlimited logs into RAM. */
-   if (fseek(input, 0, SEEK_END) != 0) {
-      fclose(input);
-      return G_SOURCE_CONTINUE;
-   }
-   long size = ftell(input);
-   if (size < 0 || fseek(input, size > 1048576L ? size - 1048576L : 0, SEEK_SET) != 0) {
-      fclose(input);
+   gchar *webroot = g_canonicalize_filename(root_setting, NULL);
+   gboolean exposed = !strcmp(directory, webroot) ||
+      (g_str_has_prefix(directory, webroot) &&
+       directory[strlen(webroot)] == G_DIR_SEPARATOR);
+   g_free(webroot);
+   if (exposed) {
+      Log(LOG_WARN, "support", "Refusing public support.dump-dir: %s", directory);
+      g_free(directory);
       return G_SOURCE_CONTINUE;
    }
    GDateTime *now_local = g_date_time_new_now_local();
-   gchar *stamp = g_date_time_format(now_local, "%Y%m%d-%H%M%S");
-   gchar *directory = g_path_get_dirname(source);
-   gchar *output = g_strdup_printf("%s/rrserver-support-%s-%ld.log", directory, stamp, (long)getpid());
-   int fd = open(output, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-   if (fd < 0) {
-      Log(LOG_WARN, "support", "Cannot create %s: %s", output, g_strerror(errno));
+   gchar *stamp = g_date_time_format(now_local, "%Y-%m-%d_%H-%M-%S");
+   gchar *nonce = g_uuid_string_random();
+   gchar *filename = g_strdup_printf("rrserver-%s-%ld-%.8s.tgz", stamp,
+                                      (long)getpid(), nonce ? nonce : "unknown");
+   gchar *archive = g_build_filename(directory, filename, NULL);
+   gchar *pid_text = g_strdup_printf("%ld", (long)getpid());
+   gchar *helper = g_build_filename(RR_LIBEXECDIR, "rrserver-support-bundle", NULL);
+   gchar *argv[] = {helper, (gchar *)source, archive, pid_text, VERSION, NULL};
+   GError *error = NULL;
+   GPid child = 0;
+   if (!g_spawn_async(NULL, argv, NULL, G_SPAWN_DO_NOT_REAP_CHILD,
+                      NULL, NULL, &child, &error)) {
+      Log(LOG_WARN, "support", "Unable to start private support report helper: %s",
+          error ? error->message : "unknown error");
+      g_clear_error(&error);
+      g_free(archive);
    } else {
-      FILE *out = fdopen(fd, "wb");
-      if (!out) {
-         close(fd);
-         unlink(output);
-      } else {
-         fprintf(out, "RustyRig server support log snapshot\\nPID: %ld\\nSource: %s\\nOnly last 1 MiB retained. Review before sharing.\\n\\n", (long)getpid(), source);
-         char block[8192];
-         size_t count;
-         gboolean ok = TRUE;
-         while ((count = fread(block, 1, sizeof(block), input)) != 0) {
-            if (fwrite(block, 1, count, out) != count) {
-               ok = FALSE;
-               break;
-            }
-         }
-         if (ferror(input) || fclose(out) != 0) ok = FALSE;
-         if (!ok) unlink(output);
-         Log(ok ? LOG_INFO : LOG_WARN, "support", "%s support snapshot %s", ok ? "Saved" : "Failed", output);
-      }
+      rr_support_capture_t *capture = g_new0(rr_support_capture_t, 1);
+      capture->pid = child;
+      capture->archive = archive;
+      capture->timeout_source = g_timeout_add_seconds(20, rrserver_support_timeout, capture);
+      g_child_watch_add(child, rrserver_support_finished, capture);
+      Log(LOG_INFO, "support", "Preparing LOCAL server support report (no upload)");
    }
-   fclose(input);
-   g_free(output);
-   g_free(directory);
+   g_free(helper);
+   g_free(pid_text);
+   g_free(filename);
+   g_free(nonce);
    g_free(stamp);
    g_date_time_unref(now_local);
+   g_free(directory);
    return G_SOURCE_CONTINUE;
 }
 
