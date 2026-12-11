@@ -22,6 +22,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <getopt.h>
@@ -186,6 +187,70 @@ static gboolean rrserver_sighup(gpointer user) {
    if (dying) return G_SOURCE_CONTINUE;
    Log(LOG_INFO, "core", "SIGHUP received; requesting rehash");
    event_emit("rehash", NULL, "SIGHUP received");
+   return G_SOURCE_CONTINUE;
+}
+
+/* Opt-in, local-only support snapshot. GLib dispatch avoids doing file I/O
+ * inside an async signal handler. This does not invoke a debugger or stop PTT. */
+static gboolean rrserver_sigusr1(gpointer user) {
+   (void)user;
+   if (dying || !cfg_get_bool("support.sigusr1", false)) {
+      Log(LOG_INFO, "support", "SIGUSR1 diagnostic request ignored (disabled or shutting down)");
+      return G_SOURCE_CONTINUE;
+   }
+   const char *source = cfg_get("log.file");
+   if (!source || !*source) {
+      Log(LOG_WARN, "support", "SIGUSR1 dump unavailable: log.file is not configured");
+      return G_SOURCE_CONTINUE;
+   }
+   FILE *input = fopen(source, "rb");
+   if (!input) {
+      Log(LOG_WARN, "support", "Cannot open support log %s: %s", source, g_strerror(errno));
+      return G_SOURCE_CONTINUE;
+   }
+   /* Capture only the most recent 1 MiB; avoid loading unlimited logs into RAM. */
+   if (fseek(input, 0, SEEK_END) != 0) {
+      fclose(input);
+      return G_SOURCE_CONTINUE;
+   }
+   long size = ftell(input);
+   if (size < 0 || fseek(input, size > 1048576L ? size - 1048576L : 0, SEEK_SET) != 0) {
+      fclose(input);
+      return G_SOURCE_CONTINUE;
+   }
+   GDateTime *now_local = g_date_time_new_now_local();
+   gchar *stamp = g_date_time_format(now_local, "%Y%m%d-%H%M%S");
+   gchar *directory = g_path_get_dirname(source);
+   gchar *output = g_strdup_printf("%s/rrserver-support-%s-%ld.log", directory, stamp, (long)getpid());
+   int fd = open(output, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+   if (fd < 0) {
+      Log(LOG_WARN, "support", "Cannot create %s: %s", output, g_strerror(errno));
+   } else {
+      FILE *out = fdopen(fd, "wb");
+      if (!out) {
+         close(fd);
+         unlink(output);
+      } else {
+         fprintf(out, "RustyRig server support log snapshot\\nPID: %ld\\nSource: %s\\nOnly last 1 MiB retained. Review before sharing.\\n\\n", (long)getpid(), source);
+         char block[8192];
+         size_t count;
+         gboolean ok = TRUE;
+         while ((count = fread(block, 1, sizeof(block), input)) != 0) {
+            if (fwrite(block, 1, count, out) != count) {
+               ok = FALSE;
+               break;
+            }
+         }
+         if (ferror(input) || fclose(out) != 0) ok = FALSE;
+         if (!ok) unlink(output);
+         Log(ok ? LOG_INFO : LOG_WARN, "support", "%s support snapshot %s", ok ? "Saved" : "Failed", output);
+      }
+   }
+   fclose(input);
+   g_free(output);
+   g_free(directory);
+   g_free(stamp);
+   g_date_time_unref(now_local);
    return G_SOURCE_CONTINUE;
 }
 
@@ -873,6 +938,7 @@ int main(int argc, char **argv) {
    g_unix_signal_add_full(G_PRIORITY_HIGH, SIGINT, rrserver_stop_signal, GINT_TO_POINTER(SIGINT), NULL);
    g_unix_signal_add_full(G_PRIORITY_HIGH, SIGTERM, rrserver_stop_signal, GINT_TO_POINTER(SIGTERM), NULL);
    g_unix_signal_add(SIGHUP, rrserver_sighup, NULL);
+   g_unix_signal_add(SIGUSR1, rrserver_sigusr1, NULL);
 
    Log(LOG_INFO, "core", "rustyrig radio firmware v%s starting...", VERSION);
    memset(&rig, 0, sizeof(struct GlobalState));
