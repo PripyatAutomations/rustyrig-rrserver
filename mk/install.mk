@@ -86,6 +86,7 @@ install-sql:
 	@echo "[install-sql] schema and preload => $(DESTDIR)$(DATADIR)/sql/"
 
 install-tools: bin/rrhashpass
+	install -Dm755 tools/rrserver-support-bundle.py "$(DESTDIR)$(LIBEXECDIR)/rrserver-support-bundle"
 	install -Dm755 bin/rrhashpass "$(DESTDIR)$(PREFIX)/lib/rustyrig/rrhashpass"
 	@set -e; for src in ${LOG_TOOLS}; do \
 		install -Dm755 "$$src" "$(DESTDIR)$(BINDIR)/$$(basename "$$src")"; \
@@ -137,6 +138,6 @@ uninstall:
 		rm -f "$(DESTDIR)$(LIBDIR)/$$(basename "$$src")" "$(DESTDIR)$(LIBDIR)/$$(basename "$$src").0"; \
 	done
 	@set -e; for src in $(LOG_TOOLS); do rm -f "$(DESTDIR)$(BINDIR)/$$(basename "$$src")"; done
-	rm -f "$(DESTDIR)$(PREFIX)/lib/rustyrig/rrhashpass"
+	rm -f "$(DESTDIR)$(PREFIX)/lib/rustyrig/rrhashpass" "$(DESTDIR)$(LIBEXECDIR)/rrserver-support-bundle"
 	rm -f "$(DESTDIR)$(DATADIR)/sql/sqlite.master.sql" "$(DESTDIR)$(DATADIR)/sql/sqlite.master.preload.sql"
 	@echo "Removed RustyRig-owned installed files; retained configs, state and web data."
