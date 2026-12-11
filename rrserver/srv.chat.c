@@ -1610,6 +1610,12 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
                 "MODE denied: operator required (+o restricted to local server staff)");
             return false;
          }
+         if (mode == 'H') {
+            /* The network policy changed. Publish to all subscribed clients,
+             * but preserve the live wire format until a supported HQ codec
+             * transport can switch without disrupting other subscribers. */
+            media_send_available_all(NULL);
+         }
          dict *changed = dict_new();
          if (changed) {
             dict_add(changed, "msg.type", "talk");
