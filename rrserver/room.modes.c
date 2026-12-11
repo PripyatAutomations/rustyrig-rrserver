@@ -22,7 +22,8 @@ static bool room_mode_tables(void) {
    const char *sql =
       "CREATE TABLE IF NOT EXISTS room_chat_modes ("
       " room TEXT PRIMARY KEY COLLATE NOCASE,"
-      " moderated INTEGER NOT NULL DEFAULT 0 CHECK(moderated IN (0,1)))"
+      " moderated INTEGER NOT NULL DEFAULT 0 CHECK(moderated IN (0,1)),"
+       " hq INTEGER NOT NULL DEFAULT 0 CHECK(hq IN (0,1)))"
       "; CREATE TABLE IF NOT EXISTS room_chat_members ("
       " room TEXT NOT NULL COLLATE NOCASE,"
       " username TEXT NOT NULL COLLATE NOCASE,"
@@ -33,6 +34,10 @@ static bool room_mode_tables(void) {
    if (sqlite3_exec(masterdb, sql, NULL, NULL, NULL) != SQLITE_OK) {
       return false;
    }
+   /* Schema migration is safe for older room mode databases. */
+   sqlite3_exec(masterdb,
+       "ALTER TABLE room_chat_modes ADD COLUMN hq INTEGER NOT NULL DEFAULT 0"
+       " CHECK(hq IN (0,1))", NULL, NULL, NULL);
    initialized_database = masterdb;
    return true;
 #else
@@ -85,6 +90,23 @@ bool rrserver_room_moderated(const char *room) {
    return false;
 #endif
 }
+bool rrserver_room_high_quality(const char *room) {
+#ifdef USE_SQLITE
+   if (!room || !room_mode_tables()) return false;
+   sqlite3_stmt *stmt = NULL;
+   bool high_quality = false;
+   if (sqlite3_prepare_v2(masterdb,
+       "SELECT hq FROM room_chat_modes WHERE room=?", -1, &stmt, NULL) == SQLITE_OK) {
+      sqlite3_bind_text(stmt, 1, room, -1, SQLITE_TRANSIENT);
+      high_quality = sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0);
+   }
+   sqlite3_finalize(stmt);
+   return high_quality;
+#else
+   (void)room;
+   return false;
+#endif
+}
 bool rrserver_room_may_speak(const char *room, rrconn_t *client) {
    if (!room || !client || !client->authenticated || !client->user ||
        !client->user->enabled || client->user->is_muted) {
@@ -120,11 +142,14 @@ bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
    }
    sqlite3_stmt *stmt = NULL;
    const char *sql;
-   if (mode == 'm') {
+   if (mode == 'm' || mode == 'H') {
       if (subject && *subject) {
          return false;
       }
-      sql = "INSERT INTO room_chat_modes(room,moderated) VALUES(?,?) "
+      sql = mode == 'H' ?
+            "INSERT INTO room_chat_modes(room,hq) VALUES(?,?) "
+            "ON CONFLICT(room) DO UPDATE SET hq=excluded.hq" :
+            "INSERT INTO room_chat_modes(room,moderated) VALUES(?,?) "
             "ON CONFLICT(room) DO UPDATE SET moderated=excluded.moderated";
    } else if (mode == 'v' || mode == 'o') {
       if (!subject || !*subject || strlen(subject) > 96 ||
@@ -152,7 +177,7 @@ bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
    bool success = false;
    if (sqlite3_prepare_v2(masterdb, sql, -1, &stmt, NULL) == SQLITE_OK) {
       sqlite3_bind_text(stmt, 1, room, -1, SQLITE_TRANSIENT);
-      if (mode == 'm') {
+      if (mode == 'm' || mode == 'H') {
          sqlite3_bind_int(stmt, 2, enabled);
       } else {
          /* This first interface grants users of the current local site.
@@ -193,7 +218,11 @@ void rrserver_room_mode_describe(const char *room, rrconn_t *client) {
    dict_add(reply, "msg.type", "talk");
    dict_add(reply, "talk.cmd", "mode");
    dict_add(reply, "talk.room", room);
-   dict_add(reply, "talk.data", rrserver_room_moderated(room) ? "+m" : "-m");
+   char modes[16];
+   snprintf(modes, sizeof(modes), "%cm %cH",
+            rrserver_room_moderated(room) ? '+' : '-',
+            rrserver_room_high_quality(room) ? '+' : '-');
+   dict_add(reply, "talk.data", modes);
    ws_send_dict(NULL, client, reply, WEBSOCKET_OP_TEXT);
    dict_free(reply);
 }
