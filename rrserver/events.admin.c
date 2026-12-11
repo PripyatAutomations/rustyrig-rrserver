@@ -1372,7 +1372,8 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       {"state_interval", "state-interval"}, {"hamlib_timeout", "hamlib.timeout-ms"},
       {"rx_independent", "rx-independent-tuning"}, {"audio_per_vfo", "audio.per-vfo"},
       {"audio_backend", "audio.device-backend"}, {"audio_rate", "audio.rate"},
-      {"audio_mode", "audio.pipeline-mode"}
+      {"audio_mode", "audio.pipeline-mode"},
+      {"room_key", "room-key"}
    };
    gchar *extra_values[G_N_ELEMENTS(extras)] = {0};
    for (guint i = 0; ok && i < G_N_ELEMENTS(extras); i++)
@@ -1422,6 +1423,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
          case 6: ok = !strcmp(v, "alsa") || !strcmp(v, "pulse"); break;
          case 7: ok = !strcmp(v, "44100") || !strcmp(v, "48000"); break;
          case 8: ok = !strcmp(v, "generated") || !strcmp(v, "configured"); break;
+         case 9: ok = strlen(v) <= 128 && !strpbrk(v, "\r\n"); break;
          default: ok = false; break;
          }
          if (!ok) break;
@@ -1430,7 +1432,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
    if (ok) {
       const char *allowed[] = {"alias", "type", "device", "model", "baud", "tx_enabled", "vfos", "create",
                                "name", "reconnect_interval", "state_interval", "hamlib_timeout",
-                               "rx_independent", "audio_per_vfo", "audio_backend", "audio_rate", "audio_mode"};
+                               "rx_independent", "audio_per_vfo", "audio_backend", "audio_rate", "audio_mode", "room_key"};
       gsize count = 0;
       gchar **keys = g_key_file_get_keys(kf, "backend", &count, NULL);
       ok = keys && count <= G_N_ELEMENTS(allowed);
@@ -2815,6 +2817,10 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    dict_add(item, "backend_baud", backend_baud);
    dict_add(item, "backend_vfos", backend_vfos);
    dict_add(item, "backend_tx_enabled", backend_hamlib && rr_rig_config_get_bool(alias, "hamlib.tx-enabled", false) ? "true" : "false");
+   /* Status only: never echo the backend's secret to any client,
+    * including owners who are re-opening this editor. */
+   const char *secret = rr_rig_config_get(alias, "room-key");
+   dict_add_bool(item, "room_key_set", secret && *secret);
    dict_add_bool(item, "backend_enabled", rr_rig_config_get_bool(alias, "enabled", true));
    dict_add(item, "rig_name", rr_rig_config_get(alias, "name") ? rr_rig_config_get(alias, "name") : alias);
    char numeric[32];
