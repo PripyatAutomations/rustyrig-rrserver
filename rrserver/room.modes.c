@@ -219,10 +219,10 @@ bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
    return false;
 #endif
 }
-void rrserver_room_mode_describe(const char *room, rrconn_t *client) {
-   if (!client || !room) {
-      return;
-   }
+/* Replay durable room flags and grants to a newly joined client, or
+ * answer /mode. JOIN/PART and disconnect never modify these tables. */
+static void room_mode_send(rrconn_t *client, const char *room,
+                           const char *data) {
    dict *reply = dict_new();
    if (!reply) {
       return;
@@ -230,11 +230,56 @@ void rrserver_room_mode_describe(const char *room, rrconn_t *client) {
    dict_add(reply, "msg.type", "talk");
    dict_add(reply, "talk.cmd", "mode");
    dict_add(reply, "talk.room", room);
+   dict_add(reply, "talk.data", data);
+   dict_add_bool(reply, "talk.snapshot", true);
+   ws_send_dict(NULL, client, reply, WEBSOCKET_OP_TEXT);
+   dict_free(reply);
+}
+void rrserver_room_mode_describe(const char *room, rrconn_t *client) {
+   if (!client || !room) {
+      return;
+   }
+#ifdef USE_SQLITE
+   if (!room_mode_tables()) {
+      return;
+   }
+#endif
    char modes[16];
    snprintf(modes, sizeof(modes), "%cm %cH",
             rrserver_room_moderated(room) ? '+' : '-',
             rrserver_room_high_quality(room) ? '+' : '-');
-   dict_add(reply, "talk.data", modes);
-   ws_send_dict(NULL, client, reply, WEBSOCKET_OP_TEXT);
-   dict_free(reply);
+   room_mode_send(client, room, modes);
+#ifdef USE_SQLITE
+   /* Named grants are independent of online presence. Replay them even
+    * when their holders are offline, so clients rebuild the actual room
+    * policy after reconnect/restart. Only enabled grants are announced. */
+   sqlite3_stmt *stmt = NULL;
+   if (sqlite3_prepare_v2(masterdb,
+       "SELECT username,home,voice,operator FROM room_chat_members "
+       "WHERE room=? AND (voice=1 OR operator=1) "
+       "ORDER BY username,home", -1, &stmt, NULL) != SQLITE_OK) {
+      return;
+   }
+   sqlite3_bind_text(stmt, 1, room, -1, SQLITE_TRANSIENT);
+   while (sqlite3_step(stmt) == SQLITE_ROW) {
+      const char *username = (const char *)sqlite3_column_text(stmt, 0);
+      const char *home = (const char *)sqlite3_column_text(stmt, 1);
+      if (!username || !*username || !home) {
+         continue;
+      }
+      char identity[160];
+      snprintf(identity, sizeof(identity), "%s%s%s",
+               username, *home ? "@" : "", home);
+      char mode[180];
+      if (sqlite3_column_int(stmt, 2)) {
+         snprintf(mode, sizeof(mode), "+v %s", identity);
+         room_mode_send(client, room, mode);
+      }
+      if (sqlite3_column_int(stmt, 3)) {
+         snprintf(mode, sizeof(mode), "+o %s", identity);
+         room_mode_send(client, room, mode);
+      }
+   }
+   sqlite3_finalize(stmt);
+#endif
 }
