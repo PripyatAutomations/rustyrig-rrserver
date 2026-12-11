@@ -48,7 +48,7 @@ does not magically enable chat-room microphone transport in those rooms.
 ## Invites and secret-room visibility
 
 An operator (`+o`) or `admin|owner` user already in the room can
-issue `/INVITE USER [#room]`. The server stores the invitation in SQLite
+issue `/invite #room USER`. The server stores the invitation in SQLite
 by authenticated username and verified home-site identity; a mesh
 recipient is written as `USER@home-site`. Local connected recipients
 receive a notification. An invitation survives reconnect and restart
@@ -66,7 +66,35 @@ serialization** before a remote home's secret room can be considered
 hidden throughout the cluster. Do not treat `+s` as an access-control
 boundary; `+i` and the underlying permissions enforce entry.
 
-`+k`, `+e`, `+I`, and quiet-only `+q` are intentionally out of scope.
+**Rig backend room keys (+k):** SrvRouting's owner/superadmin-only
+"Configure rig backend" properties include a masked *Room join key* field
+and an explicit *Remove configured key* checkbox. Saving a nonempty key
+stores it only in the server's rig backend configuration (the `room-key`
+setting, or `[rig:alias] room-key` in a file-managed deployment).
+A blank field leaves an existing key unchanged. The client receives only
+`room_key_set`, never its plaintext value; room MODE lists report only
+`+k` or `-k`. `+k` is derived from backend configuration and cannot be
+changed through `/mode`.
+
+To join a protected rig or its associated VFO room, use
+`/join #room KEY`. The provided key is checked privately by the owning
+server, not added to a room catalog or broadcast. It must travel over
+a trusted encrypted transport: do not enter secrets through unencrypted
+WebSocket or IRC links. Currently keys are server-side configuration
+secrets, not end-to-end cryptographic room authentication.
+
+**Cluster secrecy:** signed catalog records for a `+s` local room
+and its corresponding rig/VFO descriptors are marked `server-only`.
+Linked servers retain them for room routing, but ordinary clients do
+not receive these records in public room lists, remote trees, or
+inventory. This only prevents casual discovery, not a determined
+participant from learning room names through other channels.
+Known room names remain joinable without extra authorization unless
+`+i`, `+b`, or `+k` is active. The private rig key is never included
+in either client or server catalogs; only a key-required flag may be.
+
+`+e`, `+I`, and quiet-only `+q` remain intentionally out of scope.
+`+k` for non-rig chat rooms is not implemented.
 
 ## Transport status
 
