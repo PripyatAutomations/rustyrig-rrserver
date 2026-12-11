@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <glib.h>
 #include <errno.h>
+#include <signal.h>
 #include <limits.h>
 
 #include <librustyaxe/core.h>
@@ -2254,6 +2255,26 @@ static gboolean admin_lifecycle_finish(gpointer arg) {
 
 static void admin_access_requests(rrconn_t *client, dict *request) {
    const char *action = dict_get(request, "talk.action", "");
+   /* Explicit, audited remote request. No arbitrary PID or signal is accepted.
+    * GLib's SIGUSR1 source owns the actual work on the main context. */
+   if (!strcmp(action, "support-dump")) {
+      const char *enabled = cfg_get("support.sigusr1");
+      if (!enabled || g_ascii_strcasecmp(enabled, "true")) {
+         ws_send_error(client, "Server support snapshots are disabled (support.sigusr1=false)");
+      } else if (!admin_actor_has_priv(client, "owner|superadmin")) {
+         ws_send_error(client, "Owner or superadmin privilege required for support snapshots");
+      } else {
+         Log(LOG_AUDIT, "support", "Support log snapshot requested by %s", client->chatname);
+         if (raise(SIGUSR1) == 0) {
+            rrserver_admin_send(client, "support", "queued", NULL);
+         } else {
+            ws_send_error(client, "Unable to queue support log snapshot");
+         }
+      }
+      dict_free(request);
+      return;
+   }
+
    if (!strcmp(action, "rig-backend-stage")) {
       admin_backend_stage(client, request);
       return;
