@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* IRC-like room privileges, deliberately NOT rig/serial/tx privileges. */
+#include <stdio.h>
+#include <string.h>
+#include <ctype.h>
+#include <sqlite3.h>
+#include <librustyaxe/core.h>
+#include <librrprotocol/rrprotocol.h>
+#include <rrserver/database.h>
+#include <rrserver/relay.h>
+#include <rrserver/room.modes.h>
+
+static bool room_mode_tables(void) {
+#ifdef USE_SQLITE
+   if (!masterdb) {
+      return false;
+   }
+   const char *sql =
+      "CREATE TABLE IF NOT EXISTS room_chat_modes ("
+      " room TEXT PRIMARY KEY COLLATE NOCASE,"
+      " moderated INTEGER NOT NULL DEFAULT 0 CHECK(moderated IN (0,1)))"
+      "; CREATE TABLE IF NOT EXISTS room_chat_members ("
+      " room TEXT NOT NULL COLLATE NOCASE,"
+      " username TEXT NOT NULL COLLATE NOCASE,"
+      " home TEXT NOT NULL DEFAULT '' COLLATE NOCASE,"
+      " voice INTEGER NOT NULL DEFAULT 0 CHECK(voice IN (0,1)),"
+      " operator INTEGER NOT NULL DEFAULT 0 CHECK(operator IN (0,1)),"
+      " PRIMARY KEY(room,username,home))";
+   return sqlite3_exec(masterdb, sql, NULL, NULL, NULL) == SQLITE_OK;
+#else
+   return false;
+#endif
+}
+static const char *room_user_home(rrconn_t *client) {
+   const char *remote = client ? rrserver_relay_client_server(client) : NULL;
+   return remote && *remote ? remote : "";
+}
+static bool member_mode(const char *room, rrconn_t *client, bool want_operator) {
+#ifdef USE_SQLITE
+   if (!client || !client->user || !room || !room_mode_tables()) {
+      return false;
+   }
+   sqlite3_stmt *stmt = NULL;
+   const char *sql = want_operator ?
+      "SELECT operator FROM room_chat_members WHERE room=? AND username=? AND home=?" :
+      "SELECT voice OR operator FROM room_chat_members WHERE room=? AND username=? AND home=?";
+   bool granted = false;
+   if (sqlite3_prepare_v2(masterdb, sql, -1, &stmt, NULL) == SQLITE_OK) {
+      sqlite3_bind_text(stmt, 1, room, -1, SQLITE_TRANSIENT);
+      sqlite3_bind_text(stmt, 2, client->user->name, -1, SQLITE_TRANSIENT);
+      sqlite3_bind_text(stmt, 3, room_user_home(client), -1, SQLITE_TRANSIENT);
+      granted = sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0);
+   }
+   sqlite3_finalize(stmt);
+   return granted;
+#else
+   (void)room; (void)client; (void)want_operator;
+   return false;
+#endif
+}
+bool rrserver_room_moderated(const char *room) {
+#ifdef USE_SQLITE
+   if (!room || !room_mode_tables()) {
+      return false;
+   }
+   sqlite3_stmt *stmt = NULL;
+   bool value = false;
+   if (sqlite3_prepare_v2(masterdb,
+       "SELECT moderated FROM room_chat_modes WHERE room=?", -1, &stmt, NULL) == SQLITE_OK) {
+      sqlite3_bind_text(stmt, 1, room, -1, SQLITE_TRANSIENT);
+      value = sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0);
+   }
+   sqlite3_finalize(stmt);
+   return value;
+#else
+   (void)room;
+   return false;
+#endif
+}
+bool rrserver_room_may_speak(const char *room, rrconn_t *client) {
+   if (!room || !client || !client->authenticated || !client->user ||
+       !client->user->enabled || client->user->is_muted) {
+      return false;
+   }
+   /* Only membership in an ordinary chat room is relevant here.
+    * No rig TX or PTT permission is inspected. */
+   if (!ws_client_in_room(client, room)) {
+      return false;
+   }
+   if (!rrserver_room_moderated(room)) {
+      return true;
+   }
+   return (client->user->uid >= 0 &&
+           has_priv(client->user->uid, "admin|owner")) ||
+          member_mode(room, client, false);
+}
+bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
+                               char mode, bool enabled, const char *subject) {
+#ifdef USE_SQLITE
+   if (!room || !ws_room_name_valid(room) || !actor || !actor->user ||
+       !ws_client_in_room(actor, room) || !room_mode_tables()) {
+      return false;
+   }
+   bool staff = actor->user->uid >= 0 && has_priv(actor->user->uid, "admin|owner");
+   if (!staff && !member_mode(room, actor, true)) {
+      return false;
+   }
+   /* Only server staff may create/revoke operators; an operator can
+    * moderate a room and grant/revoke +v. */
+   if (mode == 'o' && !staff) {
+      return false;
+   }
+   sqlite3_stmt *stmt = NULL;
+   const char *sql;
+   if (mode == 'm') {
+      if (subject && *subject) {
+         return false;
+      }
+      sql = "INSERT INTO room_chat_modes(room,moderated) VALUES(?,?) "
+            "ON CONFLICT(room) DO UPDATE SET moderated=excluded.moderated";
+   } else if (mode == 'v' || mode == 'o') {
+      if (!subject || !*subject || strlen(subject) > 96 ||
+          strpbrk(subject, " \t\r\n,;") || strchr(subject, '@')) {
+         return false;
+      }
+      sql = mode == 'v' ?
+         "INSERT INTO room_chat_members(room,username,home,voice) VALUES(?,?,?,?) "
+         "ON CONFLICT(room,username,home) DO UPDATE SET voice=excluded.voice" :
+         "INSERT INTO room_chat_members(room,username,home,operator) VALUES(?,?,?,?) "
+         "ON CONFLICT(room,username,home) DO UPDATE SET operator=excluded.operator";
+   } else {
+      return false;
+   }
+   bool success = false;
+   if (sqlite3_prepare_v2(masterdb, sql, -1, &stmt, NULL) == SQLITE_OK) {
+      sqlite3_bind_text(stmt, 1, room, -1, SQLITE_TRANSIENT);
+      if (mode == 'm') {
+         sqlite3_bind_int(stmt, 2, enabled);
+      } else {
+         /* This first interface grants users of the current local site.
+          * Remote grants require an explicit home identity, never a guess. */
+         sqlite3_bind_text(stmt, 2, subject, -1, SQLITE_TRANSIENT);
+         sqlite3_bind_text(stmt, 3, "", -1, SQLITE_STATIC);
+         sqlite3_bind_int(stmt, 4, enabled);
+      }
+      success = sqlite3_step(stmt) == SQLITE_DONE;
+   }
+   sqlite3_finalize(stmt);
+   if (success) {
+      char audit[320];
+      snprintf(audit, sizeof(audit), "%s %c%c %s", room,
+               enabled ? '+' : '-', mode, subject ? subject : "");
+      db_add_audit_event(masterdb, actor->user->name, "room.mode", audit);
+   }
+   return success;
+#else
+   (void)room; (void)actor; (void)mode; (void)enabled; (void)subject;
+   return false;
+#endif
+}
+void rrserver_room_mode_describe(const char *room, rrconn_t *client) {
+   if (!client || !room) {
+      return;
+   }
+   dict *reply = dict_new();
+   if (!reply) {
+      return;
+   }
+   dict_add(reply, "msg.type", "talk");
+   dict_add(reply, "talk.cmd", "mode");
+   dict_add(reply, "talk.room", room);
+   dict_add(reply, "talk.data", rrserver_room_moderated(room) ? "+m" : "-m");
+   ws_send_dict(NULL, client, reply, WEBSOCKET_OP_TEXT);
+   dict_free(reply);
+}
