@@ -760,7 +760,6 @@ static void roomvoice_recompute(unsigned index, const char *reason) {
        room->sample_rate != rate) {
       /* A codec, clock, or bitrate change invalidates all old frames.
        * Reset room PTT before advertising the new common format. */
-       * Reset room PTT before advertising the new common bandwidth. */
       roomvoice_floor_reset(index);
       memcpy(room->codec, selection.codec, sizeof(room->codec));
       room->bandwidth_kbps = selection.bandwidth_kbps;
