@@ -540,6 +540,7 @@ typedef struct {
    unsigned bandwidth_kbps;
    uint64_t frame_window;
    unsigned frame_count;
+   size_t window_bytes;
 } rr_roomvoice_room;
 static rr_roomvoice_peer roomvoice_peers[RR_ROOMVOICE_PEERS];
 static rr_roomvoice_room roomvoice_rooms[RR_ROOMVOICE_ROOMS];
@@ -828,14 +829,33 @@ static bool roomvoice_media_frame(rrconn_t *sender, const struct rr_binframe *fr
        !ws_client_in_room(sender, room->room)) {
       return false;
    }
+   /* A stale or reused connection must not inherit an earlier PTT grant. */
+   bool authorized = false;
+   for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
+      const rr_roomvoice_peer *peer = &roomvoice_peers[i];
+      if (peer->client == sender && peer->room_index == index && roomvoice_peer_live(peer)) {
+         authorized = true;
+         break;
+      }
+   }
+   if (!authorized) {
+      room->speaker = NULL;
+      return false;
+   }
    uint64_t at = mono_us();
    if (!room->frame_window || at - room->frame_window >= 1000000u) {
       room->frame_window = at;
       room->frame_count = 0;
+      room->window_bytes = 0;
    }
-   if (++room->frame_count > 64) {
+   /* Respect the slowest participant's declared bitrate as well as FPS. */
+   if (++room->frame_count > 64 ||
+       frame->len > SIZE_MAX - room->window_bytes ||
+       (room->window_bytes + frame->len) * 8u >
+          (size_t)room->bandwidth_kbps * 1000u) {
       return false;
    }
+   room->window_bytes += frame->len;
    uint8_t *packet = NULL;
    int n = rr_binframe_frame(&packet, RR_BINFRAME_SUBSYS_AUDIO, room->codec,
                             RR_BINFRAME_DIR_RX, RR_BINFRAME_VFO_NA, RR_BINFRAME_RIG_NA,
