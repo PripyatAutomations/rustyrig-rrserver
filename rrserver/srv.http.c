@@ -967,6 +967,9 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
       }
       membership->keyed = keyed;
       membership->keyed_at = keyed ? mono_us() : 0;
+      if (!keyed) {
+         roomvoice_speaker_left(index, (unsigned)(membership - roomvoice_peers) + 1);
+      }
       roomvoice_broadcast(index, "status", keyed ? "Room voice microphone active" : "Room voice microphone released");
       return true;
    }
@@ -1000,6 +1003,7 @@ void rrserver_roomvoice_poll(const char *event, const char *payload,
              at - peer->keyed_at > (uint64_t)timeout * 1000000u) {
             peer->keyed = false;
             peer->keyed_at = 0;
+            roomvoice_speaker_left(i, p + 1);
             expired = true;
          }
       }
