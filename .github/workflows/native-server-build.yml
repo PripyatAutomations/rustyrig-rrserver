@@ -12,6 +12,8 @@ on:
       - 'debian/**'
       - 'packaging/**'
       - 'tools/**'
+      - 'tests/selftest/test_support_bundle.py'
+      - 'config/rrserver.cfg'
   pull_request:
     paths:
       - '**.c'
