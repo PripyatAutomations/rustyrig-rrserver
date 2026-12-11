@@ -421,6 +421,57 @@ enabled=false
                 "bandwidth-kbps": 128}})
             client.until(lambda m: "non-rig" in m.get("error", {}).get("msg", ""))
             print("PASS: simultaneous compressed room talkers, isolated speaker slots, no rig PTT and cleanup")
+            # Moderated chat and room-voice PTT share +m/+v permissions.
+            # Neither mechanism can grant or revoke physical radio TX.
+            owner.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "mode", "target": "#owner-created", "data": "+m"}})
+            mode_ack = owner.until(lambda m: m.get("talk", {}).get("cmd") == "mode")
+            assert mode_ack["talk"]["data"] == "+m"
+            viewer_voice = login_other("VIEWER")
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "join", "target": "#owner-created"}})
+            viewer_voice.until(lambda m: m.get("talk", {}).get("cmd") == "join" and
+                                m["talk"].get("room") == "#owner-created")
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "msg", "target": "#owner-created", "msg_type": "pub",
+                "data": "not allowed while +m"}})
+            viewer_voice.until(lambda m: "moderated (+m)" in m.get("error", {}).get("msg", ""))
+            viewer_voice.send({"msg": {"type": "roomvoice"}, "roomvoice": {
+                "cmd": "join", "room": "#owner-created",
+                "codecs": "opus", "bandwidth-kbps": 128}})
+            viewer_voice.until(lambda m: m.get("roomvoice", {}).get("cmd") == "joined")
+            viewer_voice.send({"msg": {"type": "roomvoice"}, "roomvoice": {
+                "cmd": "talk", "room": "#owner-created", "talk": True}})
+            viewer_voice.until(lambda m: "moderated (+m)" in m.get("error", {}).get("msg", ""))
+            owner.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "mode", "target": "#owner-created", "data": "+v VIEWER"}})
+            owner.until(lambda m: m.get("talk", {}).get("cmd") == "mode"
+                        and m["talk"].get("data") == "+v VIEWER")
+            viewer_voice.send({"msg": {"type": "roomvoice"}, "roomvoice": {
+                "cmd": "talk", "room": "#owner-created", "talk": True}})
+            viewer_voice.until(lambda m: m.get("roomvoice", {}).get("cmd") == "status"
+                               and m["roomvoice"].get("talk") is True)
+            owner.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "mode", "target": "#owner-created", "data": "-v VIEWER"}})
+            owner.until(lambda m: m.get("talk", {}).get("cmd") == "mode"
+                        and m["talk"].get("data") == "-v VIEWER")
+            viewer_voice.send({"msg": {"type": "roomvoice"}, "roomvoice": {
+                "cmd": "talk", "room": "#owner-created", "talk": True}})
+            viewer_voice.until(lambda m: "moderated (+m)" in m.get("error", {}).get("msg", ""))
+            owner.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "mode", "target": "#owner-created", "data": "+o VIEWER"}})
+            owner.until(lambda m: m.get("talk", {}).get("cmd") == "mode"
+                        and m["talk"].get("data") == "+o VIEWER")
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "mode", "target": "#owner-created", "data": "-m"}})
+            viewer_voice.until(lambda m: m.get("talk", {}).get("cmd") == "mode"
+                               and m["talk"].get("data") == "-m")
+            assert query("SELECT moderated FROM room_chat_modes WHERE room='#owner-created'") == [(0,)]
+            assert query("SELECT operator FROM room_chat_members WHERE room='#owner-created' AND username='VIEWER'") == [(1,)]
+            assert query("SELECT COUNT(*) FROM ptt_log")[0][0] == ptt_before
+            viewer_voice.socket.close()
+            print("PASS: IRC +m/+v/+o room modes, separate voice/PTT grants, persistent room moderation")
+
             # Account changes take effect immediately, independent of cached flags.
             def owner_privileges(privileges):
                 owner.send({"msg": {"type": "talk"}, "talk": {"cmd": "user", "data": "privs VIEWER set " + privileges}})
