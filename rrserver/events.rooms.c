@@ -24,6 +24,7 @@
 #include <librrprotocol/objects.h>
 #include <librrprotocol/ws.mediachan.h>
 #include <rrserver/database.h>
+#include <rrserver/room.modes.h>
 #include <rrserver/backend.h>
 #include <rrserver/rig.properties.h>
 #include <rrserver/rig.rooms.h>
@@ -133,6 +134,9 @@ static void rrserver_handle_room_join(const char *event, const char *data, rrcon
       ws_send_dict(NULL, cptr, reply, WEBSOCKET_OP_TEXT);
       dict_free(reply);
       free(topic);
+      /* Channel modes and member grants are sticky across PART and server
+       * restart. Restore the full persisted snapshot for each new JOIN. */
+      rrserver_room_mode_describe(room, cptr);
    }
 #else
    (void)cptr;
