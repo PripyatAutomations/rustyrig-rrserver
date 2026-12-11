@@ -23,6 +23,7 @@
 #include <rrserver/rig.registry.h>
 #include <rrserver/cfg.rig.h>
 #include <rrserver/rig.rooms.h>
+#include <rrserver/room.modes.h>
 #include <rrserver/database.h>
 #include <rrserver/discovery.h>
 #include "sdr.local.h"
@@ -1052,6 +1053,11 @@ static void add_object(const char *uuid, const char *type, const char *owner, co
    dict_add(d, "object.alias", alias);
    dict_add(d, "object.name", alias);
    dict_add(d, "object.room", room);
+   if (room && rrserver_room_secret(room)) {
+      /* The signed descriptor stays on servers for mesh authority/routing,
+       * but cannot enter the client discovery catalog. */
+      dict_add(d, "catalog.visibility", "server-only");
+   }
    dict_add(d, "object.lifecycle", "persistent");
 
    if (!strcmp(type, "node")) {
@@ -1507,6 +1513,10 @@ void rr_relay_collect_local(void) {
          continue;
       }
       dict_add(d, "catalog.room", room);
+      if (rrserver_room_secret(room)) {
+         dict_add(d, "catalog.visibility", "server-only");
+      }
+      dict_add_bool(d, "catalog.key-required", rrserver_room_has_key(room));
       dict_add_ulong(d, "catalog.mask", ws_room_vfo_mask(room));
       rr_server_rig_t *radio = rrserver_rig_for_room(room);
 
@@ -2296,7 +2306,8 @@ char *rrserver_relay_remote_rooms(void) {
    for (struct catalog *c = rr_relay_catalogs; c; c = c->next) {
       const char *room = dict_get(c->descriptor, "catalog.room", NULL);
 
-      if (room && !rr_relay_local_owner(c->owner)) {
+      if (room && !rr_relay_local_owner(c->owner) &&
+          catalog_client_visible(c->descriptor)) {
          if (text->len) {
             g_string_append_c(text, ' ');
          }
@@ -2397,11 +2408,16 @@ static void list_safe_label(GString *out, const char *text, size_t limit) {
       n++;
    }
 }
+/* Directory views must honor signed catalog visibility, not merely
+ * inventory views. Remote server-only rooms stay routable over mesh. */
+static bool catalog_client_visible(const dict *descriptor);
+
 static GPtrArray *list_rooms_for_owner(const char *owner) {
    GPtrArray *rows = g_ptr_array_new_with_free_func(g_free);
    for (struct catalog *c = rr_relay_catalogs; c; c = c->next) {
       const char *room = dict_get(c->descriptor, "catalog.room", "");
-      if (owner && !strcmp(c->owner, owner) && *room && strlen(room) < 128) {
+      if (owner && !strcmp(c->owner, owner) && *room && strlen(room) < 128 &&
+          catalog_client_visible(c->descriptor)) {
          gboolean found = FALSE;
          for (guint i = 0; i < rows->len; i++) {
             if (!g_ascii_strcasecmp(g_ptr_array_index(rows, i), room)) {
@@ -2503,7 +2519,8 @@ char *rrserver_relay_rooms(const char *local) {
    for (struct catalog *c = rr_relay_catalogs; c; c = c->next) {
       const char *room = dict_get(c->descriptor, "catalog.room", NULL);
 
-      if (room && !rr_relay_local_owner(c->owner)) {
+      if (room && !rr_relay_local_owner(c->owner) &&
+          catalog_client_visible(c->descriptor)) {
          if (s->len) {
             g_string_append_c(s, ' ');
          }
