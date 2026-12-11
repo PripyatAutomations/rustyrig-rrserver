@@ -254,10 +254,13 @@ enabled=false
             assert rx["media"]["chan-uuid"] != tx["media"]["chan-uuid"]
             action(owner, "audio-routing-get")
             provisioned = result(owner, "server-audio-routing", "snapshot")
-            assert hot["id"] in provisioned["data"], provisioned
-            assert "rig1.backend" in provisioned["data"], provisioned
+            # v6 persists UUID-addressed rig sections and slot positions,
+            # not the old human-readable backend / default-chain labels.
+            # Media RX/TX availability is tested via the channel protocol above.
+            assert f"[rig.{hot['id']}]" in provisioned["data"], provisioned
             assert "rig1.control.ptt" not in provisioned["data"], provisioned
-            assert "RX / TX / PTT default chain" in provisioned["data"], provisioned
+            assert "tx_playback=true" in provisioned["data"], provisioned
+            assert "x0=" in provisioned["data"] and "y0=" in provisioned["data"], provisioned
             new_catalog = [result(owner, "server-audio-routing", "rig")
                            for _ in range(2)]
             assert {entry["alias"] for entry in new_catalog} == {"rig0", "rig1"}, new_catalog
