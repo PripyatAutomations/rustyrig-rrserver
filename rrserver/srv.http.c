@@ -538,7 +538,7 @@ typedef struct {
    char room[128], codec[5];
    rrconn_t *speaker;
    unsigned bandwidth_kbps;
-   uint64_t frame_window;
+   uint64_t frame_window, keyed_at;
    unsigned frame_count;
    size_t window_bytes;
 } rr_roomvoice_room;
@@ -800,8 +800,10 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
       }
       if (keyed) {
          room->speaker = client;
+         room->keyed_at = mono_us();
       } else if (room->speaker == client) {
          room->speaker = NULL;
+         room->keyed_at = 0;
       } else {
          return false;
       }
@@ -813,6 +815,30 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
       return true;
    }
    return false;
+}
+/* Expire vanished room members even without another join/leave request.
+ * Room voice must never retain a stuck microphone floor indefinitely. */
+void rrserver_roomvoice_poll(const char *event, const char *payload,
+                             rrconn_t *client, void *user) {
+   (void)event; (void)payload; (void)client; (void)user;
+   static uint64_t last_poll;
+   uint64_t at = mono_us();
+   if (last_poll && at >= last_poll && at - last_poll < 1000000u) {
+      return;
+   }
+   last_poll = at;
+   roomvoice_cleanup();
+   int configured = cfg_get_int("roomvoice.max-ptt-seconds", 180);
+   unsigned timeout = configured > 0 && configured <= 1800 ? (unsigned)configured : 180u;
+   for (unsigned i = 0; i < RR_ROOMVOICE_ROOMS; ++i) {
+      rr_roomvoice_room *room = &roomvoice_rooms[i];
+      if (room->speaker && room->keyed_at && at >= room->keyed_at &&
+          at - room->keyed_at > (uint64_t)timeout * 1000000u) {
+         room->speaker = NULL;
+         room->keyed_at = 0;
+         roomvoice_broadcast(i, "status", "Room PTT time limit reached");
+      }
+   }
 }
 static bool roomvoice_media_frame(rrconn_t *sender, const struct rr_binframe *frame) {
    if (!voice_online(sender) || !frame || frame->hdr.subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
