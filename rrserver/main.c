@@ -221,6 +221,10 @@ static void rrserver_support_finished(GPid pid, gint status, gpointer data) {
    } else {
       Log(LOG_WARN, "support", "Server support report failed (%s): %s",
           capture->archive, error ? error->message : "helper exited unsuccessfully");
+      /* The watchdog may kill the helper before its finally block runs. */
+      gchar *partial = g_strdup_printf("%s.part-%ld", capture->archive, (long)pid);
+      unlink(partial);
+      g_free(partial);
    }
    g_clear_error(&error);
    g_spawn_close_pid(pid);
