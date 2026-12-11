@@ -93,6 +93,9 @@ typedef struct rr_relay_roomvoice {
    char token[sizeof(((rrconn_t *)0)->token)];
    char owner[37], room[128];
    unsigned stream;
+   uint64_t frame_window;
+   unsigned frame_count;
+   size_t window_bytes;
 } rr_relay_roomvoice_t;
 static rr_relay_roomvoice_t *roomvoice_maps;
 static void roomvoice_forget(rrconn_t *client, const char *owner, const char *room) {
@@ -150,6 +153,19 @@ bool rrserver_relay_roomvoice_incoming(rrconn_t *client,
       if (!authority || strcmp(authority->owner, entry->owner)) {
          return true;
       }
+      /* Bound signing CPU and queued mesh traffic before an untrusted
+       * microphone can generate arbitrary control-plane requests. */
+      uint64_t at = mono_us();
+      if (!entry->frame_window || at - entry->frame_window >= 1000000u) {
+         entry->frame_window = at;
+         entry->frame_count = 0;
+         entry->window_bytes = 0;
+      }
+      if (++entry->frame_count > 100 || bytes > SIZE_MAX - entry->window_bytes ||
+          entry->window_bytes + bytes > 262144) {
+         return true;
+      }
+      entry->window_bytes += bytes;
       struct relay_client *origin = rr_relay_client_for(client, true);
       if (!origin) {
          return true;
