@@ -27,6 +27,7 @@
 #include <rrserver/srv.send.h>
 #include <librrprotocol/server.events.h>
 #include <rrserver/srv.chat.internal.h>
+#include <rrserver/room.modes.h>
 #include <rrserver/relay.internal.h>
 /* The standalone media-channel fixture does not link the relay engine. */
 extern struct remote_session *rr_relay_remote_for(rrconn_t *) __attribute__((weak));
@@ -1581,6 +1582,45 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
          dict_free(room_msg);
 
          return true;
+      } else if (strcasecmp(cmd, "mode") == 0) {
+         const char *requested = target ? target : channel;
+         if (!requested || !ws_room_name_valid(requested) ||
+             !ws_client_in_room(cptr, requested)) {
+            rrserver_send_target_error(cptr, requested, "MODE requires membership in a valid room");
+            return false;
+         }
+         if (!data || !*data) {
+            rrserver_room_mode_describe(requested, cptr);
+            return true;
+         }
+         /* The protocol carries the mode string and optional subject in
+          * talk.data. We intentionally accept ONE change per transaction. */
+         char action = 0, mode = 0, subject[97] = {0}, extra[2] = {0};
+         int count = sscanf(data, " %c%c %96s %1s", &action, &mode, subject, extra);
+         if ((action != '+' && action != '-') ||
+             (mode != 'm' && mode != 'v' && mode != 'o') ||
+             (mode == 'm' ? count != 2 : count != 3)) {
+            rrserver_send_target_error(cptr, requested,
+                "Usage: /mode #room +m|-m or +v|-v USER or +o|-o USER");
+            return false;
+         }
+         if (!rrserver_room_mode_change(requested, cptr, mode, action == '+',
+                                        mode == 'm' ? NULL : subject)) {
+            rrserver_send_target_error(cptr, requested,
+                "MODE denied: operator required (+o restricted to local server staff)");
+            return false;
+         }
+         dict *changed = dict_new();
+         if (changed) {
+            dict_add(changed, "msg.type", "talk");
+            dict_add(changed, "talk.cmd", "mode");
+            dict_add(changed, "talk.room", requested);
+            dict_add(changed, "talk.data", data);
+            dict_add(changed, "talk.user", cptr->chatname);
+            ws_send_dict(NULL, cptr, changed, WEBSOCKET_OP_TEXT);
+            dict_free(changed);
+         }
+         return true;
       } else if (strcasecmp(cmd, "typing") == 0) {
          /* Ephemeral room presence: never trust sender identity, sequence or lease supplied by the client. The room owner authorizes it. */
          const char *state = dict_get(d, "talk.typing", "");
@@ -1661,6 +1701,12 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
             return false;
          }
 
+         if (channel && (channel[0] == '#' || channel[0] == '&') &&
+             !rrserver_room_may_speak(channel, cptr)) {
+            rrserver_send_target_error(cptr, channel,
+                "Room is moderated (+m); you need +v or +o to speak");
+            return false;
+         }
          if (channel && (channel[0] == '#' || channel[0] == '&') && !ws_client_in_room(cptr, channel)) {
             rrserver_send_target_error(cptr, channel, "You are not joined to room %s", channel);
 
