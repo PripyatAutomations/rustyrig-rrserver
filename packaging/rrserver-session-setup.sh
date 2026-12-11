@@ -96,7 +96,7 @@ fi
 # Keep server identity and SQLite DB; only migrate their ownership while
 # both old and new services are stopped. Never regenerate node identity.
 for dir in /var/lib/rustyrig/db /var/lib/rustyrig/identity \
-           /var/lib/rustyrig/recordings /var/lib/rustyrig/bug-reports \\
+           /var/lib/rustyrig/recordings /var/lib/rustyrig/bug-reports \
            /var/log/rustyrig /var/run/rustyrig; do
     [ -d "$dir" ] || continue
     [ ! -L "$dir" ] || { echo "Refusing symlink $dir" >&2; exit 1; }
