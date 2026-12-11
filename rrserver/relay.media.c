@@ -84,8 +84,98 @@ bool rrserver_relay_media_valid(rrconn_t *client, const char *uuid, unsigned str
    return m && m->subsystem == RR_BINFRAME_SUBSYS_AUDIO && m->home && m->subscribed && m->stream == stream && ws_client_in_room(client, m->room);
 }
 
+/* Room voice uses the authoritative room owner's codec and speaker slots.
+ * Bind the client's wire stream to the signed catalog authority, never to
+ * a client-supplied destination. One active remote room per session. */
+typedef struct rr_relay_roomvoice {
+   struct rr_relay_roomvoice *next;
+   rrconn_t *client;
+   char token[sizeof(((rrconn_t *)0)->token)];
+   char owner[37], room[128];
+   unsigned stream;
+} rr_relay_roomvoice_t;
+static rr_relay_roomvoice_t *roomvoice_maps;
+static void roomvoice_forget(rrconn_t *client, const char *owner, const char *room) {
+   rr_relay_roomvoice_t **cursor = &roomvoice_maps;
+   while (*cursor) {
+      rr_relay_roomvoice_t *entry = *cursor;
+      if ((!client || client == entry->client) &&
+          (!owner || !strcmp(owner, entry->owner)) &&
+          (!room || !strcasecmp(room, entry->room))) {
+         *cursor = entry->next;
+         free(entry);
+      } else {
+         cursor = &entry->next;
+      }
+   }
+}
+void rrserver_relay_roomvoice_mapping(rrconn_t *client, const char *owner,
+                                      const char *room, unsigned stream, bool remove) {
+   if (!client) {
+      return;
+   }
+   roomvoice_forget(client, NULL, NULL);
+   if (remove || !owner || !room || !*room ||
+       stream < 128 || stream >= 160 || !client->authenticated ||
+       !ws_client_in_room(client, room)) {
+      return;
+   }
+   rr_relay_roomvoice_t *entry = calloc(1, sizeof(*entry));
+   if (!entry) {
+      return;
+   }
+   entry->client = client;
+   snprintf(entry->token, sizeof(entry->token), "%s", client->token);
+   snprintf(entry->owner, sizeof(entry->owner), "%s", owner);
+   snprintf(entry->room, sizeof(entry->room), "%s", room);
+   entry->stream = stream;
+   entry->next = roomvoice_maps;
+   roomvoice_maps = entry;
+}
+bool rrserver_relay_roomvoice_incoming(rrconn_t *client,
+                                      const void *frame, size_t bytes, unsigned stream) {
+   for (rr_relay_roomvoice_t *entry = roomvoice_maps; entry; entry = entry->next) {
+      if (entry->client != client || entry->stream != stream) {
+         continue;
+      }
+      /* Mapping found: never fall through to another local voice stream. */
+      if (!client->authenticated || !client->user || !frame ||
+          bytes < RR_BINFRAME_HDR_LEN || bytes > 4192 ||
+          strcmp(entry->token, client->token) ||
+          !ws_client_in_room(client, entry->room) ||
+          !rrserver_relay_room_is_remote(entry->room)) {
+         return true;
+      }
+      struct catalog *authority = rr_relay_room_catalog(entry->room);
+      if (!authority || strcmp(authority->owner, entry->owner)) {
+         return true;
+      }
+      struct relay_client *origin = rr_relay_client_for(client, true);
+      if (!origin) {
+         return true;
+      }
+      char *encoded = g_base64_encode(frame, bytes);
+      dict *message = dict_new();
+      if (encoded && message) {
+         dict_add(message, "msg.type", "roomvoice");
+         dict_add(message, "roomvoice.cmd", "frame");
+         dict_add(message, "roomvoice.room", entry->room);
+         dict_add(message, "roomvoice.data", encoded);
+         dict_add_ulong(message, "relay.deadline", time(NULL) + 2);
+         if (!rr_relay_packet(entry->owner, "request", origin->id,
+                              client->user->name, message)) {
+            Log(LOG_WARN, "roomvoice.mesh", "Room voice frame relay unavailable for %s", entry->room);
+         }
+      }
+      dict_free(message);
+      g_free(encoded);
+      return true;
+   }
+   return false;
+}
 /* Remove matching mappings and notify subscribed clients before freeing them. */
 void rr_relay_media_forget(rrconn_t *client, const char *owner, const char *room) {
+   roomvoice_forget(client, owner, room);
    struct relay_media **p = &rr_relay_media_maps;
    while (*p) {
       struct relay_media *m = *p;
