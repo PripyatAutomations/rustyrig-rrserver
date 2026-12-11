@@ -29,6 +29,7 @@
 #include <librrprotocol/server.events.h>
 #include <librrprotocol/traffic.h>
 #include <librrprotocol/media.health.h>
+#include <librrprotocol/codecneg.h>
 #include <librrprotocol/wire.h>
 #include <librrprotocol/wire-version.h>
 #include <librrprotocol/ws.serial.h>
@@ -518,6 +519,355 @@ static bool voice_media_frame(rrconn_t *sender, const struct rr_binframe *f) {
    }
    return sent;
 }
+
+/* Ordinary-room voice is deliberately independent of all rig/SDR media.
+ * Its one-speaker floor permits a compressed payload to be fanned out
+ * without a decode/re-encode cycle or ever touching rig PTT.  Stream
+ * numbers 128..159 are outside both rig media (1..64) and peer calls
+ * (192..255). The existing audio router never consumes these frames. */
+#define RR_ROOMVOICE_ROOMS 32
+#define RR_ROOMVOICE_PEERS 128
+#define RR_ROOMVOICE_STREAM_FIRST 128
+typedef struct {
+   rrconn_t *client;
+   unsigned room_index;
+   char session[96], codecs[192];
+   unsigned bandwidth_kbps;
+} rr_roomvoice_peer;
+typedef struct {
+   char room[128], codec[5];
+   rrconn_t *speaker;
+   unsigned bandwidth_kbps;
+   uint64_t frame_window;
+   unsigned frame_count;
+} rr_roomvoice_room;
+static rr_roomvoice_peer roomvoice_peers[RR_ROOMVOICE_PEERS];
+static rr_roomvoice_room roomvoice_rooms[RR_ROOMVOICE_ROOMS];
+
+static bool roomvoice_allowed_room(const char *room) {
+   if (!room || !ws_room_name_valid(room) || (*room != '#' && *room != '&')) {
+      return false;
+   }
+   if (!strncasecmp(room, "#sdr-", 5) || ws_room_rig_base(room) ||
+       ws_room_rig_namespace(room) || ws_room_vfo_mask(room)) {
+      return false;
+   }
+   return true;
+}
+static bool roomvoice_peer_live(const rr_roomvoice_peer *peer) {
+   return peer->client && voice_online(peer->client) &&
+          !strcmp(peer->session, peer->client->token) &&
+          peer->room_index < RR_ROOMVOICE_ROOMS &&
+          roomvoice_rooms[peer->room_index].room[0] &&
+          ws_client_in_room(peer->client, roomvoice_rooms[peer->room_index].room);
+}
+static void roomvoice_notify(rrconn_t *peer, const rr_roomvoice_room *room,
+                             unsigned index, const char *cmd, const char *reason) {
+   if (!voice_online(peer)) {
+      return;
+   }
+   dict *d = dict_new();
+   if (!d) {
+      return;
+   }
+   dict_add(d, "msg.type", "roomvoice");
+   dict_add(d, "roomvoice.cmd", cmd);
+   dict_add(d, "roomvoice.room", room->room);
+   dict_add(d, "roomvoice.codec", room->codec);
+   dict_add_uint(d, "roomvoice.stream", RR_ROOMVOICE_STREAM_FIRST + index);
+   dict_add_uint(d, "roomvoice.bandwidth-kbps", room->bandwidth_kbps);
+   dict_add_bool(d, "roomvoice.talk", room->speaker == peer);
+   if (reason) {
+      dict_add(d, "roomvoice.reason", reason);
+   }
+   ws_send_dict(NULL, peer, d, WEBSOCKET_OP_TEXT);
+   dict_free(d);
+}
+static void roomvoice_broadcast(unsigned index, const char *cmd, const char *reason) {
+   rr_roomvoice_room *room = &roomvoice_rooms[index];
+   for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
+      rr_roomvoice_peer *peer = &roomvoice_peers[i];
+      if (peer->client && peer->room_index == index && roomvoice_peer_live(peer)) {
+         roomvoice_notify(peer->client, room, index, cmd, reason);
+      }
+   }
+}
+/* Recalculate from real joined peers AND the server's configured encoders.
+ * No unknown/test/PCM codec is eligible; a failed intersection disables TX. */
+static void roomvoice_recompute(unsigned index, const char *reason) {
+   rr_roomvoice_room *room = &roomvoice_rooms[index];
+   if (!room->room[0]) {
+      return;
+   }
+   rr_room_voice_peer_t common[RR_ROOMVOICE_PEERS + 1];
+   unsigned count = 0;
+   const char *configured = cfg_get_exp("codecs.allowed");
+   if (!configured || !*configured) {
+      free((void *)configured);
+      room->codec[0] = '\0';
+      room->speaker = NULL;
+      return;
+   }
+   common[count++] = (rr_room_voice_peer_t){.codecs = configured, .bandwidth_kbps = 8192};
+   for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
+      rr_roomvoice_peer *peer = &roomvoice_peers[i];
+      if (peer->client && peer->room_index == index && roomvoice_peer_live(peer)) {
+         common[count++] = (rr_room_voice_peer_t){
+            .codecs = peer->codecs, .bandwidth_kbps = peer->bandwidth_kbps
+         };
+      }
+   }
+   rr_room_voice_choice_t selection;
+   bool available = count > 1 && rr_room_voice_select(common, count, room->codec, &selection);
+   free((void *)configured);
+   if (!available) {
+      room->codec[0] = '\0';
+      room->speaker = NULL;
+      room->bandwidth_kbps = 0;
+      roomvoice_broadcast(index, "changed", "No mutually supported compressed codec; voice muted");
+      return;
+   }
+   if (selection.changed) {
+      room->speaker = NULL; /* mute on codec change until new room PTT */
+      memcpy(room->codec, selection.codec, sizeof(room->codec));
+      room->bandwidth_kbps = selection.bandwidth_kbps;
+      roomvoice_broadcast(index, "changed", reason ? reason : "Room capabilities changed");
+   } else {
+      room->bandwidth_kbps = selection.bandwidth_kbps;
+   }
+}
+static void roomvoice_cleanup(void) {
+   bool dirty[RR_ROOMVOICE_ROOMS] = {0};
+   for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
+      rr_roomvoice_peer *peer = &roomvoice_peers[i];
+      if (peer->client && !roomvoice_peer_live(peer)) {
+         unsigned index = peer->room_index;
+         if (roomvoice_rooms[index].speaker == peer->client) {
+            roomvoice_rooms[index].speaker = NULL;
+         }
+         memset(peer, 0, sizeof(*peer));
+         dirty[index] = true;
+      }
+   }
+   for (unsigned i = 0; i < RR_ROOMVOICE_ROOMS; ++i) {
+      if (!dirty[i]) {
+         continue;
+      }
+      bool occupied = false;
+      for (unsigned j = 0; j < RR_ROOMVOICE_PEERS; ++j) {
+         occupied |= roomvoice_peers[j].client && roomvoice_peers[j].room_index == i;
+      }
+      if (occupied) {
+         roomvoice_recompute(i, "Participant left; recalculated common codec");
+         roomvoice_broadcast(i, "status", "Room membership changed");
+      } else {
+         memset(&roomvoice_rooms[i], 0, sizeof(roomvoice_rooms[i]));
+      }
+   }
+}
+static bool roomvoice_signal(rrconn_t *client, dict *request) {
+   if (!voice_online(client)) {
+      return false;
+   }
+   roomvoice_cleanup();
+   const char *cmd = dict_get(request, "roomvoice.cmd", "");
+   const char *name = dict_get(request, "roomvoice.room", "");
+   if (!roomvoice_allowed_room(name) || !ws_client_in_room(client, name)) {
+      ws_send_error(client, "Room voice requires membership in a non-rig/non-SDR room");
+      return false;
+   }
+   unsigned index = RR_ROOMVOICE_ROOMS;
+   for (unsigned i = 0; i < RR_ROOMVOICE_ROOMS; ++i) {
+      if (roomvoice_rooms[i].room[0] && !strcasecmp(roomvoice_rooms[i].room, name)) {
+         index = i;
+         break;
+      }
+   }
+   rr_roomvoice_peer *membership = NULL;
+   for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
+      if (roomvoice_peers[i].client == client &&
+          roomvoice_peers[i].room_index == index &&
+          !strcmp(roomvoice_peers[i].session, client->token)) {
+         membership = &roomvoice_peers[i];
+         break;
+      }
+   }
+   if (!strcmp(cmd, "join")) {
+      const char *codecs = dict_get(request, "roomvoice.codecs", "");
+      unsigned kbps = dict_get_uint(request, "roomvoice.bandwidth-kbps", 0);
+      if (!*codecs || strlen(codecs) >= sizeof(roomvoice_peers[0].codecs) ||
+          kbps < 24 || kbps > 8192) {
+         ws_send_error(client, "Room voice needs explicit codec capabilities and bandwidth (24..8192 kbps)");
+         return false;
+      }
+      if (client->media_codecs[0]) {
+         /* A room cannot claim support for a codec omitted from media.capab. */
+         char *intersection = codec_filter_common(codecs, client->media_codecs);
+         bool identical = intersection && !strcmp(intersection, codecs);
+         free(intersection);
+         if (!identical) {
+            ws_send_error(client, "Room codec list must be a subset of negotiated media capabilities");
+            return false;
+         }
+      }
+      if (index == RR_ROOMVOICE_ROOMS) {
+         for (unsigned i = 0; i < RR_ROOMVOICE_ROOMS; ++i) {
+            if (!roomvoice_rooms[i].room[0]) {
+               index = i;
+               break;
+            }
+         }
+      }
+      if (index == RR_ROOMVOICE_ROOMS) {
+         ws_send_error(client, "Room voice limit reached");
+         return false;
+      }
+      if (!membership) {
+         for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
+            if (!roomvoice_peers[i].client) {
+               membership = &roomvoice_peers[i];
+               break;
+            }
+         }
+      }
+      if (!membership) {
+         ws_send_error(client, "Room voice participant limit reached");
+         return false;
+      }
+      /* Validate the proposed member before mutating an established room.
+       * If there is no common codec, existing listeners keep their format. */
+      rr_room_voice_peer_t peers[RR_ROOMVOICE_PEERS + 2];
+      unsigned count = 0;
+      const char *server_codecs = cfg_get_exp("codecs.allowed");
+      peers[count++] = (rr_room_voice_peer_t){.codecs = server_codecs, .bandwidth_kbps = 8192};
+      for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
+         rr_roomvoice_peer *p = &roomvoice_peers[i];
+         if (p != membership && p->client && p->room_index == index && roomvoice_peer_live(p)) {
+            peers[count++] = (rr_room_voice_peer_t){.codecs = p->codecs, .bandwidth_kbps = p->bandwidth_kbps};
+         }
+      }
+      peers[count++] = (rr_room_voice_peer_t){.codecs = codecs, .bandwidth_kbps = kbps};
+      rr_room_voice_choice_t selection;
+      bool compatible = rr_room_voice_select(peers, count, roomvoice_rooms[index].codec, &selection);
+      free((void *)server_codecs);
+      if (!compatible) {
+         ws_send_error(client, "No shared compressed voice codec at the requested bandwidth");
+         return false;
+      }
+      if (!roomvoice_rooms[index].room[0]) {
+         snprintf(roomvoice_rooms[index].room, sizeof(roomvoice_rooms[index].room), "%s", name);
+      }
+      membership->client = client;
+      membership->room_index = index;
+      snprintf(membership->session, sizeof(membership->session), "%s", client->token);
+      snprintf(membership->codecs, sizeof(membership->codecs), "%s", codecs);
+      membership->bandwidth_kbps = kbps;
+      roomvoice_recompute(index, "Participant joined; voice codec changed");
+      roomvoice_notify(client, &roomvoice_rooms[index], index, "joined", NULL);
+      return true;
+   }
+   if (!membership || index == RR_ROOMVOICE_ROOMS) {
+      ws_send_error(client, "Join room voice before using its PTT");
+      return false;
+   }
+   rr_roomvoice_room *room = &roomvoice_rooms[index];
+   if (!strcmp(cmd, "leave")) {
+      bool was_speaker = room->speaker == client;
+      if (was_speaker) {
+         room->speaker = NULL;
+      }
+      roomvoice_notify(client, room, index, "left", NULL);
+      memset(membership, 0, sizeof(*membership));
+      roomvoice_cleanup();
+      bool occupied = false;
+      for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
+         occupied |= roomvoice_peers[i].client && roomvoice_peers[i].room_index == index;
+      }
+      if (occupied) {
+         roomvoice_recompute(index, "Participant left; voice codec upgraded if possible");
+         roomvoice_broadcast(index, "status", was_speaker ? "Room PTT released" : "Participant left");
+      } else {
+         memset(room, 0, sizeof(*room));
+      }
+      return true;
+   }
+   if (!strcmp(cmd, "talk")) {
+      bool keyed = dict_get_bool(request, "roomvoice.talk", false);
+      if (keyed && (!room->codec[0] || (room->speaker && room->speaker != client))) {
+         ws_send_error(client, "Room PTT busy or no common codec");
+         return false;
+      }
+      if (keyed) {
+         room->speaker = client;
+      } else if (room->speaker == client) {
+         room->speaker = NULL;
+      } else {
+         return false;
+      }
+      roomvoice_broadcast(index, "status", keyed ? "Room voice PTT active" : "Room voice PTT released");
+      return true;
+   }
+   if (!strcmp(cmd, "status")) {
+      roomvoice_notify(client, room, index, "status", NULL);
+      return true;
+   }
+   return false;
+}
+static bool roomvoice_media_frame(rrconn_t *sender, const struct rr_binframe *frame) {
+   if (!voice_online(sender) || !frame || frame->hdr.subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
+       frame->hdr.direction != RR_BINFRAME_DIR_TX || frame->hdr.vfo != RR_BINFRAME_VFO_NA ||
+       frame->hdr.rig != RR_BINFRAME_RIG_NA || frame->hdr.stream < RR_ROOMVOICE_STREAM_FIRST ||
+       frame->hdr.stream >= RR_ROOMVOICE_STREAM_FIRST + RR_ROOMVOICE_ROOMS ||
+       !frame->len || frame->len > 4096) {
+      return false;
+   }
+   unsigned index = frame->hdr.stream - RR_ROOMVOICE_STREAM_FIRST;
+   rr_roomvoice_room *room = &roomvoice_rooms[index];
+   if (!room->room[0] || !room->codec[0] || room->speaker != sender ||
+       memcmp(frame->hdr.codec, room->codec, 4) ||
+       !ws_client_in_room(sender, room->room)) {
+      return false;
+   }
+   uint64_t at = mono_us();
+   if (!room->frame_window || at - room->frame_window >= 1000000u) {
+      room->frame_window = at;
+      room->frame_count = 0;
+   }
+   if (++room->frame_count > 64) {
+      return false;
+   }
+   uint8_t *packet = NULL;
+   int n = rr_binframe_frame(&packet, RR_BINFRAME_SUBSYS_AUDIO, room->codec,
+                            RR_BINFRAME_DIR_RX, RR_BINFRAME_VFO_NA, RR_BINFRAME_RIG_NA,
+                            frame->hdr.stream, frame->hdr.seq, at, frame->data, frame->len);
+   if (n < 0 || !packet) {
+      return false;
+   }
+   bool delivered = false;
+   for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
+      rr_roomvoice_peer *peer = &roomvoice_peers[i];
+      if (!peer->client || peer->client == sender || peer->room_index != index ||
+          !roomvoice_peer_live(peer)) {
+         continue;
+      }
+      rrconn_t *target = peer->client;
+      if (target->native_transport && rr_transport_state(target->native_transport) == RR_TRANSPORT_OPEN) {
+         size_t queued = rr_transport_queued_bytes(target->native_transport);
+         if ((size_t)n <= 8192u && queued <= 8192u - (size_t)n) {
+            delivered |= rr_transport_send_binary_message(target->native_transport, packet,
+                                                           (size_t)n) == RR_TRANSPORT_OK;
+         }
+      }
+#ifdef USE_MONGOOSE
+      else if (target->conn) {
+         struct mg_str bytes = {(char *)packet, (size_t)n};
+         delivered |= ws_send_to_cptr(NULL, target, &bytes, WEBSOCKET_OP_BINARY);
+      }
+#endif
+   }
+   free(packet);
+   return delivered;
+}
 #endif
 
 //
@@ -707,6 +1057,8 @@ bool ws_process_dict(rrconn_t *cptr, dict *d) {
 #ifdef HOST_POSIX
    } else if (!strcmp(msg_type, "voice")) {
       result = voice_signal(cptr, d);
+   } else if (!strcmp(msg_type, "roomvoice")) {
+      result = roomvoice_signal(cptr, d);
 #endif
    } else if (strcasecmp(msg_type, "media") == 0) {
       // AUDIO/VIDEO MEDIA RELATED. media.cmd values are handled by the
@@ -833,6 +1185,12 @@ bool ws_binframe_process_mg(rrconn_t *client, const char *data, size_t len) {
    }
 
 #ifdef HOST_POSIX
+   if (frame.hdr.subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
+       frame.hdr.stream >= RR_ROOMVOICE_STREAM_FIRST &&
+       frame.hdr.stream < RR_ROOMVOICE_STREAM_FIRST + RR_ROOMVOICE_ROOMS &&
+       frame.hdr.rig == RR_BINFRAME_RIG_NA && frame.hdr.vfo == RR_BINFRAME_VFO_NA) {
+      return roomvoice_media_frame(client, &frame);
+   }
    if (frame.hdr.subsystem == RR_BINFRAME_SUBSYS_AUDIO && frame.hdr.stream >= 192 && frame.hdr.direction == RR_BINFRAME_DIR_TX &&
        frame.hdr.rig == RR_BINFRAME_RIG_NA && frame.hdr.vfo == RR_BINFRAME_VFO_NA && !memcmp(frame.hdr.codec, "v0s1", 4)) {
       return voice_media_frame(client, &frame);
