@@ -56,14 +56,14 @@ jobs:
         run: |
           git clone --depth 1 --branch master https://github.com/PripyatAutomations/rrpk.git rrpk
           cd rrpk
-          ./tools/fetch-all.sh --with-server -j2
+          ./scripts/fetch-all.sh --with-server -j2
           rm -rf src/rustyrig-rrserver
           cp -a ../server-under-test src/rustyrig-rrserver
           git -C src/rustyrig-rrserver rev-parse HEAD
       - name: Install native server dependencies
         run: cd rrpk && ./install-deps.sh --with-server -j2
       - name: Prepare disposable server installation
-        run: cd rrpk && RRPK_CI_EPHEMERAL=1 bash tools/ci-debian-install-env.sh
+        run: cd rrpk && RRPK_CI_EPHEMERAL=1 bash scripts/ci-debian-install-env.sh
       - name: Build server and shared Debian packages
         run: cd rrpk && ./packaging/build-debs.sh --with-server -j2
       - name: Verify server artifacts and changelog
