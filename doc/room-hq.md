@@ -19,6 +19,8 @@ transmitter, serial, or SDR hardware permissions:
 | `+o USER / -o USER` | Grant/revoke room operator. Operators can change `+m`, `+H`, and `+v`; only server staff can appoint/revoke operators. |
 | `+H / -H` | Prefer HQ audio/return to normal audio. Does not change the speaker or operator permissions. |
 | `+b REGEX / -b REGEX` | Add/remove a persistent case-insensitive POSIX extended-regex ban matching authenticated usernames. A matching member cannot join, send text or room voice, publish typing presence, change modes, or edit the topic. |
+| `+i / -i` | Enable/disable invite-only JOIN. Existing room operators and server staff may join; other accounts need a one-use `/INVITE`. |
+| `+s / -s` | Mark a room secret: suppress it from the home server's ordinary flat and tree room listings unless the viewer is a current member or server staff. |
 
 Room membership is required before changing modes. Mode changes are
 broadcast to the joined room and audited. The `+m` and `+H` room flags
@@ -42,6 +44,29 @@ revokes an already-keyed voice member's right to speak, the server
 releases that microphone immediately and notifies listeners. Rig/SDR
 rooms retain their separate radio authorization; enabling `+v` there
 does not magically enable chat-room microphone transport in those rooms.
+
+## Invites and secret-room visibility
+
+An operator (`+o`) or `admin|owner` user already in the room can
+issue `/INVITE USER [#room]`. The server stores the invitation in SQLite
+by authenticated username and verified home-site identity; a mesh
+recipient is written as `USER@home-site`. Local connected recipients
+receive a notification. An invitation survives reconnect and restart
+until consumed by the recipient's **next successful JOIN**; a failed
+JOIN does not consume it. It is not a permanent membership exemption:
+after PART, a second JOIN needs another invitation while `+i` is set.
+Operators and staff retain their ordinary access. Room `+b` bans take
+precedence even when someone has an invitation.
+
+`+i` and `+s` are persistent channel flags, independent of rig/SDR
+hardware permissions, codecs, and PTT. The local `+s` filter applies
+to ordinary server room-list and tree rendering. **Mesh catalogs need
+separate signed visibility metadata and recipient-filtered relay
+serialization** before a remote home's secret room can be considered
+hidden throughout the cluster. Do not treat `+s` as an access-control
+boundary; `+i` and the underlying permissions enforce entry.
+
+`+k`, `+e`, `+I`, and quiet-only `+q` are intentionally out of scope.
 
 ## Transport status
 
