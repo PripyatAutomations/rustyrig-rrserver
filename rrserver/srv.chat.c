@@ -1661,6 +1661,11 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
             return false;
          }
 
+         if (rrserver_room_banned(target, cptr)) {
+            rrserver_send_target_error(cptr, target,
+                "Cannot update typing status: your account matches a room +b ban");
+            return false;
+         }
          if (!ws_client_in_room(cptr, target)) {
             rrserver_send_target_error(cptr, target, "Cannot update typing status in %s: join the room first", target);
 
