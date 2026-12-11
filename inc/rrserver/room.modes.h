@@ -11,6 +11,12 @@ bool rrserver_room_banned(const char *room, rrconn_t *client);
 bool rrserver_room_operator(const char *room, rrconn_t *client);
 /* +H is a media-quality preference, never a voice/PTT grant. */
 bool rrserver_room_high_quality(const char *room);
+bool rrserver_room_invite_only(const char *room);
+bool rrserver_room_secret(const char *room);
+bool rrserver_room_invited(const char *room, rrconn_t *client);
+bool rrserver_room_invite(const char *room, rrconn_t *actor,
+                          const char *username, const char *home);
+void rrserver_room_invite_consumed(const char *room, rrconn_t *client);
 bool rrserver_room_may_speak(const char *room, rrconn_t *client);
 bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
                                char mode, bool enabled, const char *subject);
