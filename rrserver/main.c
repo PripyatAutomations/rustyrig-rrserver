@@ -235,6 +235,42 @@ static void rrserver_support_finished(GPid pid, gint status, gpointer data) {
    g_free(capture);
 }
 
+/* Install mode is explicit; the service account and desktop account
+ * may both have a HOME, so guessing from geteuid()/HOME is incorrect.
+ * Confirm the configured desktop user matches the running process. */
+static gboolean rrserver_support_is_desktop(void) {
+   gchar *mode_file = NULL;
+   if (!g_file_get_contents("/etc/rustyrig/rrserver.run-mode",
+                            &mode_file, NULL, NULL)) {
+      return FALSE;
+   }
+   gchar **fields = g_strsplit_set(g_strstrip(mode_file), " \\t\\r\\n", -1);
+   gboolean desktop = g_strcmp0(fields[0], "desktop") == 0 &&
+                      fields[1] && g_strcmp0(fields[1], g_get_user_name()) == 0;
+   g_strfreev(fields);
+   g_free(mode_file);
+   return desktop;
+}
+
+/* Desktop support reports are user session state, alongside rrserver's
+ * desktop-session log. The system daemon instead uses FHS /var/lib for
+ * persistent operator-reviewable artifacts; /var/log holds the live log. */
+static gchar *rrserver_support_directory(void) {
+   const char *configured = cfg_get("support.dump-dir");
+   if (configured && *configured && strcmp(configured, "auto")) {
+      return g_strdup(configured);
+   }
+   if (!rrserver_support_is_desktop()) {
+      return g_strdup("/var/lib/rustyrig/bug-reports");
+   }
+   const char *xdg = g_getenv("XDG_STATE_HOME");
+   gchar *state = xdg && g_path_is_absolute(xdg) ? g_strdup(xdg) :
+                  g_build_filename(g_get_home_dir(), ".local", "state", NULL);
+   gchar *directory = g_build_filename(state, "rustyrig", "bug-reports", NULL);
+   g_free(state);
+   return directory;
+}
+
 static gboolean rrserver_sigusr1(gpointer user) {
    (void)user;
    if (rr_support_active) {
@@ -250,16 +286,15 @@ static gboolean rrserver_sigusr1(gpointer user) {
    if (!source || !*source) {
       source = "/var/log/rustyrig/rrserver.log";
    }
-   const char *configured_dir = cfg_get("support.dump-dir");
-   if (!configured_dir || !*configured_dir) {
-      configured_dir = "/var/lib/rustyrig/bug-reports";
-   }
+   gchar *configured_dir = rrserver_support_directory();
    if (!g_path_is_absolute(configured_dir)) {
-      Log(LOG_WARN, "support", "support.dump-dir must be an absolute path");
+      Log(LOG_WARN, "support", "support.dump-dir must be 'auto' or an absolute path");
+      g_free(configured_dir);
       return G_SOURCE_CONTINUE;
    }
    /* Never place support bundles in the server's HTTP-served document root. */
    gchar *directory = g_canonicalize_filename(configured_dir, NULL);
+   g_free(configured_dir);
    const char *root_setting = cfg_get("net.http.www-root");
    if (!root_setting || !*root_setting) {
       root_setting = "/var/lib/rustyrig/www";
