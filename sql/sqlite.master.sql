@@ -80,6 +80,21 @@ CREATE TABLE room_vfos (
    FOREIGN KEY (room) REFERENCES rooms(name) ON DELETE CASCADE
 );
 
+-- IRC-style room speaking privileges. These grant chat/room microphone rights
+-- only. Rig TX/PTT permissions remain separate and unaffected.
+CREATE TABLE room_chat_modes (
+   room TEXT PRIMARY KEY COLLATE NOCASE,
+   moderated INTEGER NOT NULL DEFAULT 0 CHECK(moderated IN (0,1))
+);
+CREATE TABLE room_chat_members (
+   room TEXT NOT NULL COLLATE NOCASE,
+   username TEXT NOT NULL COLLATE NOCASE,
+   home TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+   voice INTEGER NOT NULL DEFAULT 0 CHECK(voice IN (0,1)),
+   operator INTEGER NOT NULL DEFAULT 0 CHECK(operator IN (0,1)),
+   PRIMARY KEY(room,username,home)
+);
+
 -- Stable canonical identity for a configured logical rig. The readable alias
 -- belongs to one node/config namespace and is not itself protocol identity.
 CREATE TABLE rig_identities (
