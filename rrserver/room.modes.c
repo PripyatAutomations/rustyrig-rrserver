@@ -9,6 +9,7 @@
 #include <librrprotocol/rrprotocol.h>
 #include <rrserver/database.h>
 #include <rrserver/relay.h>
+#include <rrserver/rig.rooms.h>
 #include <rrserver/room.modes.h>
 
 static bool room_mode_tables(void) {
@@ -170,6 +171,32 @@ static bool room_mode_flag(const char *room, const char *sql) {
    (void)room; (void)sql;
    return false;
 #endif
+}
+bool rrserver_room_has_key(const char *room) {
+   const char *key = rrserver_rig_room_key(room);
+   return key && *key;
+}
+/* Read only at the authoritative home server. Never include the key or
+ * a hash of it in catalog or MODE frames. */
+bool rrserver_room_key_matches(const char *room, const char *supplied) {
+   const char *key = rrserver_rig_room_key(room);
+   if (!key || !*key) {
+      return true;
+   }
+   if (!supplied || !*supplied) {
+      return false;
+   }
+   size_t expected = strlen(key), received = strlen(supplied);
+   if (expected > 128 || received > 128) {
+      return false;
+   }
+   unsigned diff = (unsigned)(expected ^ received);
+   for (size_t i = 0; i < 128; i++) {
+      unsigned char a = i < expected ? (unsigned char)key[i] : 0;
+      unsigned char b = i < received ? (unsigned char)supplied[i] : 0;
+      diff |= (unsigned)(a ^ b);
+   }
+   return diff == 0;
 }
 bool rrserver_room_invite_only(const char *room) {
    return room_mode_flag(room, "SELECT invite_only FROM room_chat_modes WHERE room=?");
@@ -446,12 +473,13 @@ void rrserver_room_mode_describe(const char *room, rrconn_t *client) {
       return;
    }
 #endif
-   char modes[32];
-   snprintf(modes, sizeof(modes), "%cm %cH %ci %cs",
+   char modes[40];
+   snprintf(modes, sizeof(modes), "%cm %cH %ci %cs %ck",
             rrserver_room_moderated(room) ? '+' : '-',
             rrserver_room_high_quality(room) ? '+' : '-',
             rrserver_room_invite_only(room) ? '+' : '-',
-            rrserver_room_secret(room) ? '+' : '-');
+            rrserver_room_secret(room) ? '+' : '-',
+            rrserver_room_has_key(room) ? '+' : '-');
    room_mode_send(client, room, modes);
 #ifdef USE_SQLITE
    /* Named grants are independent of online presence. Replay them even
