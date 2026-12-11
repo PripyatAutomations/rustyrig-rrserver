@@ -1514,6 +1514,11 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
             return false;
          }
 
+         if (*data && !rrserver_room_operator(requested, cptr)) {
+            rrserver_send_target_error(cptr, requested,
+               "Only +o room operators or admin/owner may change the topic");
+            return false;
+         }
          if (*data && cptr->user->is_muted) {
             rrserver_send_target_error(cptr, requested, "You are muted and cannot change room topics");
 
@@ -1593,6 +1598,11 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
             rrserver_send_target_error(cptr, requested, "MODE requires membership in a valid room");
             return false;
          }
+         if (rrserver_room_banned(requested, cptr)) {
+            rrserver_send_target_error(cptr, requested,
+                "MODE denied: your account matches a room +b ban");
+            return false;
+         }
          if (!data || !*data) {
             rrserver_room_mode_describe(requested, cptr);
             return true;
@@ -1602,10 +1612,11 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
          char action = 0, mode = 0, subject[97] = {0}, extra[2] = {0};
          int count = sscanf(data, " %c%c %96s %1s", &action, &mode, subject, extra);
          if ((action != '+' && action != '-') ||
-             (mode != 'm' && mode != 'H' && mode != 'v' && mode != 'o') ||
+             (mode != 'm' && mode != 'H' && mode != 'v' &&
+              mode != 'o' && mode != 'b') ||
              ((mode == 'm' || mode == 'H') ? count != 2 : count != 3)) {
             rrserver_send_target_error(cptr, requested,
-                "Usage: /mode #room +m|-m | +H|-H | +v|-v USER | +o|-o USER");
+                "Usage: /mode #room +m|-m | +H|-H | +v|-v USER | +o|-o USER | +b|-b REGEX");
             return false;
          }
          if (!rrserver_room_mode_change(requested, cptr, mode, action == '+',
@@ -1622,7 +1633,7 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
 #endif
             media_send_available_all(NULL);
          }
-         if (mode == 'm' || mode == 'v' || mode == 'o') {
+         if (mode == 'm' || mode == 'v' || mode == 'o' || mode == 'b') {
 #ifdef HOST_POSIX
             rrserver_roomvoice_permissions_changed(requested);
 #endif
