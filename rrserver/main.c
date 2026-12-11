@@ -197,6 +197,7 @@ typedef struct {
    guint timeout_source;
    gchar *archive;
 } rr_support_capture_t;
+static rr_support_capture_t *rr_support_active;
 
 static gboolean rrserver_support_timeout(gpointer data) {
    rr_support_capture_t *capture = data;
@@ -223,12 +224,19 @@ static void rrserver_support_finished(GPid pid, gint status, gpointer data) {
    }
    g_clear_error(&error);
    g_spawn_close_pid(pid);
+   if (rr_support_active == capture) {
+      rr_support_active = NULL;
+   }
    g_free(capture->archive);
    g_free(capture);
 }
 
 static gboolean rrserver_sigusr1(gpointer user) {
    (void)user;
+   if (rr_support_active) {
+      Log(LOG_INFO, "support", "A server support report is already being created");
+      return G_SOURCE_CONTINUE;
+   }
    const char *enabled = cfg_get("support.sigusr1");
    if (dying || !enabled || g_ascii_strcasecmp(enabled, "true")) {
       Log(LOG_INFO, "support", "SIGUSR1 support report ignored (disabled or shutting down)");
@@ -283,6 +291,7 @@ static gboolean rrserver_sigusr1(gpointer user) {
       rr_support_capture_t *capture = g_new0(rr_support_capture_t, 1);
       capture->pid = child;
       capture->archive = archive;
+      rr_support_active = capture;
       capture->timeout_source = g_timeout_add_seconds(20, rrserver_support_timeout, capture);
       g_child_watch_add(child, rrserver_support_finished, capture);
       Log(LOG_INFO, "support", "Preparing LOCAL server support report (no upload)");
