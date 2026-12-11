@@ -780,6 +780,35 @@ void rrserver_roomvoice_mode_changed(const char *name) {
       }
    }
 }
+/* MODE +m/-v/-o can revoke speech instantly, including for an
+ * already-keyed speaker. Do not wait for the periodic PTT timeout poll. */
+void rrserver_roomvoice_permissions_changed(const char *name) {
+   if (!name) {
+      return;
+   }
+   for (unsigned i = 0; i < RR_ROOMVOICE_ROOMS; ++i) {
+      rr_roomvoice_room *room = &roomvoice_rooms[i];
+      if (!room->room[0] || strcasecmp(room->room, name)) {
+         continue;
+      }
+      bool revoked = false;
+      for (unsigned j = 0; j < RR_ROOMVOICE_PEERS; ++j) {
+         rr_roomvoice_peer *peer = &roomvoice_peers[j];
+         if (!peer->client || peer->room_index != i || !peer->keyed ||
+             rrserver_room_may_speak(room->room, peer->client)) {
+            continue;
+         }
+         peer->keyed = false;
+         peer->keyed_at = 0;
+         roomvoice_speaker_left(i, j + 1);
+         revoked = true;
+      }
+      if (revoked) {
+         roomvoice_broadcast(i, "status",
+            "Room moderation/voice privilege changed; microphone released");
+      }
+   }
+}
 static void roomvoice_cleanup(void) {
    bool dirty[RR_ROOMVOICE_ROOMS] = {0};
    for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
