@@ -221,6 +221,33 @@ static void rrserver_handle_room_topic(const char *event, const char *data, rrco
    dict_free(d);
 }
 
+/* A secret local room is discoverable only to its current members and
+ * server staff. Filter before handing names to flat or tree renderers. */
+static char *room_list_visible_to(const char *listing, rrconn_t *viewer) {
+   GString *visible = g_string_new("");
+   if (!visible) {
+      return NULL;
+   }
+   gchar **names = g_strsplit(listing ? listing : "", " ", -1);
+   for (char **name = names; name && *name; ++name) {
+      if (!**name) {
+         continue;
+      }
+      if (rrserver_room_secret(*name) &&
+          !ws_client_in_room(viewer, *name) &&
+          (!viewer || !viewer->user ||
+           !has_priv(viewer->user->uid, "admin|owner"))) {
+         continue;
+      }
+      if (visible->len) {
+         g_string_append_c(visible, ' ');
+      }
+      g_string_append(visible, *name);
+   }
+   g_strfreev(names);
+   return g_string_free(visible, FALSE);
+}
+
 /* Return configured and remote room listings to the requester. */
 static void rrserver_handle_room_list(const char *event, const char *data, rrconn_t *cptr, void *user) {
    if (!cptr) {
@@ -235,16 +262,20 @@ static void rrserver_handle_room_list(const char *event, const char *data, rrcon
    char *rooms = db_room_list(masterdb);
 
    if (rooms) {
-      char *all = rrserver_relay_rooms(rooms);
-      dict_add(reply, "talk.rooms", all ? all : rooms);
+      char *visible = room_list_visible_to(rooms, cptr);
+      char *all = rrserver_relay_rooms(visible ? visible : "");
+      dict_add(reply, "talk.rooms", all ? all : (visible ? visible : ""));
       free(all);
+      free(visible);
       free(rooms);
    }
 #endif
    /* Keep legacy flat rooms for join/completion compatibility; the optional
     * tree is presentation-only and reports signed catalog owners/routes. */
 #ifdef USE_SQLITE
-   char *local_rooms = db_room_list(masterdb);
+   char *all_local = db_room_list(masterdb);
+   char *local_rooms = room_list_visible_to(all_local, cptr);
+   free(all_local);
 #else
    char *local_rooms = NULL;
 #endif
