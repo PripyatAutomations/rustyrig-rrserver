@@ -10,6 +10,7 @@ import os
 import pathlib
 import re
 import socket
+import struct
 import sqlite3
 import ssl
 import subprocess
@@ -86,7 +87,7 @@ atu.max=0
 quota.enforce=false
 chat.replay-lines=0
 media.direct.enabled=false
-codecs.allowed=pc16
+codecs.allowed=pc16 opus
 serial.ttyNETWORK=serial:/dev/null@115200,8n1
 [rig:rig0]
 backend=internal
@@ -297,6 +298,69 @@ def run():
                 'target': '#alpha', 'data': 'native-to-legacy'}})
             legacy.until(lambda m: m.get('talk', {}).get('data') == 'native-to-legacy')
             legacy.socket.close()
+            # Exercise voice on a real pinned mesh rather than creating a
+            # second local graph for the remote-owned room.
+            listener = b.login(native=True)
+            listener.until(lambda m: m.get('talk', {}).get('cmd') == 'join'
+                           and m.get('talk', {}).get('room') == '#beta')
+            with sqlite3.connect(b.db) as db:
+                room_row = db.execute("SELECT uuid FROM rooms WHERE name='#beta'").fetchone()
+                assert room_row, "owner must register its ordinary site lobby"
+                db.execute('INSERT INTO resource_privileges '
+                    '(subject_user,subject_host,resource_kind,resource_uuid,privilege,'
+                    'effect,granted_by,remote_allowed) '
+                    'VALUES(?,?,?,?,?,?,?,1)',
+                    ('TEST', 'alpha', 'room', room_row[0], 'room.join', 'allow', 'fixture'))
+            client.send({'msg': {'type': 'talk'}, 'talk':
+                {'cmd': 'join', 'target': '#beta'}})
+            joined = client.until(lambda m: m.get('talk', {}).get('cmd') == 'join'
+                                  and m.get('talk', {}).get('room') == '#beta')
+            assert joined['talk']['room'] == '#beta'
+            for sock in (listener, client):
+                sock.send({'msg': {'type': 'roomvoice'}, 'roomvoice': {
+                    'cmd': 'join', 'room': '#beta', 'codecs': 'opus',
+                    'bandwidth-kbps': 128}})
+                joined_voice = sock.until(lambda m:
+                    m.get('roomvoice', {}).get('cmd') == 'joined')
+                assert joined_voice['roomvoice']['codec'] == 'opus'
+                if sock is listener:
+                    stream = joined_voice['roomvoice']['stream']
+                else:
+                    assert joined_voice['roomvoice']['stream'] == stream
+            def voice_packet(seq, contents):
+                return struct.pack('!2sBB4sBBBBIIQ', b'RR', 2, 1,
+                                   b'opus', 1, 255, 255, stream, seq,
+                                   len(contents), 0) + contents
+            client.send({'msg': {'type': 'roomvoice'}, 'roomvoice':
+                {'cmd': 'talk', 'room': '#beta', 'talk': True}})
+            client.until(lambda m: m.get('roomvoice', {}).get('cmd') == 'status'
+                         and m['roomvoice'].get('talk') is True)
+            encoded = b'\\xf8\\x01\\x99'
+            client.send_payload(voice_packet(1, encoded))
+            op, packet = listener.until_frame(lambda op, p:
+                op == 2 and len(p) >= 32 and p[:2] == b'RR' and
+                p[11] == stream and p[8] == 0)
+            assert packet[29:] == encoded and 1 <= packet[28] <= 128
+            listener.send({'msg': {'type': 'roomvoice'}, 'roomvoice':
+                {'cmd': 'talk', 'room': '#beta', 'talk': True}})
+            listener.until(lambda m: m.get('roomvoice', {}).get('cmd') == 'status'
+                           and m['roomvoice'].get('talk') is True)
+            encoded_reply = b'\\xf8\\x02\\x88'
+            listener.send_payload(voice_packet(2, encoded_reply))
+            returned = client.until(lambda m: m.get('roomvoice', {}).get('cmd') == 'frame')
+            returned_frame = base64.b64decode(returned['roomvoice']['data'])
+            assert returned_frame[:2] == b'RR' and returned_frame[8] == 0
+            assert returned_frame[11] == stream and returned_frame[29:] == encoded_reply
+            assert packet[28] != returned_frame[28]
+            client.send({'msg': {'type': 'roomvoice'}, 'roomvoice':
+                {'cmd': 'leave', 'room': '#beta'}})
+            client.until(lambda m: m.get('roomvoice', {}).get('cmd') == 'left')
+            listener.until(lambda m: m.get('roomvoice', {}).get('cmd') == 'speaker-left')
+            listener.send({'msg': {'type': 'roomvoice'}, 'roomvoice':
+                {'cmd': 'leave', 'room': '#beta'}})
+            listener.until(lambda m: m.get('roomvoice', {}).get('cmd') == 'left')
+            listener.socket.close()
+            print('PASS: authenticated mesh room Opus passthrough, owner PTT grants and speaker cleanup')
             print('PASS: startup mesh, /link list, native client login/LIST and mixed-transport chat')
             with sqlite3.connect(b.db) as db:
                 assert db.execute('SELECT site FROM mesh_bootstrap_peers WHERE node_uuid=?',
