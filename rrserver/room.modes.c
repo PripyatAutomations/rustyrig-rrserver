@@ -34,10 +34,22 @@ static bool room_mode_tables(void) {
    if (sqlite3_exec(masterdb, sql, NULL, NULL, NULL) != SQLITE_OK) {
       return false;
    }
-   /* Schema migration is safe for older room mode databases. */
-   sqlite3_exec(masterdb,
+   /* Add +H only to older databases. Ignore neither failed migrations
+    * nor malformed schemas; otherwise MODE could report a false success. */
+   sqlite3_stmt *columns = NULL;
+   if (sqlite3_prepare_v2(masterdb, "PRAGMA table_info(room_chat_modes)",
+                          -1, &columns, NULL) != SQLITE_OK) return false;
+   bool has_hq = false;
+   int rc;
+   while ((rc = sqlite3_step(columns)) == SQLITE_ROW) {
+      const char *name = (const char *)sqlite3_column_text(columns, 1);
+      if (name && !strcmp(name, "hq")) has_hq = true;
+   }
+   sqlite3_finalize(columns);
+   if (rc != SQLITE_DONE) return false;
+   if (!has_hq && sqlite3_exec(masterdb,
        "ALTER TABLE room_chat_modes ADD COLUMN hq INTEGER NOT NULL DEFAULT 0"
-       " CHECK(hq IN (0,1))", NULL, NULL, NULL);
+       " CHECK(hq IN (0,1))", NULL, NULL, NULL) != SQLITE_OK) return false;
    initialized_database = masterdb;
    return true;
 #else
