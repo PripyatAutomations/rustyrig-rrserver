@@ -469,6 +469,60 @@ enabled=false
             assert query("SELECT moderated FROM room_chat_modes WHERE room='#owner-created'") == [(0,)]
             assert query("SELECT operator FROM room_chat_members WHERE room='#owner-created' AND username='VIEWER'") == [(1,)]
             assert query("SELECT COUNT(*) FROM ptt_log")[0][0] == ptt_before
+            # +b matches authenticated usernames, never radio permissions.
+            # A setter cannot ban themselves; already-joined targets become
+            # quiet, cannot change MODE/TOPIC, and cannot rejoin after PART.
+            def mode_change(sock, change):
+                sock.send({"msg": {"type": "talk"}, "talk": {
+                    "cmd": "mode", "target": "#owner-created", "data": change}})
+            mode_change(owner, "+b ^OWNER$")
+            owner.until(lambda m: "MODE denied" in m.get("error", {}).get("msg", ""))
+            assert not query("SELECT pattern FROM room_chat_bans WHERE room='#owner-created'")
+            mode_change(owner, "+b ^VIEWER$")
+            owner.until(lambda m: m.get("talk", {}).get("cmd") == "mode"
+                        and m["talk"].get("data") == "+b ^VIEWER$")
+            assert query("SELECT pattern FROM room_chat_bans WHERE room='#owner-created'") == [("^VIEWER$",)]
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "msg", "target": "#owner-created", "msg_type": "pub",
+                "data": "banned text should not be delivered"}})
+            viewer_voice.until(lambda m: "+b" in m.get("error", {}).get("msg", ""))
+            mode_change(viewer_voice, "-m")
+            viewer_voice.until(lambda m: "MODE denied" in m.get("error", {}).get("msg", ""))
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "topic", "target": "#owner-created",
+                "data": "banned topic should not persist"}})
+            viewer_voice.until(lambda m: "Only +o" in m.get("error", {}).get("msg", ""))
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "part", "target": "#owner-created"}})
+            viewer_voice.until(lambda m: m.get("talk", {}).get("cmd") == "part"
+                               and m["talk"].get("room") == "#owner-created")
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "join", "target": "#owner-created"}})
+            viewer_voice.until(lambda m: "room +b ban" in m.get("error", {}).get("msg", ""))
+            mode_change(owner, "-b ^VIEWER$")
+            owner.until(lambda m: m.get("talk", {}).get("cmd") == "mode"
+                        and m["talk"].get("data") == "-b ^VIEWER$")
+            assert not query("SELECT pattern FROM room_chat_bans WHERE room='#owner-created'")
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "join", "target": "#owner-created"}})
+            viewer_voice.until(lambda m: m.get("talk", {}).get("cmd") == "join"
+                               and m["talk"].get("room") == "#owner-created")
+            # The operator grant survives leave/ban/rejoin until explicitly revoked.
+            assert query("SELECT operator FROM room_chat_members WHERE room='#owner-created' AND username='VIEWER'") == [(1,)]
+            owner.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "topic", "target": "#owner-created",
+                "data": "operator-protected topic"}})
+            owner.until(lambda m: m.get("talk", {}).get("cmd") == "topic"
+                        and m["talk"].get("topic") == "operator-protected topic")
+            mode_change(owner, "-o VIEWER")
+            owner.until(lambda m: m.get("talk", {}).get("cmd") == "mode"
+                        and m["talk"].get("data") == "-o VIEWER")
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "topic", "target": "#owner-created",
+                "data": "unauthorized topic"}})
+            viewer_voice.until(lambda m: "Only +o" in m.get("error", {}).get("msg", ""))
+            assert query("SELECT topic FROM rooms WHERE name='#owner-created'") == [("operator-protected topic",)]
+            print("PASS: persistent +b regex ban, self-ban prevention, JOIN/message/MODE/TOPIC gates")
             viewer_voice.socket.close()
             print("PASS: IRC +m/+v/+o room modes, separate voice/PTT grants, persistent room moderation")
 
