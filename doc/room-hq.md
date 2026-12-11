@@ -1,0 +1,48 @@
+# Room HQ mode (+H)
+
+`/mode #room +H` requests high-quality audio, and `-H` returns to
+ordinary quality. The mode is independent of `+m` moderation, `+v`
+voice privileges and all radio/SDR PTT grants. Room operators (`+o`)
+or staff may change it, on any joined ordinary, rig or SDR room.
+The preference is persisted in the room_chat_modes SQLite table.
+
+## Transport status
+
+**Ordinary voice rooms:** the existing end-to-end Opus relay can run 48 kHz
+mono, 20-ms packets, if every current participant explicitly advertises
+48-kHz capability and the room has at least 96 kbps of common usable
+bandwidth. Otherwise all clients stay on 16-kHz Opus. 48 kHz is a genuine
+native microphone capture stream; never upsample legacy 16-kHz speech
+to label it HQ. A room format change revokes microphone floors, resets
+encoder/decoder state and announces the reason. Subscribers must re-key.
+The server forwards each compressed Opus speaker track unchanged and does
+not use rig CAT/PTT.
+
+**Rig/SDR media:** `media.available` and `media.subscribed` announce
+`media.hq-requested` and `media.preferred-rates="48000 44100"`
+when `+H` is set. These are *desired* formats, not a claim about the
+current stream. The existing radio/SDR codec pipeline is still built
+around 16-kHz samples and therefore must not silently flip its fourcc or
+declare 48 kHz active. The remaining work is to add native-rate
+per-channel encoder/decoder profiles, negotiate client capabilities,
+switch the shared channel atomically with subscriber acknowledgments,
+and preserve the correct HQ mixer sample clock. Do not force a 48-kHz
+codec onto a 16-kHz source or an older client.
+
+**44.1 kHz input:** Opus supports 48 kHz, not 44.1 kHz; resample native
+44.1-kHz microphone input once at the capture boundary for Opus HQ.
+Lossless transport can preserve native 44.1 kHz in a future channel
+profile. Until then, a client configured to capture at 44.1 kHz only
+advertises legacy room voice support.
+
+## Acceptance tests
+
+1. `/mode #rig-room +H` persists after restart, does not affect rig PTT,
+   and broadcasts mode and media quality policy.
+2. Two HQ-capable voice peers negotiate 48-kHz Opus and hear each
+   other with independent per-speaker decoders at the HQ sink.
+3. Joining a 16-kHz-only peer triggers room-wide fallback and revokes PTT.
+   Leaving triggers upgrade, no stale audio frames survive.
+4. A 44.1-kHz capture configuration does not claim 48-kHz transport.
+5. Explicit 48-kHz radio/SDR capability/format switching is a separate
+   acceptance gate, not implemented merely by the `+H` flag.
