@@ -9,6 +9,16 @@
 #include <librustyaxe/core.h>
 #include <librrprotocol/rrprotocol.h>
 #include <rrserver/rig.compat.h>
+#include <rrserver/rig.registry.h>
+#include <rrserver/globalstate.h>
+
+extern struct GlobalState rig;
+
+/* Every broadcast CAT observation needs its owning rig room. A roomless
+ * multi-rig poll is dropped by the client for rig1+; worse, a default-rig
+ * client may mistake the unscoped reading for its own hardware. */
+static void rr_cat_scope_state(rr_cat_compat_t *adapter, dict *state);
+
 
 extern time_t now;
 
@@ -19,6 +29,16 @@ struct rr_cat_compat {
    time_t last_sent[MAX_VFOS];
    bool probed[MAX_VFOS];
 };
+static void rr_cat_scope_state(rr_cat_compat_t *adapter, dict *state) {
+   if (!adapter || !state || !rig.rigs) return;
+   const char *room = rr_rig_registry_room(rig.rigs, adapter->rig);
+   if (room && *room) {
+      dict_add(state, "cat.room", room);
+   } else {
+      Log(LOG_WARN, "rig.compat", "Cannot scope CAT observation to an initialized rig room");
+   }
+}
+
 
 static bool rr_cat_property_name(char *name, size_t len, rr_vfo_t vfo, const char *field) {
    if (vfo < VFO_A || vfo >= MAX_VFOS) {
@@ -73,6 +93,7 @@ static dict *rr_cat_build_state(rr_cat_compat_t *adapter, rr_vfo_t vfo) {
    bool ptt = adapter->ops.ptt_get ? adapter->ops.ptt_get(adapter->rig, vfo, adapter->ops.user) : false;
 
    dict_add(d, "msg.type", "cat");
+   rr_cat_scope_state(adapter, d);
    dict_add(d, "cat.state.vfo", vfo_name(vfo));
    dict_add_bool(d, "cat.state.active", vfo == active_vfo);
    rr_cat_property_state(adapter, vfo, d, RR_PROP_VFO_MODE, "mode");
@@ -123,6 +144,7 @@ static dict *rr_cat_build_initial_state(rr_cat_compat_t *adapter, rr_vfo_t vfo) 
    }
    bool ptt = adapter->ops.ptt_get ? adapter->ops.ptt_get(adapter->rig, vfo, adapter->ops.user) : false;
    dict_add(d, "msg.type", "cat");
+   rr_cat_scope_state(adapter, d);
    dict_add(d, "cat.state.vfo", vfo_name(vfo));
    dict_add_bool(d, "cat.state.active", vfo == active_vfo);
    rr_cat_property_state(adapter, vfo, d, RR_PROP_VFO_MODE, "mode");
