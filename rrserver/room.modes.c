@@ -15,6 +15,10 @@ static bool room_mode_tables(void) {
    if (!masterdb) {
       return false;
    }
+   static sqlite3 *initialized_database;
+   if (initialized_database == masterdb) {
+      return true;
+   }
    const char *sql =
       "CREATE TABLE IF NOT EXISTS room_chat_modes ("
       " room TEXT PRIMARY KEY COLLATE NOCASE,"
@@ -26,7 +30,11 @@ static bool room_mode_tables(void) {
       " voice INTEGER NOT NULL DEFAULT 0 CHECK(voice IN (0,1)),"
       " operator INTEGER NOT NULL DEFAULT 0 CHECK(operator IN (0,1)),"
       " PRIMARY KEY(room,username,home))";
-   return sqlite3_exec(masterdb, sql, NULL, NULL, NULL) == SQLITE_OK;
+   if (sqlite3_exec(masterdb, sql, NULL, NULL, NULL) != SQLITE_OK) {
+      return false;
+   }
+   initialized_database = masterdb;
+   return true;
 #else
    return false;
 #endif
