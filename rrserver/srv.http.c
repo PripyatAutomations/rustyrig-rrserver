@@ -985,7 +985,7 @@ static bool roomvoice_media_frame(rrconn_t *sender, const struct rr_binframe *fr
        frame->hdr.direction != RR_BINFRAME_DIR_TX || frame->hdr.vfo != RR_BINFRAME_VFO_NA ||
        frame->hdr.rig != RR_BINFRAME_RIG_NA || frame->hdr.stream < RR_ROOMVOICE_STREAM_FIRST ||
        frame->hdr.stream >= RR_ROOMVOICE_STREAM_FIRST + RR_ROOMVOICE_ROOMS ||
-       !frame->len || frame->len > 4096) {
+       !frame->len || frame->len > 4095) {
       return false;
    }
    unsigned index = frame->hdr.stream - RR_ROOMVOICE_STREAM_FIRST;
