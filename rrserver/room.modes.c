@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
+#include <regex.h>
 #include <sqlite3.h>
 #include <librustyaxe/core.h>
 #include <librrprotocol/rrprotocol.h>
@@ -30,7 +31,11 @@ static bool room_mode_tables(void) {
       " home TEXT NOT NULL DEFAULT '' COLLATE NOCASE,"
       " voice INTEGER NOT NULL DEFAULT 0 CHECK(voice IN (0,1)),"
       " operator INTEGER NOT NULL DEFAULT 0 CHECK(operator IN (0,1)),"
-      " PRIMARY KEY(room,username,home))";
+      " PRIMARY KEY(room,username,home))"
+      "; CREATE TABLE IF NOT EXISTS room_chat_bans ("
+      " room TEXT NOT NULL COLLATE NOCASE,"
+      " pattern TEXT NOT NULL,"
+      " PRIMARY KEY(room,pattern))";
    if (sqlite3_exec(masterdb, sql, NULL, NULL, NULL) != SQLITE_OK) {
       return false;
    }
@@ -83,6 +88,44 @@ static bool member_mode(const char *room, rrconn_t *client, bool want_operator) 
    return false;
 #endif
 }
+/* Match stable authenticated account names, not display nicknames. */
+bool rrserver_room_banned(const char *room, rrconn_t *client) {
+#ifdef USE_SQLITE
+   if (!room || !client || !client->user || !client->user->name ||
+       !room_mode_tables()) {
+      return false;
+   }
+   sqlite3_stmt *stmt = NULL;
+   bool banned = false;
+   if (sqlite3_prepare_v2(masterdb,
+       "SELECT pattern FROM room_chat_bans WHERE room=?", -1,
+       &stmt, NULL) != SQLITE_OK) {
+      return false;
+   }
+   sqlite3_bind_text(stmt, 1, room, -1, SQLITE_TRANSIENT);
+   while (!banned && sqlite3_step(stmt) == SQLITE_ROW) {
+      const char *pattern = (const char *)sqlite3_column_text(stmt, 0);
+      regex_t expression;
+      if (pattern && regcomp(&expression, pattern,
+                             REG_EXTENDED | REG_NOSUB | REG_ICASE) == 0) {
+         banned = regexec(&expression, client->user->name, 0, NULL, 0) == 0;
+         regfree(&expression);
+      }
+   }
+   sqlite3_finalize(stmt);
+   return banned;
+#else
+   (void)room; (void)client;
+   return false;
+#endif
+}
+bool rrserver_room_operator(const char *room, rrconn_t *client) {
+   return client && client->authenticated && client->user &&
+          !rrserver_room_banned(room, client) &&
+          ((client->user->uid >= 0 &&
+            has_priv(client->user->uid, "admin|owner")) ||
+           member_mode(room, client, true));
+}
 bool rrserver_room_moderated(const char *room) {
 #ifdef USE_SQLITE
    if (!room || !room_mode_tables()) {
@@ -126,7 +169,8 @@ bool rrserver_room_may_speak(const char *room, rrconn_t *client) {
    }
    /* Only membership in an ordinary chat room is relevant here.
     * No rig TX or PTT permission is inspected. */
-   if (!ws_client_in_room(client, room)) {
+   if (rrserver_room_banned(room, client) ||
+       !ws_client_in_room(client, room)) {
       return false;
    }
    if (!rrserver_room_moderated(room)) {
@@ -140,7 +184,8 @@ bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
                                char mode, bool enabled, const char *subject) {
 #ifdef USE_SQLITE
    if (!room || !ws_room_name_valid(room) || !actor || !actor->user ||
-       !ws_client_in_room(actor, room) || !room_mode_tables()) {
+       !ws_client_in_room(actor, room) || !room_mode_tables() ||
+       rrserver_room_banned(room, actor)) {
       return false;
    }
    bool staff = actor->user->uid >= 0 && has_priv(actor->user->uid, "admin|owner");
@@ -163,6 +208,24 @@ bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
             "ON CONFLICT(room) DO UPDATE SET hq=excluded.hq" :
             "INSERT INTO room_chat_modes(room,moderated) VALUES(?,?) "
             "ON CONFLICT(room) DO UPDATE SET moderated=excluded.moderated";
+   } else if (mode == 'b') {
+      if (!subject || !*subject || strlen(subject) > 96 ||
+          strpbrk(subject, "\r\n")) {
+         return false;
+      }
+      regex_t expression;
+      if (regcomp(&expression, subject,
+                  REG_EXTENDED | REG_NOSUB | REG_ICASE) != 0) {
+         return false;
+      }
+      bool self_ban = regexec(&expression, actor->user->name, 0, NULL, 0) == 0;
+      regfree(&expression);
+      if (self_ban) {
+         return false;
+      }
+      sql = enabled ?
+          "INSERT OR IGNORE INTO room_chat_bans(room,pattern) VALUES(?,?)" :
+          "DELETE FROM room_chat_bans WHERE room=? AND pattern=?";
    } else if (mode == 'v' || mode == 'o') {
       if (!subject || !*subject || strlen(subject) > 96 ||
           strpbrk(subject, " \t\r\n,;")) {
@@ -191,6 +254,8 @@ bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
       sqlite3_bind_text(stmt, 1, room, -1, SQLITE_TRANSIENT);
       if (mode == 'm' || mode == 'H') {
          sqlite3_bind_int(stmt, 2, enabled);
+      } else if (mode == 'b') {
+         sqlite3_bind_text(stmt, 2, subject, -1, SQLITE_TRANSIENT);
       } else {
          /* This first interface grants users of the current local site.
           * Remote grants require an explicit home identity, never a guess. */
@@ -278,6 +343,20 @@ void rrserver_room_mode_describe(const char *room, rrconn_t *client) {
       if (sqlite3_column_int(stmt, 3)) {
          snprintf(mode, sizeof(mode), "+o %s", identity);
          room_mode_send(client, room, mode);
+      }
+   }
+   sqlite3_finalize(stmt);
+   if (sqlite3_prepare_v2(masterdb,
+       "SELECT pattern FROM room_chat_bans WHERE room=? ORDER BY pattern",
+       -1, &stmt, NULL) == SQLITE_OK) {
+      sqlite3_bind_text(stmt, 1, room, -1, SQLITE_TRANSIENT);
+      while (sqlite3_step(stmt) == SQLITE_ROW) {
+         const char *pattern = (const char *)sqlite3_column_text(stmt, 0);
+         if (pattern) {
+            char entry[104];
+            snprintf(entry, sizeof(entry), "+b %s", pattern);
+            room_mode_send(client, room, entry);
+         }
       }
    }
    sqlite3_finalize(stmt);
