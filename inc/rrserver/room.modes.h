@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#ifndef RRSERVER_ROOM_MODES_H
+#define RRSERVER_ROOM_MODES_H
+#include <stdbool.h>
+#include <librrprotocol/rrprotocol.h>
+/* Ordinary-room moderation is independent of rig CAT/PTT permissions.
+ * +m restricts speech/chat; +v grants voice; +o grants room operator.
+ * Identity is username AND verified home node for mesh users. */
+bool rrserver_room_moderated(const char *room);
+bool rrserver_room_may_speak(const char *room, rrconn_t *client);
+bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
+                               char mode, bool enabled, const char *subject);
+void rrserver_room_mode_describe(const char *room, rrconn_t *client);
+#endif
