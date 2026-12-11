@@ -2295,6 +2295,10 @@ void rr_relay_refresh_catalog(void) {
    rr_relay_catalog_dirty = false;
 }
 
+/* Signed visibility applies to every client directory view; server-side
+ * mesh routing deliberately retains server-only room descriptors. */
+static bool catalog_client_visible(const dict *descriptor);
+
 /* Return an owned listing of rooms advertised by remote nodes. */
 char *rrserver_relay_remote_rooms(void) {
    GString *text = g_string_new("");
@@ -2408,10 +2412,6 @@ static void list_safe_label(GString *out, const char *text, size_t limit) {
       n++;
    }
 }
-/* Directory views must honor signed catalog visibility, not merely
- * inventory views. Remote server-only rooms stay routable over mesh. */
-static bool catalog_client_visible(const dict *descriptor);
-
 static GPtrArray *list_rooms_for_owner(const char *owner) {
    GPtrArray *rows = g_ptr_array_new_with_free_func(g_free);
    for (struct catalog *c = rr_relay_catalogs; c; c = c->next) {
