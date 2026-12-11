@@ -733,9 +733,11 @@ static void roomvoice_recompute(unsigned index, const char *reason) {
       return;
    }
    common[count++] = (rr_room_voice_peer_t){.codecs = configured, .bandwidth_kbps = room->ceiling_kbps ? room->ceiling_kbps : 8192};
+   bool all_hq = true;
    for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
       rr_roomvoice_peer *peer = &roomvoice_peers[i];
       if (peer->client && peer->room_index == index && roomvoice_peer_live(peer)) {
+         all_hq &= peer->hq_capable;
          common[count++] = (rr_room_voice_peer_t){
             .codecs = peer->codecs, .bandwidth_kbps = peer->bandwidth_kbps
          };
@@ -751,12 +753,18 @@ static void roomvoice_recompute(unsigned index, const char *reason) {
       roomvoice_broadcast(index, "changed", "No mutually supported compressed codec; voice muted");
       return;
    }
-   if (selection.changed || room->bandwidth_kbps != selection.bandwidth_kbps) {
-      /* An unchanged codec may still require a different encoder bitrate.
+   unsigned rate = rrserver_room_high_quality(room->room) &&
+                   all_hq && !strcmp(selection.codec, "opus") &&
+                   selection.bandwidth_kbps >= 96 ? 48000u : 16000u;
+   if (selection.changed || room->bandwidth_kbps != selection.bandwidth_kbps ||
+       room->sample_rate != rate) {
+      /* A codec, clock, or bitrate change invalidates all old frames.
+       * Reset room PTT before advertising the new common format. */
        * Reset room PTT before advertising the new common bandwidth. */
       roomvoice_floor_reset(index);
       memcpy(room->codec, selection.codec, sizeof(room->codec));
       room->bandwidth_kbps = selection.bandwidth_kbps;
+      room->sample_rate = rate;
       roomvoice_broadcast(index, "changed", reason ? reason : "Room codec or bandwidth changed");
    }
 }
@@ -907,7 +915,10 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
       snprintf(membership->session, sizeof(membership->session), "%s", client->token);
       snprintf(membership->codecs, sizeof(membership->codecs), "%s", codecs);
       membership->bandwidth_kbps = kbps;
-      roomvoice_recompute(index, "Participant joined; voice codec changed");
+      /* Legacy clients never opt into 48 kHz, so joining one safely
+       * renegotiates the room back to the 16 kHz Opus clock. */
+      membership->hq_capable = dict_get_bool(request, "roomvoice.hq-capable", false);
+      roomvoice_recompute(index, "Participant joined; voice format renegotiated");
       roomvoice_notify(client, &roomvoice_rooms[index], index, "joined", NULL);
       return true;
    }
