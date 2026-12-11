@@ -418,6 +418,13 @@ bool rr_relay_permitted_message(dict *d) {
       return !strcmp(op, "slices-list") || !strcmp(op, "request-slice") || !strcmp(op, "tune");
    }
 
+   if (!strcmp(family, "roomvoice")) {
+      const char *op = dict_get(d, "roomvoice.cmd", "");
+      return !strcmp(op, "join") || !strcmp(op, "leave") ||
+             !strcmp(op, "talk") || !strcmp(op, "status") ||
+             !strcmp(op, "frame");
+   }
+
    if (!strcmp(family, "media")) {
       const char *cmd = dict_get(d, "media.cmd", "");
 
