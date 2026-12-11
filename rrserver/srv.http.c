@@ -768,6 +768,18 @@ static void roomvoice_recompute(unsigned index, const char *reason) {
       roomvoice_broadcast(index, "changed", reason ? reason : "Room codec or bandwidth changed");
    }
 }
+/* A +H/-H transition must renegotiate active listeners, not only the
+ * catalog. Never preserve a keyed microphone across a sample-clock change. */
+void rrserver_roomvoice_mode_changed(const char *name) {
+   if (!name) return;
+   for (unsigned i = 0; i < RR_ROOMVOICE_ROOMS; ++i) {
+      if (roomvoice_rooms[i].room[0] &&
+          !strcasecmp(roomvoice_rooms[i].room, name)) {
+         roomvoice_recompute(i, "Room +H audio quality preference changed");
+         roomvoice_broadcast(i, "status", "Room audio quality policy updated");
+      }
+   }
+}
 static void roomvoice_cleanup(void) {
    bool dirty[RR_ROOMVOICE_ROOMS] = {0};
    for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
