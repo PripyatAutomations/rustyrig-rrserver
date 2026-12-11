@@ -1628,7 +1628,9 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
             dict_add(changed, "talk.room", requested);
             dict_add(changed, "talk.data", data);
             dict_add(changed, "talk.user", cptr->chatname);
-            ws_send_dict(NULL, cptr, changed, WEBSOCKET_OP_TEXT);
+            /* Room mode changes belong to the room, not just the operator:
+             * clients must see +H transitions as well as +m/+v/+o. */
+            ws_broadcast_room_dict(NULL, changed, room_canonical(requested));
             dict_free(changed);
          }
          return true;
