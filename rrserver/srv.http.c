@@ -30,6 +30,7 @@
 #include <librrprotocol/traffic.h>
 #include <librrprotocol/media.health.h>
 #include <librrprotocol/codecneg.h>
+#include <librustyrig/audio.graph.h>
 #include <librrprotocol/wire.h>
 #include <librrprotocol/wire-version.h>
 #include <librrprotocol/ws.serial.h>
@@ -542,7 +543,46 @@ typedef struct {
    uint64_t frame_window;
    unsigned frame_count;
    size_t window_bytes;
+   rr_audio_graph_t *graph; /* Live clone of the room-voice graph template. */
+   unsigned max_speakers, frame_rate_limit, ceiling_kbps;
 } rr_roomvoice_room;
+/* Immutable per-room clone of a transparent compressed-voice routing
+ * topology: source -> mixer -> broadcast. Clients mix the separately
+ * identified decoded streams so the server can skip transcoding. */
+static bool roomvoice_graph_clone(rr_roomvoice_room *room) {
+   if (!room || room->graph) {
+      return false;
+   }
+   rr_audio_graph_t *graph = rr_audio_graph_new();
+   if (!graph) {
+      return false;
+   }
+   bool valid = rr_audio_graph_add_node(graph, "roomvoice.source", RR_AG_SOURCE) &&
+                rr_audio_graph_add_node(graph, "roomvoice.mixer", RR_AG_MIXER) &&
+                rr_audio_graph_add_node(graph, "roomvoice.broadcast", RR_AG_SINK) &&
+                rr_audio_graph_add_link(graph, "roomvoice.source", "roomvoice.mixer", RR_AG_NORMAL) &&
+                rr_audio_graph_add_link(graph, "roomvoice.mixer", "roomvoice.broadcast", RR_AG_NORMAL);
+   if (!valid) {
+      rr_audio_graph_free(graph);
+      return false;
+   }
+   rr_audio_graph_set_health(graph, "roomvoice.source", RR_AG_HEALTHY);
+   rr_audio_graph_set_health(graph, "roomvoice.mixer", RR_AG_HEALTHY);
+   room->graph = graph;
+   int sources = cfg_get_int("roomvoice.template.max-speakers", 4);
+   int rate = cfg_get_int("roomvoice.template.frames-per-second", 64);
+   int ceiling = cfg_get_int("roomvoice.template.bandwidth-ceiling-kbps", 8192);
+   room->max_speakers = sources >= 1 && sources <= 16 ? (unsigned)sources : 4;
+   room->frame_rate_limit = rate >= 10 && rate <= 100 ? (unsigned)rate : 64;
+   room->ceiling_kbps = ceiling >= 24 && ceiling <= 8192 ? (unsigned)ceiling : 8192;
+   return true;
+}
+static void roomvoice_graph_destroy(rr_roomvoice_room *room) {
+   if (room && room->graph) {
+      rr_audio_graph_free(room->graph);
+      room->graph = NULL;
+   }
+}
 static rr_roomvoice_peer roomvoice_peers[RR_ROOMVOICE_PEERS];
 static rr_roomvoice_room roomvoice_rooms[RR_ROOMVOICE_ROOMS];
 
@@ -584,9 +624,8 @@ static unsigned roomvoice_active_count(unsigned index) {
    }
    return count;
 }
-static unsigned roomvoice_max_speakers(void) {
-   int requested = cfg_get_int("roomvoice.max-speakers", 4);
-   return (unsigned)(requested >= 1 && requested <= 16 ? requested : 4);
+static unsigned roomvoice_max_speakers(const rr_roomvoice_room *room) {
+   return room && room->max_speakers ? room->max_speakers : 4;
 }
 static void roomvoice_floor_reset(unsigned index) {
    for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
