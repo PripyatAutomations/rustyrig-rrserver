@@ -6,6 +6,26 @@ voice privileges and all radio/SDR PTT grants. Room operators (`+o`)
 or staff may change it, on any joined ordinary, rig or SDR room.
 The preference is persisted in the room_chat_modes SQLite table.
 
+## IRC-like modes on every room
+
+Room modes are persistent and available to **ordinary, rig, and SDR rooms**
+under the same room-owned policy. They never grant radio CAT/PTT, KEY,
+transmitter, serial, or SDR hardware permissions:
+
+| Mode | Meaning |
+| --- | --- |
+| `+m / -m` | Moderate/unmoderate room text chat and room-only voice. When moderated, speaking requires `+v`, `+o`, or server staff. |
+| `+v USER / -v USER` | Grant/revoke the named member's room voice privilege; this is not a rig PTT grant. Supports the verified `USER@home-site` identity. |
+| `+o USER / -o USER` | Grant/revoke room operator. Operators can change `+m`, `+H`, and `+v`; only server staff can appoint/revoke operators. |
+| `+H / -H` | Prefer HQ audio/return to normal audio. Does not change the speaker or operator permissions. |
+
+Room membership is required before changing modes. Mode changes are
+broadcast to the joined room and audited. If `+m`, `-v`, or `-o`
+revokes an already-keyed voice member's right to speak, the server
+releases that microphone immediately and notifies listeners. Rig/SDR
+rooms retain their separate radio authorization; enabling `+v` there
+does not magically enable chat-room microphone transport in those rooms.
+
 ## Transport status
 
 **Ordinary voice rooms:** the existing end-to-end Opus relay can run 48 kHz
