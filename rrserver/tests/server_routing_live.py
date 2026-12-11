@@ -234,12 +234,12 @@ enabled=false
             action(owner, "rig-backend-stage",
                    "[backend]\nalias=rig1\ntype=internal\nvfos=A\ntx_enabled=false\n")
             hot = result(owner, "server-audio-routing", "backend-staged")
-            assert hot["alias"] == "rig1" and hot["new_rig"] == "true", hot
-            assert hot["live"] == "true" and hot["restart_required"] == "false", hot
-            assert hot["media_ready"] == "true", hot
+            assert hot["alias"] == "rig1" and str(hot["new_rig"]).lower() == "true", hot
+            assert str(hot["live"]).lower() == "true" and str(hot["restart_required"]).lower() == "false", hot
+            assert str(hot["media_ready"]).lower() == "true", hot
             # New chains share the existing default page; page IDs are not
             # equal to rig counts. A separate page is optional.
-            assert hot["graph_ready"] == "true" and int(hot["page"]) >= 1, hot
+            assert str(hot["graph_ready"]).lower() == "true" and int(hot["page"]) >= 1, hot
             # Confirm the newly registered channels can be discovered over
             # the real media protocol (not only the admin result booleans).
             owner.send({"msg": {"type": "media"}, "media": {"cmd": "list"}})
