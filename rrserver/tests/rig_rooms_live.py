@@ -56,7 +56,7 @@ net.mqtt-client.enabled=false
 atu.max=0
 quota.enforce=false
 chat.replay-lines=0
-codecs.allowed=pc16
+codecs.allowed=pc16 opus
 [rig:rig0]
 backend=internal
 vfos=A B
@@ -360,6 +360,67 @@ enabled=false
             owner.send({"msg": {"type": "talk"}, "talk": {"cmd": "room", "data": "add #owner-created"}})
             owner.until(lambda m: "#owner-created added" in m.get("notice", {}).get("msg", ""))
             assert query("SELECT username FROM audit_log WHERE event_type='room.created' AND details='#owner-created'") == [("OWNER",)]
+            # Ordinary-room voice is independent of rig PTT. The server
+            # forwards compressed Opus unmodified, with a distinct speaker
+            # slot for each simultaneous microphone and no sender echo.
+            for sock in (client, owner):
+                sock.send({"msg": {"type": "talk"}, "talk":
+                    {"cmd": "join", "target": "#owner-created"}})
+                sock.until(lambda m: m.get("talk", {}).get("cmd") == "join"
+                           and m["talk"].get("room") == "#owner-created")
+            for sock in (owner, client):
+                sock.send({"msg": {"type": "roomvoice"}, "roomvoice": {
+                    "cmd": "join", "room": "#owner-created",
+                    "codecs": "opus", "bandwidth-kbps": 128}})
+                joined_voice = sock.until(lambda m:
+                    m.get("roomvoice", {}).get("cmd") == "joined")
+                assert joined_voice["roomvoice"]["codec"] == "opus", joined_voice
+                assert 128 <= joined_voice["roomvoice"]["stream"] < 160
+                if sock is owner:
+                    room_stream = joined_voice["roomvoice"]["stream"]
+                else:
+                    assert joined_voice["roomvoice"]["stream"] == room_stream
+            def voice_packet(stream, seq, body):
+                header = struct.pack("!2sBB4sBBBBIIQ", b"RR", 2, 1,
+                                     b"opus", 1, 255, 255, stream,
+                                     seq, len(body), 0)
+                assert len(header) == 28
+                return header + body
+            ptt_before = query("SELECT COUNT(*) FROM ptt_log")[0][0]
+            for sock in (client, owner):
+                sock.send({"msg": {"type": "roomvoice"}, "roomvoice":
+                    {"cmd": "talk", "room": "#owner-created", "talk": True}})
+                sock.until(lambda m: m.get("roomvoice", {}).get("cmd") == "status"
+                           and m["roomvoice"].get("talk") is True)
+            sample_one, sample_two = b"\\xf8\\x11\\x22", b"\\xf8\\x33\\x44"
+            client.send_payload(voice_packet(room_stream, 3, sample_one))
+            opcode, rx = owner.until_frame(lambda op, pkt: op == 2
+                and len(pkt) >= 32 and pkt[:2] == b"RR"
+                and pkt[11] == room_stream and pkt[8] == 0)
+            first_slot = rx[28]
+            assert 1 <= first_slot <= 128 and rx[29:] == sample_one
+            owner.send_payload(voice_packet(room_stream, 4, sample_two))
+            opcode, rx = client.until_frame(lambda op, pkt: op == 2
+                and len(pkt) >= 32 and pkt[:2] == b"RR"
+                and pkt[11] == room_stream and pkt[8] == 0)
+            second_slot = rx[28]
+            assert 1 <= second_slot <= 128 and second_slot != first_slot
+            assert rx[29:] == sample_two
+            assert query("SELECT COUNT(*) FROM ptt_log")[0][0] == ptt_before
+            client.send({"msg": {"type": "roomvoice"}, "roomvoice":
+                {"cmd": "leave", "room": "#owner-created"}})
+            client.until(lambda m: m.get("roomvoice", {}).get("cmd") == "left")
+            departed = owner.until(lambda m:
+                m.get("roomvoice", {}).get("cmd") == "speaker-left")
+            assert departed["roomvoice"]["speaker"] == first_slot
+            owner.send({"msg": {"type": "roomvoice"}, "roomvoice":
+                {"cmd": "leave", "room": "#owner-created"}})
+            owner.until(lambda m: m.get("roomvoice", {}).get("cmd") == "left")
+            client.send({"msg": {"type": "roomvoice"}, "roomvoice": {
+                "cmd": "join", "room": "#roomtest-rig0", "codecs": "opus",
+                "bandwidth-kbps": 128}})
+            client.until(lambda m: "non-rig" in m.get("error", {}).get("msg", ""))
+            print("PASS: simultaneous compressed room talkers, isolated speaker slots, no rig PTT and cleanup")
             # Account changes take effect immediately, independent of cached flags.
             def owner_privileges(privileges):
                 owner.send({"msg": {"type": "talk"}, "talk": {"cmd": "user", "data": "privs VIEWER set " + privileges}})
