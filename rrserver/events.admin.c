@@ -33,6 +33,7 @@
 #include <rrserver/backend.h>
 #include <rrserver/rig.properties.h>
 #include <rrserver/rig.rooms.h>
+#include <rrserver/room.modes.h>
 #include <rrserver/rig.vfo.h>
 #include <rrserver/rig.registry.h>
 #include <rrserver/cfg.rig.h>
@@ -1459,6 +1460,8 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
     * registry/worker lifecycle. The remote editor never reloads rrserver's
     * whole module registry, other rigs, or the server-wide media graph. */
    rr_server_rig_t *current_rig = rig.rigs ? rr_rig_registry_find_alias(rig.rigs, alias) : NULL;
+   const char *previous_key = rr_rig_config_get(alias, "room-key");
+   const bool key_previously_set = previous_key && *previous_key;
    if (create_only && current_rig) {
       admin_backend_stage_failed(client, "Rig alias already exists. Choose an unused name or configure the existing rig.");
       goto backend_done;
@@ -1606,6 +1609,32 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
          }
       }
       const gboolean active = restarted || live_added;
+      if (active) {
+         /* Re-seal the public +k indicator without serializing its value.
+          * Joined clients get a new private MODE snapshot so the UI can
+          * update its +k badge after an owner changes backend properties. */
+         rr_relay_catalog_dirty = true;
+         const char *new_key = rr_rig_config_get(alias, "room-key");
+         const bool key_now_set = new_key && *new_key;
+         if (key_now_set != key_previously_set) {
+            char *room_list = db_room_list(masterdb), *save = NULL;
+            for (char *room = room_list ? strtok_r(room_list, " ", &save) : NULL;
+                 room; room = strtok_r(NULL, " ", &save)) {
+               rr_server_rig_t *affected = rrserver_rig_for_room(room);
+               if (!affected ||
+                   g_strcmp0(rr_rig_registry_alias(rig.rigs, affected), alias)) {
+                  continue;
+               }
+               for (rrconn_t *session = http_client_list;
+                    session; session = session->next) {
+                  if (session->authenticated && ws_client_in_room(session, room)) {
+                     rrserver_room_mode_describe(room, session);
+                  }
+               }
+            }
+            free(room_list);
+         }
+      }
       if (!active || (newly_added && (!media_ready || !graph_ready || !audio_ready)))
          Log(LOG_WARN,"admin.backend",
              "Rig %s backend=%s saved but incomplete: live=%s media=%s graph=%s pcm=%s; inspect backend, routing and audio.device logs",
