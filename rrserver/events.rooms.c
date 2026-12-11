@@ -187,6 +187,17 @@ static void rrserver_handle_room_topic(const char *event, const char *data, rrco
       return;
    }
 
+   /* Authorization is repeated here because internal event callers must
+    * not bypass the chat command's room operator gate. */
+   if (!cptr || !rrserver_room_operator(room, cptr) ||
+       rrserver_room_banned(room, cptr) ||
+       (!ws_client_in_room(cptr, room) &&
+        !has_priv(cptr->user->uid, "admin|owner"))) {
+      rrserver_send_target_error(cptr, room,
+         "Only +o or admin/owner users may change the room topic");
+      dict_free(d);
+      return;
+   }
    if (!db_room_set_topic(masterdb, room, topic)) {
       rrserver_send_target_error(cptr, room, "Unable to set topic for room %s", room);
       dict_free(d);
@@ -565,6 +576,11 @@ static void rrserver_room_join_check(const char *event, const void *data, size_t
    if (!db_room_status(masterdb, check->room, &exists, &deleted)) {
       Log(LOG_WARN, "room", "JOIN %s denied: unable to read room status: %s", check->room, sqlite3_errmsg(masterdb));
       rrserver_send_target_error(client, check->room, "JOIN refused: server room database unavailable");
+      check->allowed = false;
+   } else if (rrserver_room_banned(check->room, client)) {
+      Log(LOG_AUDIT, "room", "JOIN %s denied: username matches persistent +b", check->room);
+      rrserver_send_target_error(client, check->room,
+          "JOIN denied: your account matches a room +b ban");
       check->allowed = false;
    } else if (deleted) {
       Log(LOG_WARN, "room", "JOIN %s denied: room is banned (deleted tombstone)", check->room);
