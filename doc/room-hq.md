@@ -20,7 +20,14 @@ transmitter, serial, or SDR hardware permissions:
 | `+H / -H` | Prefer HQ audio/return to normal audio. Does not change the speaker or operator permissions. |
 
 Room membership is required before changing modes. Mode changes are
-broadcast to the joined room and audited. If `+m`, `-v`, or `-o`
+broadcast to the joined room and audited. The `+m` and `+H` room flags
+and all `+v`/`+o` member grants are **persistent SQLite state**; JOIN,
+PART, disconnect, and ordinary server restart do not revoke them.
+Every JOIN and explicit `/mode #room` query replays the stored flags
+and the member grants, including those of users who are currently offline.
+Use explicit `-m`, `-H`, `-v USER`, and `-o USER` to revoke modes.
+The grants remain tied to the verified `username@home-site` identity
+across sessions, not a temporary connection or nickname slot. If `+m`, `-v`, or `-o`
 revokes an already-keyed voice member's right to speak, the server
 releases that microphone immediately and notifies listeners. Rig/SDR
 rooms retain their separate radio authorization; enabling `+v` there
