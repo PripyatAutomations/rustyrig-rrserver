@@ -1499,6 +1499,22 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
                dict_add(d, "talk.session", c->client->token);
             }
 
+            if (!strcmp(dict_get(d, "msg.type", ""), "roomvoice")) {
+               const char *voice_room = dict_get(d, "roomvoice.room", "");
+               const char *voice_cmd = dict_get(d, "roomvoice.cmd", "");
+               struct catalog *authority = rr_relay_room_catalog(voice_room);
+               if (!authority || strcmp(authority->owner, origin) ||
+                   !ws_client_in_room(c->client, voice_room)) {
+                  break; /* Never accept voice from a different room owner. */
+               }
+               if (!strcmp(voice_cmd, "joined")) {
+                  rrserver_relay_roomvoice_mapping(c->client, origin, voice_room,
+                                                   dict_get_uint(d, "roomvoice.stream", 0), false);
+               } else if (!strcmp(voice_cmd, "left")) {
+                  rrserver_relay_roomvoice_mapping(c->client, NULL, NULL, 0, true);
+               }
+            }
+
             if (!strcmp(dict_get(d, "msg.type", ""), "media")) {
                const char *media_cmd = dict_get(d, "media.cmd", "");
                struct relay_media *m = rr_relay_media_map(c->client, dict_get(d, "media.chan-uuid", ""), !strcmp(media_cmd, "available"));
