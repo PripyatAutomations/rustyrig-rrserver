@@ -180,7 +180,12 @@ bool rrserver_relay_roomvoice_incoming(rrconn_t *client,
          dict_add_ulong(message, "relay.deadline", time(NULL) + 2);
          if (!rr_relay_packet(entry->owner, "request", origin->id,
                               client->user->name, message)) {
-            Log(LOG_WARN, "roomvoice.mesh", "Room voice frame relay unavailable for %s", entry->room);
+            static uint64_t last_failure_log;
+            if (!last_failure_log || at - last_failure_log >= 5000000u) {
+               Log(LOG_WARN, "roomvoice.mesh",
+                   "Dropping room voice frames: authenticated relay to %s unavailable", entry->room);
+               last_failure_log = at;
+            }
          }
       }
       dict_free(message);
