@@ -17,12 +17,12 @@ chmod +x "$work/pkg-config"
 jq '.backend.hamlib = false' config/radio.config.json > "$work/disabled.json"
 jq '.backend.hamlib = true' config/radio.config.json > "$work/enabled.json"
 status_rule='optional-status:;@echo $(OPTIONAL_MAKE_FLAGS) $(OPTIONAL_DH_EXCLUDES)'
-# A disabled SDK must not prevent native or Debian builds, even with old binaries.
+# Native builds follow JSON; Debian packaging uses an explicit no-hamlib build profile.
 result=$(make --no-print-directory -s CF="$work/disabled.json" PKG_CONFIG="$work/pkg-config" --eval "$status_rule" optional-status)
 [[ $result == *USE_HAMLIB=false* && $result == *-Nrustyrig-server-hamlib* ]]
-plan=$(make --no-print-directory -sf debian/rules -n binary CF="$work/disabled.json" PKG_CONFIG="$work/pkg-config")
+plan=$(make --no-print-directory -sf debian/rules -n binary CF="$work/disabled.json" PKG_CONFIG="$work/pkg-config" DEB_BUILD_PROFILES=pkg.rustyrig.no-hamlib)
 [[ $plan == *'dh binary -Nrustyrig-server-hamlib'* ]]
-plan=$(make --no-print-directory -sf debian/rules -n override_dh_auto_install CF="$work/disabled.json" PKG_CONFIG="$work/pkg-config")
+plan=$(make --no-print-directory -sf debian/rules -n override_dh_auto_install CF="$work/disabled.json" PKG_CONFIG="$work/pkg-config" DEB_BUILD_PROFILES=pkg.rustyrig.no-hamlib)
 [[ $plan != *'install -Dm755 bin/rrserver-hamlib.so'* ]]
 [[ $plan != *'install -Dm755 bin/rrhamlib '* ]]
 # An enabled module missing its SDK must stop before either build starts.
