@@ -10,6 +10,14 @@ bool rrserver_relay_proxy_tx_active(rrconn_t *client, const char *room, uint64_t
 bool rrserver_relay_media_valid(rrconn_t *client, const char *uuid, unsigned stream);
 /* Never instantiate a local voice graph for an authoritative remote room. */
 bool rrserver_relay_room_is_remote(const char *room);
+/* Mesh room voice: a local client's negotiated stream is bound to its
+ * authenticated remote room owner and revoked on PART/disconnect. */
+void rrserver_relay_roomvoice_mapping(rrconn_t *client, const char *owner,
+                                      const char *room, unsigned stream, bool remove);
+bool rrserver_relay_roomvoice_incoming(rrconn_t *client,
+                                      const void *frame, size_t bytes, unsigned stream);
+bool rrserver_relay_remote_session_live(rrconn_t *client);
+
 /* Borrowed user home-site name (UUID fallback for an unknown remote catalog). */
 const char *rrserver_relay_client_server(const rrconn_t *client);
 /* Owner-only authorization for authenticated remote file principals. */
