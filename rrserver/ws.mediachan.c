@@ -36,6 +36,7 @@
 #include <librrprotocol/server.events.h>
 #include <librrprotocol/ws.mediachan.h>
 #include <rrserver/bridge.manager.h>
+#include <rrserver/room.modes.h>
 
 extern time_t now;
 
@@ -482,6 +483,12 @@ bool media_send_available(rrconn_t *cptr, struct rr_mediachan *cp) {
       }
    }
 
+   if (cp->subsystem == RR_BINFRAME_SUBSYS_AUDIO && cp->room[0]) {
+      /* A preference only: do not mislabel the active wire sample rate. */
+      bool hq = rrserver_room_high_quality(cp->room);
+      dict_add_bool(d, "media.hq-requested", hq);
+      if (hq) dict_add(d, "media.preferred-rates", "48000 44100");
+   }
    if (cp->codec[0] != '\0') {
       dict_add(d, "media.codec", cp->codec);
    }
@@ -977,6 +984,11 @@ bool ws_handle_mediachan_msg(rrconn_t *cptr, dict *d) {
       dict_add_ulong(sub, "media.rig", cp->rig);
       dict_add_ulong(sub, "media.ts", now);
 
+      if (cp->subsystem == RR_BINFRAME_SUBSYS_AUDIO && cp->room[0]) {
+         bool hq = rrserver_room_high_quality(cp->room);
+         dict_add_bool(sub, "media.hq-requested", hq);
+         if (hq) dict_add(sub, "media.preferred-rates", "48000 44100");
+      }
       if (cp->codec[0] != '\0') {
          dict_add(sub, "media.codec", cp->codec);
       }
