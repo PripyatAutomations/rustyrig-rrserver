@@ -32,6 +32,7 @@
 #include <librrprotocol/codecneg.h>
 #include <librustyrig/audio.graph.h>
 #include <rrserver/relay.h>
+#include <rrserver/room.modes.h>
 #include <librrprotocol/wire.h>
 #include <librrprotocol/wire-version.h>
 #include <librrprotocol/ws.serial.h>
@@ -622,7 +623,8 @@ static unsigned roomvoice_active_count(unsigned index) {
    for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
       const rr_roomvoice_peer *peer = &roomvoice_peers[i];
       if (peer->client && peer->room_index == index && peer->keyed &&
-          roomvoice_peer_live(peer)) {
+          roomvoice_peer_live(peer) &&
+          rrserver_room_may_speak(roomvoice_rooms[index].room, peer->client)) {
          count++;
       }
    }
@@ -956,6 +958,10 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
    if (!strcmp(cmd, "talk")) {
       bool keyed = dict_get_bool(request, "roomvoice.talk", false);
       unsigned speakers = roomvoice_active_count(index);
+      if (keyed && !rrserver_room_may_speak(name, client)) {
+         ws_send_error(client, "Room is moderated (+m); +v or +o voice privilege required");
+         return false;
+      }
       if (keyed && (!room->codec[0] || (!membership->keyed &&
            (speakers >= roomvoice_max_speakers(room) ||
             (speakers + 1) * 24u > room->bandwidth_kbps)))) {
@@ -999,8 +1005,9 @@ void rrserver_roomvoice_poll(const char *event, const char *payload,
       for (unsigned p = 0; p < RR_ROOMVOICE_PEERS; ++p) {
          rr_roomvoice_peer *peer = &roomvoice_peers[p];
          if (peer->client && peer->room_index == i && peer->keyed &&
-             peer->keyed_at && at >= peer->keyed_at &&
-             at - peer->keyed_at > (uint64_t)timeout * 1000000u) {
+             (!rrserver_room_may_speak(room->room, peer->client) ||
+              (peer->keyed_at && at >= peer->keyed_at &&
+               at - peer->keyed_at > (uint64_t)timeout * 1000000u))) {
             peer->keyed = false;
             peer->keyed_at = 0;
             roomvoice_speaker_left(i, p + 1);
@@ -1033,7 +1040,8 @@ static bool roomvoice_media_frame(rrconn_t *sender, const struct rr_binframe *fr
    for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
       const rr_roomvoice_peer *peer = &roomvoice_peers[i];
       if (peer->client == sender && peer->room_index == index &&
-          peer->keyed && roomvoice_peer_live(peer)) {
+          peer->keyed && roomvoice_peer_live(peer) &&
+          rrserver_room_may_speak(room->room, sender)) {
          speaker_id = i + 1;
          break;
       }
