@@ -437,7 +437,7 @@ bool rr_relay_permitted_message(dict *d) {
    }
 
    return !strcmp(family, "talk") &&
-          (!strcmp(cmd, "join") || !strcmp(cmd, "part") || !strcmp(cmd, "msg") || !strcmp(cmd, "typing") || !strcmp(cmd, "topic") || !strcmp(cmd, "supervise"));
+          (!strcmp(cmd, "join") || !strcmp(cmd, "part") || !strcmp(cmd, "msg") || !strcmp(cmd, "typing") || !strcmp(cmd, "topic") || !strcmp(cmd, "mode") || !strcmp(cmd, "supervise"));
 }
 
 /* Intercept commands for remote rooms and route through their catalog owner. */
