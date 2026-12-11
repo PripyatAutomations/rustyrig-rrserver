@@ -8,6 +8,8 @@
 #include <librustyaxe/core.h>
 bool rrserver_relay_proxy_tx_active(rrconn_t *client, const char *room, uint64_t at);
 bool rrserver_relay_media_valid(rrconn_t *client, const char *uuid, unsigned stream);
+/* Never instantiate a local voice graph for an authoritative remote room. */
+bool rrserver_relay_room_is_remote(const char *room);
 /* Borrowed user home-site name (UUID fallback for an unknown remote catalog). */
 const char *rrserver_relay_client_server(const rrconn_t *client);
 /* Owner-only authorization for authenticated remote file principals. */
