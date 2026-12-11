@@ -533,12 +533,13 @@ typedef struct {
    unsigned room_index;
    char session[96], codecs[192];
    unsigned bandwidth_kbps;
+   bool keyed;
+   uint64_t keyed_at;
 } rr_roomvoice_peer;
 typedef struct {
    char room[128], codec[5];
-   rrconn_t *speaker;
    unsigned bandwidth_kbps;
-   uint64_t frame_window, keyed_at;
+   uint64_t frame_window;
    unsigned frame_count;
    size_t window_bytes;
 } rr_roomvoice_room;
@@ -562,6 +563,32 @@ static bool roomvoice_peer_live(const rr_roomvoice_peer *peer) {
           roomvoice_rooms[peer->room_index].room[0] &&
           ws_client_in_room(peer->client, roomvoice_rooms[peer->room_index].room);
 }
+/* A room can relay several Opus speakers without decoding or recompressing:
+ * each speaker has a distinct receiver-side decoder/mixer input. */
+static unsigned roomvoice_active_count(unsigned index) {
+   unsigned count = 0;
+   for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
+      const rr_roomvoice_peer *peer = &roomvoice_peers[i];
+      if (peer->client && peer->room_index == index && peer->keyed &&
+          roomvoice_peer_live(peer)) {
+         count++;
+      }
+   }
+   return count;
+}
+static unsigned roomvoice_max_speakers(void) {
+   int requested = cfg_get_int("roomvoice.max-speakers", 4);
+   return (unsigned)(requested >= 1 && requested <= 16 ? requested : 4);
+}
+static void roomvoice_floor_reset(unsigned index) {
+   for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
+      rr_roomvoice_peer *peer = &roomvoice_peers[i];
+      if (peer->client && peer->room_index == index) {
+         peer->keyed = false;
+         peer->keyed_at = 0;
+      }
+   }
+}
 static void roomvoice_notify(rrconn_t *peer, const rr_roomvoice_room *room,
                              unsigned index, const char *cmd, const char *reason) {
    if (!voice_online(peer)) {
@@ -576,8 +603,19 @@ static void roomvoice_notify(rrconn_t *peer, const rr_roomvoice_room *room,
    dict_add(d, "roomvoice.room", room->room);
    dict_add(d, "roomvoice.codec", room->codec);
    dict_add_uint(d, "roomvoice.stream", RR_ROOMVOICE_STREAM_FIRST + index);
-   dict_add_uint(d, "roomvoice.bandwidth-kbps", room->bandwidth_kbps);
-   dict_add_bool(d, "roomvoice.talk", room->speaker == peer);
+   unsigned speakers = roomvoice_active_count(index);
+   unsigned per_speaker = room->bandwidth_kbps / (speakers ? speakers : 1u);
+   dict_add_uint(d, "roomvoice.bandwidth-kbps", per_speaker);
+   dict_add_uint(d, "roomvoice.speakers", speakers);
+   bool keyed = false;
+   for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
+      const rr_roomvoice_peer *p = &roomvoice_peers[i];
+      if (p->client == peer && p->room_index == index && roomvoice_peer_live(p)) {
+         keyed = p->keyed;
+         break;
+      }
+   }
+   dict_add_bool(d, "roomvoice.talk", keyed);
    if (reason) {
       dict_add(d, "roomvoice.reason", reason);
    }
@@ -606,7 +644,8 @@ static void roomvoice_recompute(unsigned index, const char *reason) {
    if (!configured || !*configured) {
       free((void *)configured);
       room->codec[0] = '\0';
-      room->speaker = NULL;
+      roomvoice_floor_reset(index);
+      roomvoice_broadcast(index, "changed", "No configured compressed room codec");
       return;
    }
    common[count++] = (rr_room_voice_peer_t){.codecs = configured, .bandwidth_kbps = 8192};
@@ -623,7 +662,7 @@ static void roomvoice_recompute(unsigned index, const char *reason) {
    free((void *)configured);
    if (!available) {
       room->codec[0] = '\0';
-      room->speaker = NULL;
+      roomvoice_floor_reset(index);
       room->bandwidth_kbps = 0;
       roomvoice_broadcast(index, "changed", "No mutually supported compressed codec; voice muted");
       return;
@@ -631,8 +670,7 @@ static void roomvoice_recompute(unsigned index, const char *reason) {
    if (selection.changed || room->bandwidth_kbps != selection.bandwidth_kbps) {
       /* An unchanged codec may still require a different encoder bitrate.
        * Reset room PTT before advertising the new common bandwidth. */
-      room->speaker = NULL;
-      room->keyed_at = 0;
+      roomvoice_floor_reset(index);
       memcpy(room->codec, selection.codec, sizeof(room->codec));
       room->bandwidth_kbps = selection.bandwidth_kbps;
       roomvoice_broadcast(index, "changed", reason ? reason : "Room codec or bandwidth changed");
@@ -644,9 +682,6 @@ static void roomvoice_cleanup(void) {
       rr_roomvoice_peer *peer = &roomvoice_peers[i];
       if (peer->client && !roomvoice_peer_live(peer)) {
          unsigned index = peer->room_index;
-         if (roomvoice_rooms[index].speaker == peer->client) {
-            roomvoice_rooms[index].speaker = NULL;
-         }
          memset(peer, 0, sizeof(*peer));
          dirty[index] = true;
       }
@@ -774,10 +809,7 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
    }
    rr_roomvoice_room *room = &roomvoice_rooms[index];
    if (!strcmp(cmd, "leave")) {
-      bool was_speaker = room->speaker == client;
-      if (was_speaker) {
-         room->speaker = NULL;
-      }
+      bool was_speaker = membership->keyed;
       roomvoice_notify(client, room, index, "left", NULL);
       memset(membership, 0, sizeof(*membership));
       roomvoice_cleanup();
@@ -795,20 +827,19 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
    }
    if (!strcmp(cmd, "talk")) {
       bool keyed = dict_get_bool(request, "roomvoice.talk", false);
-      if (keyed && (!room->codec[0] || (room->speaker && room->speaker != client))) {
-         ws_send_error(client, "Room PTT busy or no common codec");
+      unsigned speakers = roomvoice_active_count(index);
+      if (keyed && (!room->codec[0] || (!membership->keyed &&
+           (speakers >= roomvoice_max_speakers() ||
+            (speakers + 1) * 24u > room->bandwidth_kbps)))) {
+         ws_send_error(client, "Room voice is full or lacks shared voice bandwidth");
          return false;
       }
-      if (keyed) {
-         room->speaker = client;
-         room->keyed_at = mono_us();
-      } else if (room->speaker == client) {
-         room->speaker = NULL;
-         room->keyed_at = 0;
-      } else {
-         return false;
+      if (!keyed && !membership->keyed) {
+         return true; /* Duplicate release is harmless. */
       }
-      roomvoice_broadcast(index, "status", keyed ? "Room voice PTT active" : "Room voice PTT released");
+      membership->keyed = keyed;
+      membership->keyed_at = keyed ? mono_us() : 0;
+      roomvoice_broadcast(index, "status", keyed ? "Room voice microphone active" : "Room voice microphone released");
       return true;
    }
    if (!strcmp(cmd, "status")) {
@@ -833,11 +864,19 @@ void rrserver_roomvoice_poll(const char *event, const char *payload,
    unsigned timeout = configured > 0 && configured <= 1800 ? (unsigned)configured : 180u;
    for (unsigned i = 0; i < RR_ROOMVOICE_ROOMS; ++i) {
       rr_roomvoice_room *room = &roomvoice_rooms[i];
-      if (room->speaker && room->keyed_at && at >= room->keyed_at &&
-          at - room->keyed_at > (uint64_t)timeout * 1000000u) {
-         room->speaker = NULL;
-         room->keyed_at = 0;
-         roomvoice_broadcast(i, "status", "Room PTT time limit reached");
+      bool expired = false;
+      for (unsigned p = 0; p < RR_ROOMVOICE_PEERS; ++p) {
+         rr_roomvoice_peer *peer = &roomvoice_peers[p];
+         if (peer->client && peer->room_index == i && peer->keyed &&
+             peer->keyed_at && at >= peer->keyed_at &&
+             at - peer->keyed_at > (uint64_t)timeout * 1000000u) {
+            peer->keyed = false;
+            peer->keyed_at = 0;
+            expired = true;
+         }
+      }
+      if (expired) {
+         roomvoice_broadcast(i, "status", "Room microphone time limit reached");
       }
    }
 }
@@ -851,22 +890,22 @@ static bool roomvoice_media_frame(rrconn_t *sender, const struct rr_binframe *fr
    }
    unsigned index = frame->hdr.stream - RR_ROOMVOICE_STREAM_FIRST;
    rr_roomvoice_room *room = &roomvoice_rooms[index];
-   if (!room->room[0] || !room->codec[0] || room->speaker != sender ||
+   if (!room->room[0] || !room->codec[0] ||
        memcmp(frame->hdr.codec, room->codec, 4) ||
        !ws_client_in_room(sender, room->room)) {
       return false;
    }
    /* A stale or reused connection must not inherit an earlier PTT grant. */
-   bool authorized = false;
+   unsigned speaker_id = 0;
    for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
       const rr_roomvoice_peer *peer = &roomvoice_peers[i];
-      if (peer->client == sender && peer->room_index == index && roomvoice_peer_live(peer)) {
-         authorized = true;
+      if (peer->client == sender && peer->room_index == index &&
+          peer->keyed && roomvoice_peer_live(peer)) {
+         speaker_id = i + 1;
          break;
       }
    }
-   if (!authorized) {
-      room->speaker = NULL;
+   if (!speaker_id) {
       return false;
    }
    uint64_t at = mono_us();
@@ -876,17 +915,23 @@ static bool roomvoice_media_frame(rrconn_t *sender, const struct rr_binframe *fr
       room->window_bytes = 0;
    }
    /* Respect the slowest participant's declared bitrate as well as FPS. */
-   if (++room->frame_count > 64 ||
+   if (++room->frame_count > 64u * roomvoice_max_speakers() ||
        frame->len > SIZE_MAX - room->window_bytes ||
        (room->window_bytes + frame->len) * 8u >
           (size_t)room->bandwidth_kbps * 1000u) {
       return false;
    }
    room->window_bytes += frame->len;
+   /* One-byte speaker identity multiplexes compressed, unmodified Opus.
+    * Receivers each own a decoder and connect it to their local room mixer.
+    * Never forward the sending microphone back to its own speaker. */
+   uint8_t payload[4097];
+   payload[0] = (uint8_t)speaker_id;
+   memcpy(payload + 1, frame->data, frame->len);
    uint8_t *packet = NULL;
    int n = rr_binframe_frame(&packet, RR_BINFRAME_SUBSYS_AUDIO, room->codec,
                             RR_BINFRAME_DIR_RX, RR_BINFRAME_VFO_NA, RR_BINFRAME_RIG_NA,
-                            frame->hdr.stream, frame->hdr.seq, at, frame->data, frame->len);
+                            frame->hdr.stream, frame->hdr.seq, at, payload, frame->len + 1);
    if (n < 0 || !packet) {
       return false;
    }
