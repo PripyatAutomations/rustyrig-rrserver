@@ -229,7 +229,7 @@ defconfig_t defcfg[] = {
    {"fwdsp:subproc.max", "16", "Maximum server fwdsp processes", DEFCONFIG_UINT, NULL},
    {"fwdsp:pcm-hub", "true", "Route decoded talker PCM through the rig audio hub", DEFCONFIG_BOOL, NULL},
    {"support.sigusr1", "false", "Allow SIGUSR1/authorized remote request to create a private local .tgz support report", DEFCONFIG_BOOL, NULL},
-   {"support.dump-dir", "/var/lib/rustyrig/bug-reports", "Private server-only directory for review-before-submission support reports"},
+   {"support.dump-dir", "auto", "Private server support report directory: auto chooses system /var/lib or desktop XDG state; absolute path overrides"},
    {"log.file", "rrserver.log", "Where to log?"},
    {"log.level", "*:info", "What to log?"},
    {"log.show-ts", "true", "Show timestamps in log?", DEFCONFIG_BOOL, NULL},
