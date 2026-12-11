@@ -586,6 +586,7 @@ static void roomvoice_graph_destroy(rr_roomvoice_room *room) {
       room->graph = NULL;
    }
 }
+static bool roomvoice_media_frame(rrconn_t *sender, const struct rr_binframe *frame);
 static rr_roomvoice_peer roomvoice_peers[RR_ROOMVOICE_PEERS];
 static rr_roomvoice_room roomvoice_rooms[RR_ROOMVOICE_ROOMS];
 
@@ -907,6 +908,31 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
       return false;
    }
    rr_roomvoice_room *room = &roomvoice_rooms[index];
+   if (!strcmp(cmd, "frame")) {
+      /* Audio frames over mesh travel inside the signed owner-directed
+       * application envelope. Direct users must use bounded binary WS. */
+      if (!rrserver_relay_remote_session_live(client)) {
+         return false;
+      }
+      const char *encoded = dict_get(request, "roomvoice.data", "");
+      size_t chars = strlen(encoded);
+      if (!chars || chars > 5600 || chars % 4 ||
+          strspn(encoded, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != chars) {
+         return false;
+      }
+      gsize length = 0;
+      uint8_t *packet = g_base64_decode(encoded, &length);
+      struct rr_binframe frame;
+      bool valid = packet && length >= RR_BINFRAME_HDR_LEN &&
+                   length <= RR_BINFRAME_HDR_LEN + 4095 &&
+                   !rr_binframe_parse(packet, length, &frame) &&
+                   length == RR_BINFRAME_HDR_LEN + frame.len &&
+                   frame.hdr.stream == RR_ROOMVOICE_STREAM_FIRST + index &&
+                   frame.hdr.direction == RR_BINFRAME_DIR_TX;
+      bool sent = valid && roomvoice_media_frame(client, &frame);
+      g_free(packet);
+      return sent;
+   }
    if (!strcmp(cmd, "leave")) {
       bool was_speaker = membership->keyed;
       roomvoice_notify(client, room, index, "left", NULL);
@@ -1049,7 +1075,21 @@ static bool roomvoice_media_frame(rrconn_t *sender, const struct rr_binframe *fr
          continue;
       }
       rrconn_t *target = peer->client;
-      if (target->native_transport && rr_transport_state(target->native_transport) == RR_TRANSPORT_OPEN) {
+      if (rrserver_relay_remote_session_live(target)) {
+         /* Synthetic mesh recipient: the server sends the very same
+          * compressed framed packet via a signed relay reply. */
+         char *encoded = g_base64_encode(packet, (gsize)n);
+         dict *message = dict_new();
+         if (encoded && message) {
+            dict_add(message, "msg.type", "roomvoice");
+            dict_add(message, "roomvoice.cmd", "frame");
+            dict_add(message, "roomvoice.room", room->room);
+            dict_add(message, "roomvoice.data", encoded);
+            delivered |= ws_send_dict(NULL, target, message, WEBSOCKET_OP_TEXT);
+         }
+         dict_free(message);
+         g_free(encoded);
+      } else if (target->native_transport && rr_transport_state(target->native_transport) == RR_TRANSPORT_OPEN) {
          size_t queued = rr_transport_queued_bytes(target->native_transport);
          if ((size_t)n <= 8192u && queued <= 8192u - (size_t)n) {
             delivered |= rr_transport_send_binary_message(target->native_transport, packet,
