@@ -554,6 +554,13 @@ static bool roomvoice_allowed_room(const char *room) {
        ws_room_rig_namespace(room) || ws_room_vfo_mask(room)) {
       return false;
    }
+   /* Receiver namespaces can exist under a site name before a VFO
+    * descriptor arrives. Never enable room voice in those reserved rooms. */
+   for (const char *part = room; *part; ++part) {
+      if (!strncasecmp(part, "-sdr", 4)) {
+         return false;
+      }
+   }
    return true;
 }
 static bool roomvoice_peer_live(const rr_roomvoice_peer *peer) {
@@ -561,6 +568,7 @@ static bool roomvoice_peer_live(const rr_roomvoice_peer *peer) {
           !strcmp(peer->session, peer->client->token) &&
           peer->room_index < RR_ROOMVOICE_ROOMS &&
           roomvoice_rooms[peer->room_index].room[0] &&
+          roomvoice_allowed_room(roomvoice_rooms[peer->room_index].room) &&
           ws_client_in_room(peer->client, roomvoice_rooms[peer->room_index].room);
 }
 /* A room can relay several Opus speakers without decoding or recompressing:
