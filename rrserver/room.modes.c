@@ -128,7 +128,17 @@ bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
             "ON CONFLICT(room) DO UPDATE SET moderated=excluded.moderated";
    } else if (mode == 'v' || mode == 'o') {
       if (!subject || !*subject || strlen(subject) > 96 ||
-          strpbrk(subject, " \t\r\n,;") || strchr(subject, '@')) {
+          strpbrk(subject, " \t\r\n,;")) {
+         return false;
+      }
+      /* Local: /mode #room +v USER
+       * Mesh:  /mode #room +v USER@home-site
+       * Do not collapse remote identities into a local nickname. */
+      const char *separator = strchr(subject, '@');
+      if (separator && (separator == subject || !separator[1] ||
+                        strchr(separator + 1, '@') ||
+                        (size_t)(separator - subject) >= 64 ||
+                        strlen(separator + 1) >= 37)) {
          return false;
       }
       sql = mode == 'v' ?
@@ -147,8 +157,14 @@ bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
       } else {
          /* This first interface grants users of the current local site.
           * Remote grants require an explicit home identity, never a guess. */
-         sqlite3_bind_text(stmt, 2, subject, -1, SQLITE_TRANSIENT);
-         sqlite3_bind_text(stmt, 3, "", -1, SQLITE_STATIC);
+         const char *separator = strchr(subject, '@');
+         if (separator) {
+            sqlite3_bind_text(stmt, 2, subject, (int)(separator - subject), SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 3, separator + 1, -1, SQLITE_TRANSIENT);
+         } else {
+            sqlite3_bind_text(stmt, 2, subject, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 3, "", -1, SQLITE_STATIC);
+         }
          sqlite3_bind_int(stmt, 4, enabled);
       }
       success = sqlite3_step(stmt) == SQLITE_DONE;
