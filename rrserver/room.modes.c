@@ -24,7 +24,9 @@ static bool room_mode_tables(void) {
       "CREATE TABLE IF NOT EXISTS room_chat_modes ("
       " room TEXT PRIMARY KEY COLLATE NOCASE,"
       " moderated INTEGER NOT NULL DEFAULT 0 CHECK(moderated IN (0,1)),"
-       " hq INTEGER NOT NULL DEFAULT 0 CHECK(hq IN (0,1)))"
+       " hq INTEGER NOT NULL DEFAULT 0 CHECK(hq IN (0,1)),"
+       " invite_only INTEGER NOT NULL DEFAULT 0 CHECK(invite_only IN (0,1)),"
+       " secret INTEGER NOT NULL DEFAULT 0 CHECK(secret IN (0,1)))"
       "; CREATE TABLE IF NOT EXISTS room_chat_members ("
       " room TEXT NOT NULL COLLATE NOCASE,"
       " username TEXT NOT NULL COLLATE NOCASE,"
@@ -35,7 +37,12 @@ static bool room_mode_tables(void) {
       "; CREATE TABLE IF NOT EXISTS room_chat_bans ("
       " room TEXT NOT NULL COLLATE NOCASE,"
       " pattern TEXT NOT NULL,"
-      " PRIMARY KEY(room,pattern))";
+      " PRIMARY KEY(room,pattern))"
+      "; CREATE TABLE IF NOT EXISTS room_chat_invites ("
+      " room TEXT NOT NULL COLLATE NOCASE,"
+      " username TEXT NOT NULL COLLATE NOCASE,"
+      " home TEXT NOT NULL DEFAULT '' COLLATE NOCASE,"
+      " PRIMARY KEY(room,username,home))";
    if (sqlite3_exec(masterdb, sql, NULL, NULL, NULL) != SQLITE_OK) {
       return false;
    }
@@ -44,17 +51,35 @@ static bool room_mode_tables(void) {
    sqlite3_stmt *columns = NULL;
    if (sqlite3_prepare_v2(masterdb, "PRAGMA table_info(room_chat_modes)",
                           -1, &columns, NULL) != SQLITE_OK) return false;
-   bool has_hq = false;
+   bool has_hq = false, has_invite = false, has_secret = false;
    int rc;
    while ((rc = sqlite3_step(columns)) == SQLITE_ROW) {
       const char *name = (const char *)sqlite3_column_text(columns, 1);
-      if (name && !strcmp(name, "hq")) has_hq = true;
+      if (name && !strcmp(name, "hq")) {
+         has_hq = true;
+      }
+      if (name && !strcmp(name, "invite_only")) {
+         has_invite = true;
+      }
+      if (name && !strcmp(name, "secret")) {
+         has_secret = true;
+      }
    }
    sqlite3_finalize(columns);
    if (rc != SQLITE_DONE) return false;
    if (!has_hq && sqlite3_exec(masterdb,
        "ALTER TABLE room_chat_modes ADD COLUMN hq INTEGER NOT NULL DEFAULT 0"
        " CHECK(hq IN (0,1))", NULL, NULL, NULL) != SQLITE_OK) return false;
+   if (!has_invite && sqlite3_exec(masterdb,
+       "ALTER TABLE room_chat_modes ADD COLUMN invite_only INTEGER NOT NULL DEFAULT 0"
+       " CHECK(invite_only IN (0,1))", NULL, NULL, NULL) != SQLITE_OK) {
+      return false;
+   }
+   if (!has_secret && sqlite3_exec(masterdb,
+       "ALTER TABLE room_chat_modes ADD COLUMN secret INTEGER NOT NULL DEFAULT 0"
+       " CHECK(secret IN (0,1))", NULL, NULL, NULL) != SQLITE_OK) {
+      return false;
+   }
    initialized_database = masterdb;
    return true;
 #else
@@ -125,6 +150,105 @@ bool rrserver_room_operator(const char *room, rrconn_t *client) {
           ((client->user->uid >= 0 &&
             has_priv(client->user->uid, "admin|owner")) ||
            member_mode(room, client, true));
+}
+/* Durable room access policy; authorization uses verified account+home. */
+static bool room_mode_flag(const char *room, const char *sql) {
+#ifdef USE_SQLITE
+   if (!room || !room_mode_tables()) {
+      return false;
+   }
+   sqlite3_stmt *stmt = NULL;
+   bool result = false;
+   if (sqlite3_prepare_v2(masterdb, sql, -1, &stmt, NULL) == SQLITE_OK) {
+      sqlite3_bind_text(stmt, 1, room, -1, SQLITE_TRANSIENT);
+      result = sqlite3_step(stmt) == SQLITE_ROW &&
+               sqlite3_column_int(stmt, 0) != 0;
+   }
+   sqlite3_finalize(stmt);
+   return result;
+#else
+   (void)room; (void)sql;
+   return false;
+#endif
+}
+bool rrserver_room_invite_only(const char *room) {
+   return room_mode_flag(room, "SELECT invite_only FROM room_chat_modes WHERE room=?");
+}
+bool rrserver_room_secret(const char *room) {
+   return room_mode_flag(room, "SELECT secret FROM room_chat_modes WHERE room=?");
+}
+bool rrserver_room_invited(const char *room, rrconn_t *client) {
+#ifdef USE_SQLITE
+   if (!room || !client || !client->user || !room_mode_tables()) {
+      return false;
+   }
+   sqlite3_stmt *stmt = NULL;
+   bool invited = false;
+   if (sqlite3_prepare_v2(masterdb,
+       "SELECT 1 FROM room_chat_invites WHERE room=? AND username=? AND home=?",
+       -1, &stmt, NULL) == SQLITE_OK) {
+      sqlite3_bind_text(stmt, 1, room, -1, SQLITE_TRANSIENT);
+      sqlite3_bind_text(stmt, 2, client->user->name, -1, SQLITE_TRANSIENT);
+      sqlite3_bind_text(stmt, 3, room_user_home(client), -1, SQLITE_TRANSIENT);
+      invited = sqlite3_step(stmt) == SQLITE_ROW;
+   }
+   sqlite3_finalize(stmt);
+   return invited;
+#else
+   (void)room; (void)client;
+   return false;
+#endif
+}
+bool rrserver_room_invite(const char *room, rrconn_t *actor,
+                           const char *username, const char *home) {
+#ifdef USE_SQLITE
+   if (!room || !actor || !username || !*username || strlen(username) > 63 ||
+       !home || strlen(home) > 36 || strpbrk(username, " \t\r\n,;@") ||
+       strpbrk(home, " \t\r\n,;@") || !room_mode_tables() ||
+       !ws_client_in_room(actor, room) || !rrserver_room_operator(room, actor)) {
+      return false;
+   }
+   sqlite3_stmt *stmt = NULL;
+   bool success = false;
+   if (sqlite3_prepare_v2(masterdb,
+       "INSERT OR IGNORE INTO room_chat_invites(room,username,home)"
+       " VALUES(?,?,?)", -1, &stmt, NULL) == SQLITE_OK) {
+      sqlite3_bind_text(stmt, 1, room, -1, SQLITE_TRANSIENT);
+      sqlite3_bind_text(stmt, 2, username, -1, SQLITE_TRANSIENT);
+      sqlite3_bind_text(stmt, 3, home, -1, SQLITE_TRANSIENT);
+      success = sqlite3_step(stmt) == SQLITE_DONE;
+   }
+   sqlite3_finalize(stmt);
+   if (success) {
+      char detail[240];
+      snprintf(detail, sizeof(detail), "%s %s%s%s", room, username,
+               *home ? "@" : "", home);
+      db_add_audit_event(masterdb, actor->user->name, "room.invite", detail);
+   }
+   return success;
+#else
+   (void)room; (void)actor; (void)username; (void)home;
+   return false;
+#endif
+}
+void rrserver_room_invite_consumed(const char *room, rrconn_t *client) {
+#ifdef USE_SQLITE
+   if (!room || !client || !client->user || !room_mode_tables()) {
+      return;
+   }
+   sqlite3_stmt *stmt = NULL;
+   if (sqlite3_prepare_v2(masterdb,
+       "DELETE FROM room_chat_invites WHERE room=? AND username=? AND home=?",
+       -1, &stmt, NULL) == SQLITE_OK) {
+      sqlite3_bind_text(stmt, 1, room, -1, SQLITE_TRANSIENT);
+      sqlite3_bind_text(stmt, 2, client->user->name, -1, SQLITE_TRANSIENT);
+      sqlite3_bind_text(stmt, 3, room_user_home(client), -1, SQLITE_TRANSIENT);
+      sqlite3_step(stmt);
+   }
+   sqlite3_finalize(stmt);
+#else
+   (void)room; (void)client;
+#endif
 }
 bool rrserver_room_moderated(const char *room) {
 #ifdef USE_SQLITE
@@ -199,15 +323,28 @@ bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
    }
    sqlite3_stmt *stmt = NULL;
    const char *sql;
-   if (mode == 'm' || mode == 'H') {
+   if (mode == 'm' || mode == 'H' || mode == 'i' || mode == 's') {
       if (subject && *subject) {
          return false;
       }
-      sql = mode == 'H' ?
-            "INSERT INTO room_chat_modes(room,hq) VALUES(?,?) "
-            "ON CONFLICT(room) DO UPDATE SET hq=excluded.hq" :
-            "INSERT INTO room_chat_modes(room,moderated) VALUES(?,?) "
-            "ON CONFLICT(room) DO UPDATE SET moderated=excluded.moderated";
+      switch (mode) {
+         case 'H':
+            sql = "INSERT INTO room_chat_modes(room,hq) VALUES(?,?) "
+                  "ON CONFLICT(room) DO UPDATE SET hq=excluded.hq";
+            break;
+         case 'i':
+            sql = "INSERT INTO room_chat_modes(room,invite_only) VALUES(?,?) "
+                  "ON CONFLICT(room) DO UPDATE SET invite_only=excluded.invite_only";
+            break;
+         case 's':
+            sql = "INSERT INTO room_chat_modes(room,secret) VALUES(?,?) "
+                  "ON CONFLICT(room) DO UPDATE SET secret=excluded.secret";
+            break;
+         default:
+            sql = "INSERT INTO room_chat_modes(room,moderated) VALUES(?,?) "
+                  "ON CONFLICT(room) DO UPDATE SET moderated=excluded.moderated";
+            break;
+      }
    } else if (mode == 'b') {
       if (!subject || !*subject || strlen(subject) > 96 ||
           strpbrk(subject, "\r\n")) {
@@ -252,7 +389,7 @@ bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
    bool success = false;
    if (sqlite3_prepare_v2(masterdb, sql, -1, &stmt, NULL) == SQLITE_OK) {
       sqlite3_bind_text(stmt, 1, room, -1, SQLITE_TRANSIENT);
-      if (mode == 'm' || mode == 'H') {
+      if (mode == 'm' || mode == 'H' || mode == 'i' || mode == 's') {
          sqlite3_bind_int(stmt, 2, enabled);
       } else if (mode == 'b') {
          sqlite3_bind_text(stmt, 2, subject, -1, SQLITE_TRANSIENT);
@@ -309,10 +446,12 @@ void rrserver_room_mode_describe(const char *room, rrconn_t *client) {
       return;
    }
 #endif
-   char modes[16];
-   snprintf(modes, sizeof(modes), "%cm %cH",
+   char modes[32];
+   snprintf(modes, sizeof(modes), "%cm %cH %ci %cs",
             rrserver_room_moderated(room) ? '+' : '-',
-            rrserver_room_high_quality(room) ? '+' : '-');
+            rrserver_room_high_quality(room) ? '+' : '-',
+            rrserver_room_invite_only(room) ? '+' : '-',
+            rrserver_room_secret(room) ? '+' : '-');
    room_mode_send(client, room, modes);
 #ifdef USE_SQLITE
    /* Named grants are independent of online presence. Replay them even
