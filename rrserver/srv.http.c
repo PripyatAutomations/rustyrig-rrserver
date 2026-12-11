@@ -695,7 +695,7 @@ static void roomvoice_recompute(unsigned index, const char *reason) {
       roomvoice_broadcast(index, "changed", "No configured compressed room codec");
       return;
    }
-   common[count++] = (rr_room_voice_peer_t){.codecs = configured, .bandwidth_kbps = 8192};
+   common[count++] = (rr_room_voice_peer_t){.codecs = configured, .bandwidth_kbps = room->ceiling_kbps ? room->ceiling_kbps : 8192};
    for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
       rr_roomvoice_peer *peer = &roomvoice_peers[i];
       if (peer->client && peer->room_index == index && roomvoice_peer_live(peer)) {
@@ -745,6 +745,7 @@ static void roomvoice_cleanup(void) {
          roomvoice_recompute(i, "Participant left; recalculated common codec");
          roomvoice_broadcast(i, "status", "Room membership changed");
       } else {
+         roomvoice_graph_destroy(&roomvoice_rooms[i]);
          memset(&roomvoice_rooms[i], 0, sizeof(roomvoice_rooms[i]));
       }
    }
@@ -839,6 +840,10 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
          return false;
       }
       if (!roomvoice_rooms[index].room[0]) {
+         if (!roomvoice_graph_clone(&roomvoice_rooms[index])) {
+            ws_send_error(client, "Could not instantiate room voice mixer template");
+            return false;
+         }
          snprintf(roomvoice_rooms[index].room, sizeof(roomvoice_rooms[index].room), "%s", name);
       }
       membership->client = client;
@@ -868,6 +873,7 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
          roomvoice_recompute(index, "Participant left; voice codec upgraded if possible");
          roomvoice_broadcast(index, "status", was_speaker ? "Room PTT released" : "Participant left");
       } else {
+         roomvoice_graph_destroy(room);
          memset(room, 0, sizeof(*room));
       }
       return true;
@@ -876,7 +882,7 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
       bool keyed = dict_get_bool(request, "roomvoice.talk", false);
       unsigned speakers = roomvoice_active_count(index);
       if (keyed && (!room->codec[0] || (!membership->keyed &&
-           (speakers >= roomvoice_max_speakers() ||
+           (speakers >= roomvoice_max_speakers(room) ||
             (speakers + 1) * 24u > room->bandwidth_kbps)))) {
          ws_send_error(client, "Room voice is full or lacks shared voice bandwidth");
          return false;
@@ -937,7 +943,8 @@ static bool roomvoice_media_frame(rrconn_t *sender, const struct rr_binframe *fr
    }
    unsigned index = frame->hdr.stream - RR_ROOMVOICE_STREAM_FIRST;
    rr_roomvoice_room *room = &roomvoice_rooms[index];
-   if (!room->room[0] || !room->codec[0] ||
+   if (!room->room[0] || !room->codec[0] || !room->graph ||
+       !rr_audio_graph_input(room->graph, "roomvoice.broadcast") ||
        memcmp(frame->hdr.codec, room->codec, 4) ||
        !ws_client_in_room(sender, room->room)) {
       return false;
@@ -962,7 +969,7 @@ static bool roomvoice_media_frame(rrconn_t *sender, const struct rr_binframe *fr
       room->window_bytes = 0;
    }
    /* Respect the slowest participant's declared bitrate as well as FPS. */
-   if (++room->frame_count > 64u * roomvoice_max_speakers() ||
+   if (++room->frame_count > room->frame_rate_limit * roomvoice_max_speakers(room) ||
        frame->len > SIZE_MAX - room->window_bytes ||
        (room->window_bytes + frame->len) * 8u >
           (size_t)room->bandwidth_kbps * 1000u) {
