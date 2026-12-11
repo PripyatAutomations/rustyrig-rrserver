@@ -31,6 +31,7 @@
 #include <librrprotocol/media.health.h>
 #include <librrprotocol/codecneg.h>
 #include <librustyrig/audio.graph.h>
+#include <rrserver/relay.h>
 #include <librrprotocol/wire.h>
 #include <librrprotocol/wire-version.h>
 #include <librrprotocol/ws.serial.h>
@@ -759,6 +760,13 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
    const char *name = dict_get(request, "roomvoice.room", "");
    if (!roomvoice_allowed_room(name) || !ws_client_in_room(client, name)) {
       ws_send_error(client, "Room voice requires membership in a non-rig/non-SDR room");
+      return false;
+   }
+   /* The home server may know the room from an authenticated mesh JOIN,
+    * but only the catalog owner may allocate a room voice graph. A local
+    * second mixer would silently split the same room across nodes. */
+   if (rrserver_relay_room_is_remote(name)) {
+      ws_send_error(client, "Remote room voice requires a mesh media attachment; local mixer not created");
       return false;
    }
    unsigned index = RR_ROOMVOICE_ROOMS;
