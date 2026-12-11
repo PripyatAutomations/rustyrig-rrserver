@@ -228,6 +228,7 @@ defconfig_t defcfg[] = {
    {"fwdsp:hangtime", "30", "How long should unused (en|de)coders be kept alive after last used?", DEFCONFIG_UINT, NULL},
    {"fwdsp:subproc.max", "16", "Maximum server fwdsp processes", DEFCONFIG_UINT, NULL},
    {"fwdsp:pcm-hub", "true", "Route decoded talker PCM through the rig audio hub", DEFCONFIG_BOOL, NULL},
+   {"support.sigusr1", "false", "Allow local SIGUSR1 to save a private 1 MiB server log snapshot", DEFCONFIG_BOOL, NULL},
    {"log.file", "rrserver.log", "Where to log?"},
    {"log.level", "*:info", "What to log?"},
    {"log.show-ts", "true", "Show timestamps in log?", DEFCONFIG_BOOL, NULL},
