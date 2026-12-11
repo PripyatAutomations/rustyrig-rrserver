@@ -1737,6 +1737,12 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
          }
 
          if (channel && (channel[0] == '#' || channel[0] == '&') &&
+             rrserver_room_banned(channel, cptr)) {
+            rrserver_send_target_error(cptr, channel,
+                "Message denied: your account matches a room +b ban");
+            return false;
+         }
+         if (channel && (channel[0] == '#' || channel[0] == '&') &&
              !rrserver_room_may_speak(channel, cptr)) {
             rrserver_send_target_error(cptr, channel,
                 "Room is moderated (+m); you need +v or +o to speak");
