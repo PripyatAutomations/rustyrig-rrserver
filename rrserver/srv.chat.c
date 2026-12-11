@@ -762,6 +762,7 @@ bool ws_client_join_room(rrconn_t *cptr, const char *room) {
    }
    strlcat(cptr->rooms, canonical, sizeof(cptr->rooms));
 
+   rrserver_room_invite_consumed(canonical, cptr);
    if (sdr_room(canonical)) {
       sdr_member_t *member = calloc(1, sizeof(*member));
 
@@ -1591,6 +1592,65 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
          dict_free(room_msg);
 
          return true;
+      } else if (strcasecmp(cmd, "invite") == 0) {
+         /* Invite the verified account (optionally USER@home-site), not
+          * a nickname. This authorizes one successful future JOIN. */
+         const char *requested = target ? target : channel;
+         const char *recipient = data;
+         if (!requested || !ws_room_name_valid(requested) || !recipient ||
+             !*recipient || strlen(recipient) > 100 ||
+             strpbrk(recipient, " \t\r\n,;")) {
+            rrserver_send_target_error(cptr, requested,
+                "Usage: /INVITE USER #room");
+            return false;
+         }
+         const char *home = "";
+         char username[64];
+         const char *at = strchr(recipient, '@');
+         if (at) {
+            if (at == recipient || strchr(at + 1, '@') ||
+                (size_t)(at - recipient) >= sizeof(username)) {
+               rrserver_send_target_error(cptr, requested, "Invalid invite identity");
+               return false;
+            }
+            snprintf(username, sizeof(username), "%.*s",
+                     (int)(at - recipient), recipient);
+            home = at + 1;
+         } else {
+            if (strlen(recipient) >= sizeof(username)) {
+               rrserver_send_target_error(cptr, requested, "Invalid invite identity");
+               return false;
+            }
+            snprintf(username, sizeof(username), "%s", recipient);
+         }
+         if (!rrserver_room_invite(requested, cptr, username, home)) {
+            rrserver_send_target_error(cptr, requested,
+               "INVITE denied: room +o or server admin/owner required");
+            return false;
+         }
+         dict *invite = dict_new();
+         if (invite) {
+            dict_add(invite, "msg.type", "talk");
+            dict_add(invite, "talk.cmd", "invite");
+            dict_add(invite, "talk.room", requested);
+            dict_add(invite, "talk.user", cptr->chatname);
+            dict_add(invite, "talk.target", recipient);
+            for (rrconn_t *other = http_client_list; other; other = other->next) {
+               if (!other->authenticated || !other->user ||
+                   strcasecmp(other->user->name, username)) {
+                  continue;
+               }
+               const char *remote = rrserver_relay_client_server(other);
+               if (strcmp(remote && *remote ? remote : "", home)) {
+                  continue;
+               }
+               ws_send_dict(NULL, other, invite, WEBSOCKET_OP_TEXT);
+            }
+            dict_free(invite);
+         }
+         rrserver_send_target_notice(cptr, requested,
+             "Invited %s to %s (valid for their next JOIN)", recipient, requested);
+         return true;
       } else if (strcasecmp(cmd, "mode") == 0) {
          const char *requested = target ? target : channel;
          if (!requested || !ws_room_name_valid(requested) ||
@@ -1613,14 +1673,16 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
          int count = sscanf(data, " %c%c %96s %1s", &action, &mode, subject, extra);
          if ((action != '+' && action != '-') ||
              (mode != 'm' && mode != 'H' && mode != 'v' &&
-              mode != 'o' && mode != 'b') ||
-             ((mode == 'm' || mode == 'H') ? count != 2 : count != 3)) {
+              mode != 'o' && mode != 'b' && mode != 'i' && mode != 's') ||
+             ((mode == 'm' || mode == 'H' || mode == 'i' || mode == 's')
+                 ? count != 2 : count != 3)) {
             rrserver_send_target_error(cptr, requested,
-                "Usage: /mode #room +m|-m | +H|-H | +v|-v USER | +o|-o USER | +b|-b REGEX");
+                "Usage: /mode #room +m|-m | +H|-H | +i|-i | +s|-s | +v|-v USER | +o|-o USER | +b|-b REGEX");
             return false;
          }
          if (!rrserver_room_mode_change(requested, cptr, mode, action == '+',
-                                        (mode == 'm' || mode == 'H') ? NULL : subject)) {
+                                        (mode == 'm' || mode == 'H' || mode == 'i' || mode == 's')
+                                            ? NULL : subject)) {
             rrserver_send_target_error(cptr, requested,
                 "MODE denied: operator required (+o restricted to local server staff)");
             return false;
