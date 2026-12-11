@@ -740,7 +740,7 @@ bool rrserver_relay_room_is_remote(const char *room) {
 
 /* Resolve the room targeted by a supported relay message. */
 const char *rr_relay_message_room(dict *d) {
-   const char *room = dict_get(d, "cat.room", dict_get(d, "talk.room", dict_get(d, "request.room", dict_get(d, "media.room", NULL))));
+   const char *room = dict_get(d, "cat.room", dict_get(d, "talk.room", dict_get(d, "request.room", dict_get(d, "media.room", dict_get(d, "roomvoice.room", NULL)))));
 
    if (!room) {
       const char *target = dict_get(d, "talk.target", NULL);
