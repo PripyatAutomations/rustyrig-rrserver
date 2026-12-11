@@ -54,6 +54,21 @@ class ServerSupportBundleTests(unittest.TestCase):
             self.assertIn(b"An administrator must inspect", report)
             self.assertIn(b"test-version", report)
 
+    def test_creates_missing_xdg_state_parents_privately(self):
+        self.source.write_text("desktop session log\n")
+        state = self.root / "home" / ".local" / "state"
+        target = state / "rustyrig" / "bug-reports" / "desktop.tgz"
+        result = self.run_helper(target=target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(target.is_file())
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        for path in (self.root / "home", self.root / "home" / ".local",
+                     state, state / "rustyrig", target.parent):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+        with tarfile.open(target, "r:gz") as archive:
+            self.assertIn(b"desktop session log",
+                          archive.extractfile("server-log.txt").read())
+
     def test_does_not_overwrite_existing_report(self):
         self.source.write_text("new message\n")
         self.target.write_bytes(b"original")
