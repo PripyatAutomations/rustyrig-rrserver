@@ -212,8 +212,11 @@ rrserver-deps:
 # Receiver adapters use the existing loadable-module lifecycle and event bus.
 ifneq ($(OS),DARWIN)
 gps_modules := bin/rrserver-gps-nmea.so
-# XXX: This is mongoose based but needs thats fixed asap
+# The NMEA provider is core. GPSD is separately packaged and may be omitted.
+USE_GPSD ?= true
+ifneq ($(USE_GPSD),false)
 gps_modules += bin/rrserver-gpsd.so
+endif
 bins += ${gps_modules}
 bin/rrserver-gps-nmea.so: ${BUILD_DIR}/rrserver/module.gps-nmea.o
 	@${CC} ${LIB_LDFLAGS} -o $@ $< -lrustyaxe -lrrprotocol ${LDFLAGS}
