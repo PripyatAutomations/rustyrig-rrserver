@@ -582,6 +582,12 @@ static void rrserver_room_join_check(const char *event, const void *data, size_t
       rrserver_send_target_error(client, check->room,
           "JOIN denied: your account matches a room +b ban");
       check->allowed = false;
+   } else if (rrserver_room_invite_only(check->room) &&
+              !rrserver_room_invited(check->room, client) &&
+              !rrserver_room_operator(check->room, client)) {
+      rrserver_send_target_error(client, check->room,
+          "JOIN denied: room is invite-only (+i). Ask a room operator for /INVITE.");
+      check->allowed = false;
    } else if (deleted) {
       Log(LOG_WARN, "room", "JOIN %s denied: room is banned (deleted tombstone)", check->room);
       rrserver_send_target_error(client, check->room,
