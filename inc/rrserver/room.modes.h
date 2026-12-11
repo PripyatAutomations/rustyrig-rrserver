@@ -7,6 +7,8 @@
  * +m restricts speech/chat; +v grants voice; +o grants room operator.
  * Identity is username AND verified home node for mesh users. */
 bool rrserver_room_moderated(const char *room);
+/* +H is a media-quality preference, never a voice/PTT grant. */
+bool rrserver_room_high_quality(const char *room);
 bool rrserver_room_may_speak(const char *room, rrconn_t *client);
 bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
                                char mode, bool enabled, const char *subject);
