@@ -523,6 +523,67 @@ enabled=false
             viewer_voice.until(lambda m: "Only +o" in m.get("error", {}).get("msg", ""))
             assert query("SELECT topic FROM rooms WHERE name='#owner-created'") == [("operator-protected topic",)]
             print("PASS: persistent +b regex ban, self-ban prevention, JOIN/message/MODE/TOPIC gates")
+            # Invite-only policy is room-wide, persisted and enforced before
+            # JOIN; invites are bound to the authenticated identity and
+            # consumed only after a successful JOIN.
+            owner.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "room", "data": "add #invitation-lab"}})
+            owner.until(lambda m: "#invitation-lab added" in m.get("notice", {}).get("msg", ""))
+            owner.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "join", "target": "#invitation-lab"}})
+            owner.until(lambda m: m.get("talk", {}).get("cmd") == "join"
+                        and m["talk"].get("room") == "#invitation-lab")
+            for flag in ("+i", "+s"):
+                owner.send({"msg": {"type": "talk"}, "talk": {
+                    "cmd": "mode", "target": "#invitation-lab", "data": flag}})
+                owner.until(lambda m: m.get("talk", {}).get("cmd") == "mode"
+                            and m["talk"].get("data") == flag)
+            assert query("SELECT invite_only,secret FROM room_chat_modes "
+                         "WHERE room='#invitation-lab'") == [(1, 1)]
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "list"}})
+            hidden = viewer_voice.until(lambda m:
+                m.get("talk", {}).get("cmd") == "room-list")
+            assert "#invitation-lab" not in hidden["talk"].get("rooms", ""), hidden
+            assert "#invitation-lab" not in hidden["talk"].get("tree", ""), hidden
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "join", "target": "#invitation-lab"}})
+            viewer_voice.until(lambda m: "invite-only (+i)" in m.get("error", {}).get("msg", ""))
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "invite", "target": "#invitation-lab", "data": "TEST"}})
+            viewer_voice.until(lambda m: "INVITE denied" in m.get("error", {}).get("msg", ""))
+            owner.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "invite", "target": "#invitation-lab", "data": "VIEWER"}})
+            owner.until(lambda m: "Invited VIEWER" in m.get("notice", {}).get("msg", ""))
+            assert query("SELECT username FROM room_chat_invites WHERE "
+                         "room='#invitation-lab'") == [("VIEWER",)]
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "join", "target": "#invitation-lab"}})
+            viewer_voice.until(lambda m: m.get("talk", {}).get("cmd") == "join"
+                               and m["talk"].get("room") == "#invitation-lab")
+            assert not query("SELECT username FROM room_chat_invites WHERE "
+                             "room='#invitation-lab'")
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {"cmd": "list"}})
+            shown = viewer_voice.until(lambda m: m.get("talk", {}).get("cmd") == "room-list")
+            assert "#invitation-lab" in shown["talk"].get("rooms", ""), shown
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "part", "target": "#invitation-lab"}})
+            viewer_voice.until(lambda m: m.get("talk", {}).get("cmd") == "part"
+                               and m["talk"].get("room") == "#invitation-lab")
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "join", "target": "#invitation-lab"}})
+            viewer_voice.until(lambda m: "invite-only (+i)" in m.get("error", {}).get("msg", ""))
+            for flag in ("-i", "-s"):
+                owner.send({"msg": {"type": "talk"}, "talk": {
+                    "cmd": "mode", "target": "#invitation-lab", "data": flag}})
+                owner.until(lambda m: m.get("talk", {}).get("cmd") == "mode"
+                            and m["talk"].get("data") == flag)
+            viewer_voice.send({"msg": {"type": "talk"}, "talk": {
+                "cmd": "join", "target": "#invitation-lab"}})
+            viewer_voice.until(lambda m: m.get("talk", {}).get("cmd") == "join"
+                               and m["talk"].get("room") == "#invitation-lab")
+            print("PASS: +i/+s persistence, secret LIST filtering, /INVITE permission and one-use JOIN")
+
             viewer_voice.socket.close()
             print("PASS: IRC +m/+v/+o room modes, separate voice/PTT grants, persistent room moderation")
 
