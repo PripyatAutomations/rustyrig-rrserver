@@ -57,7 +57,7 @@ For manual examination on the server:
 
 ```sh
 sudo -u rustyrig ls -l /var/lib/rustyrig/bug-reports/
-sudo -u rustyrig tar -tzf /var/lib/rustyrig/bug-reports/rrserver-*.tgz
+sudo -u rustyrig tar -tzf /var/lib/rustyrig/bug-reports/rrserver-YYYY-MM-DD_HH-MM-SS-PID-XXXXXXXX.tgz
 ```
 
 In desktop run mode, use the configured desktop user instead of
