@@ -194,7 +194,7 @@ static gboolean rrserver_sighup(gpointer user) {
  * inside an async signal handler. This does not invoke a debugger or stop PTT. */
 static gboolean rrserver_sigusr1(gpointer user) {
    (void)user;
-   if (dying || !cfg_get_bool("support.sigusr1", false)) {
+   if (dying || !(cfg_get("support.sigusr1") && !g_ascii_strcasecmp(cfg_get("support.sigusr1"), "true"))) {
       Log(LOG_INFO, "support", "SIGUSR1 diagnostic request ignored (disabled or shutting down)");
       return G_SOURCE_CONTINUE;
    }
