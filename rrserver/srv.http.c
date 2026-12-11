@@ -628,13 +628,14 @@ static void roomvoice_recompute(unsigned index, const char *reason) {
       roomvoice_broadcast(index, "changed", "No mutually supported compressed codec; voice muted");
       return;
    }
-   if (selection.changed) {
-      room->speaker = NULL; /* mute on codec change until new room PTT */
+   if (selection.changed || room->bandwidth_kbps != selection.bandwidth_kbps) {
+      /* An unchanged codec may still require a different encoder bitrate.
+       * Reset room PTT before advertising the new common bandwidth. */
+      room->speaker = NULL;
+      room->keyed_at = 0;
       memcpy(room->codec, selection.codec, sizeof(room->codec));
       room->bandwidth_kbps = selection.bandwidth_kbps;
-      roomvoice_broadcast(index, "changed", reason ? reason : "Room capabilities changed");
-   } else {
-      room->bandwidth_kbps = selection.bandwidth_kbps;
+      roomvoice_broadcast(index, "changed", reason ? reason : "Room codec or bandwidth changed");
    }
 }
 static void roomvoice_cleanup(void) {
