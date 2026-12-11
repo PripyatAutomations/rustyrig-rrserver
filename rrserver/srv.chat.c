@@ -727,7 +727,8 @@ bool ws_room_sdr_tuning_owner(rrconn_t *client, const char *room) {
    return false;
 }
 
-bool ws_client_join_room(rrconn_t *cptr, const char *room) {
+static bool ws_client_join_room_key(rrconn_t *cptr, const char *room,
+                                    const char *key) {
    if (!cptr || !ws_room_name_valid(room)) {
       return false;
    }
@@ -743,6 +744,11 @@ bool ws_client_join_room(rrconn_t *cptr, const char *room) {
 
    if (ws_client_in_room(cptr, canonical)) {
       return true;
+   }
+   if (!rrserver_room_key_matches(canonical, key)) {
+      rrserver_send_target_error(cptr, canonical,
+          "JOIN denied: this rig room requires a key (+k)");
+      return false;
    }
    rr_room_join_check_t check = {.room = canonical, .allowed = true};
    event_emit_binary(RR_ROOM_JOIN_CHECK_EVENT, cptr, &check, sizeof(check));
@@ -775,6 +781,11 @@ bool ws_client_join_room(rrconn_t *cptr, const char *room) {
    }
 
    return true;
+}
+
+/* Legacy/internal joins carry no key and cannot bypass +k. */
+bool ws_client_join_room(rrconn_t *cptr, const char *room) {
+   return ws_client_join_room_key(cptr, room, NULL);
 }
 
 bool ws_client_part_room(rrconn_t *cptr, const char *room) {
@@ -1552,7 +1563,9 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
 
             return false;
          }
-         bool room_ok = joining ? ws_client_join_room(cptr, requested) : ws_client_part_room(cptr, requested);
+         bool room_ok = joining
+             ? ws_client_join_room_key(cptr, requested, dict_get(d, "talk.key", NULL))
+             : ws_client_part_room(cptr, requested);
 
          if (!room_ok) {
             rrserver_send_target_error(cptr, requested, "%s failed for room %s", joining ? "JOIN" : "PART", requested ? requested : "(none)");
@@ -1601,7 +1614,7 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
              !*recipient || strlen(recipient) > 100 ||
              strpbrk(recipient, " \t\r\n,;")) {
             rrserver_send_target_error(cptr, requested,
-                "Usage: /INVITE USER #room");
+                "Usage: /invite #room USER");
             return false;
          }
          const char *home = "";
