@@ -53,6 +53,16 @@ struct remote_session *rr_relay_remote_for(rrconn_t *client) {
    return NULL;
 }
 
+/* Signed relay sessions are synthetic protocol clients, not HTTP sockets.
+ * Only established sessions with an authenticated live route may enter
+ * owner-side room voice; user privileges are checked again by room access. */
+bool rrserver_relay_remote_session_live(rrconn_t *client) {
+   struct remote_session *remote = rr_relay_remote_for(client);
+   return remote && client->authenticated && client->user &&
+          client->user == &remote->remote_account && client->user->enabled &&
+          rrserver_links_route(remote->origin) != NULL;
+}
+
 /* File grants are always resolved by the owning server against the
  * authenticated remote principal, never against a local uid or an origin-site
  * admin role. The share name is the file resource key. */
