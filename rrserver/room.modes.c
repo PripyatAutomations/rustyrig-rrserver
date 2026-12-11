@@ -91,8 +91,8 @@ static bool member_mode(const char *room, rrconn_t *client, bool want_operator) 
 /* Match stable authenticated account names, not display nicknames. */
 bool rrserver_room_banned(const char *room, rrconn_t *client) {
 #ifdef USE_SQLITE
-   if (!room || !client || !client->user || !client->user->name ||
-       !room_mode_tables()) {
+   if (!room || !client || !client->user ||
+       !*client->user->name || !room_mode_tables()) {
       return false;
    }
    sqlite3_stmt *stmt = NULL;
@@ -220,7 +220,7 @@ bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
       }
       bool self_ban = regexec(&expression, actor->user->name, 0, NULL, 0) == 0;
       regfree(&expression);
-      if (self_ban) {
+      if (enabled && self_ban) {
          return false;
       }
       sql = enabled ?
