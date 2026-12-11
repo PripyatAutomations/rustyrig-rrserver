@@ -30,6 +30,7 @@
 #include <rrserver/room.modes.h>
 #ifdef HOST_POSIX
 extern void rrserver_roomvoice_mode_changed(const char *room);
+extern void rrserver_roomvoice_permissions_changed(const char *room);
 #endif
 #include <rrserver/relay.internal.h>
 /* The standalone media-channel fixture does not link the relay engine. */
@@ -1620,6 +1621,11 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
             rrserver_roomvoice_mode_changed(requested);
 #endif
             media_send_available_all(NULL);
+         }
+         if (mode == 'm' || mode == 'v' || mode == 'o') {
+#ifdef HOST_POSIX
+            rrserver_roomvoice_permissions_changed(requested);
+#endif
          }
          dict *changed = dict_new();
          if (changed) {
