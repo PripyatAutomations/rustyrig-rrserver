@@ -424,3 +424,14 @@ rr_server_rig_t *rrserver_rig_for_room(const char *room) {
 
    return ctx.radio;
 }
+
+/* Backend-scoped room join secret. It never enters room mode snapshots,
+ * user inventories, or signed client-facing catalog descriptors. */
+const char *rrserver_rig_room_key(const char *room) {
+   rr_server_rig_t *radio = rrserver_rig_for_room(room);
+   if (!radio) {
+      return NULL;
+   }
+   const char *alias = rr_rig_registry_alias(rig.rigs, radio);
+   return alias ? rr_rig_config_get(alias, "room-key") : NULL;
+}
