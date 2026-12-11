@@ -5,7 +5,7 @@ Server support reports are **disabled by default**. Enable this in
 
 ```ini
 support.sigusr1=true
-support.dump-dir=/var/lib/rustyrig/bug-reports
+support.dump-dir=auto
 ```
 
 ### Request a report
@@ -26,17 +26,35 @@ is accepted from the protocol request.
 
 ### Local archive and privacy
 
-The helper creates an archive named
-`rrserver-YYYY-MM-DD_HH-MM-SS-PID-XXXXXXXX.tgz` in the configured
-`support.dump-dir`, defaulting to `/var/lib/rustyrig/bug-reports`.
-The directory is mode **0700**, owned by the server runtime account, and
-each completed archive is mode **0600**. The package's post-install and
-desktop/system run-mode migration steps maintain that ownership. The
-destination must be absolute and cannot be inside the configured HTTP
-document root. Pre-existing outputs are never overwritten; an incomplete
-archive is not published. A helper timeout is logged and terminates the
-helper without stopping the radio daemon.
+The helper creates a `rrserver-YYYY-MM-DD_HH-MM-SS-PID-XXXXXXXX.tgz`
+archive in `support.dump-dir`. With its default value `auto`, the directory
+depends on the selected runtime mode:
 
+| Run mode | Default report directory |
+| --- | --- |
+| System service (`rustyrig` account) | `/var/lib/rustyrig/bug-reports/` |
+| Desktop session | `$XDG_STATE_HOME/rustyrig/bug-reports/` |
+| Desktop without `XDG_STATE_HOME` | `~/.local/state/rustyrig/bug-reports/` |
+
+The server reads `/etc/rustyrig/rrserver.run-mode` and checks that the
+selected desktop user matches the running account. A manually started
+server that does not match the configured desktop user uses the system
+default unless an absolute `support.dump-dir` is explicitly configured.
+The desktop directory is created on first use. Changing run mode doesn't
+move old archives; earlier system reports remain in `/var/lib/rustyrig`.
+
+Keeping persistent support artifacts in `/var/lib` is appropriate for
+system services; `/var/log` is reserved for the live log. Desktop sessions
+use XDG state alongside the existing `rrserver-session.log`.
+
+The report directory must be owned by the runtime user and mode **0700**;
+archives use **0600**. The system package provisions its service directory,
+but does not create or chown the desktop user's archive directory.
+An explicit `support.dump-dir` can override either default. Never
+configure it inside the HTTP document root or an exported file share.
+Pre-existing outputs aren't overwritten, and incomplete archives aren't
+published. A helper timeout is logged and terminates the helper without
+stopping the server.
 Contents:
 
 - `report.txt`: creation time, server PID, version, source log path, scope,
@@ -60,9 +78,10 @@ sudo -u rustyrig ls -l /var/lib/rustyrig/bug-reports/
 sudo -u rustyrig tar -tzf /var/lib/rustyrig/bug-reports/rrserver-YYYY-MM-DD_HH-MM-SS-PID-XXXXXXXX.tgz
 ```
 
-In desktop run mode, use the configured desktop user instead of
-`rustyrig`. Review an individual selected archive rather than unpacking
-all reports into a public directory.
+In desktop run mode, use the selected desktop account and look under
+`$XDG_STATE_HOME/rustyrig/bug-reports/` (falling back to
+`~/.local/state/rustyrig/bug-reports/`). Review a selected archive rather
+than unpacking all reports into a public directory.
 
 The Python 3 standard-library helper lives at
 `/usr/libexec/rustyrig/rrserver-support-bundle`. A completed report does
