@@ -13,4 +13,6 @@ bool rrserver_rig_room_add(struct rr_server_rig *radio);
 bool rrserver_rig_room_refresh_capabilities(struct rr_server_rig *radio);
 bool rrserver_rig_room_add_named(struct rr_server_rig *radio, const char *room);
 struct rr_server_rig *rrserver_rig_for_room(const char *room);
+/* Borrowed owner-only configuration value; NEVER serialize to clients. */
+const char *rrserver_rig_room_key(const char *room);
 #endif
