@@ -679,6 +679,31 @@ static void roomvoice_broadcast(unsigned index, const char *cmd, const char *rea
       }
    }
 }
+/* Release one decoder track for every listener when its source leaves.
+ * No speaker identity comes from a client-supplied media packet. */
+static void roomvoice_speaker_left(unsigned index, unsigned speaker) {
+   if (index >= RR_ROOMVOICE_ROOMS || !speaker || speaker > RR_ROOMVOICE_PEERS) {
+      return;
+   }
+   rr_roomvoice_room *room = &roomvoice_rooms[index];
+   for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
+      rr_roomvoice_peer *peer = &roomvoice_peers[i];
+      if (!peer->client || peer->room_index != index || !roomvoice_peer_live(peer)) {
+         continue;
+      }
+      dict *d = dict_new();
+      if (!d) {
+         continue;
+      }
+      dict_add(d, "msg.type", "roomvoice");
+      dict_add(d, "roomvoice.cmd", "speaker-left");
+      dict_add(d, "roomvoice.room", room->room);
+      dict_add_uint(d, "roomvoice.stream", RR_ROOMVOICE_STREAM_FIRST + index);
+      dict_add_uint(d, "roomvoice.speaker", speaker);
+      ws_send_dict(NULL, peer->client, d, WEBSOCKET_OP_TEXT);
+      dict_free(d);
+   }
+}
 /* Recalculate from real joined peers AND the server's configured encoders.
  * No unknown/test/PCM codec is eligible; a failed intersection disables TX. */
 static void roomvoice_recompute(unsigned index, const char *reason) {
@@ -731,6 +756,7 @@ static void roomvoice_cleanup(void) {
       if (peer->client && !roomvoice_peer_live(peer)) {
          unsigned index = peer->room_index;
          memset(peer, 0, sizeof(*peer));
+         roomvoice_speaker_left(index, i + 1);
          dirty[index] = true;
       }
    }
@@ -871,7 +897,9 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
    if (!strcmp(cmd, "leave")) {
       bool was_speaker = membership->keyed;
       roomvoice_notify(client, room, index, "left", NULL);
+      unsigned speaker = (unsigned)(membership - roomvoice_peers) + 1;
       memset(membership, 0, sizeof(*membership));
+      roomvoice_speaker_left(index, speaker);
       roomvoice_cleanup();
       bool occupied = false;
       for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
