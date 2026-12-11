@@ -96,7 +96,8 @@ fi
 # Keep server identity and SQLite DB; only migrate their ownership while
 # both old and new services are stopped. Never regenerate node identity.
 for dir in /var/lib/rustyrig/db /var/lib/rustyrig/identity \
-           /var/lib/rustyrig/recordings /var/log/rustyrig /var/run/rustyrig; do
+           /var/lib/rustyrig/recordings /var/lib/rustyrig/bug-reports \\
+           /var/log/rustyrig /var/run/rustyrig; do
     [ -d "$dir" ] || continue
     [ ! -L "$dir" ] || { echo "Refusing symlink $dir" >&2; exit 1; }
     chown -R "$owner:rustyrig" "$dir"
@@ -104,6 +105,7 @@ done
 chown "$owner:rustyrig" /var/lib/rustyrig
 chmod 0755 /var/lib/rustyrig
 chmod 0700 /var/lib/rustyrig/identity
+[ ! -d /var/lib/rustyrig/bug-reports ] || chmod 0700 /var/lib/rustyrig/bug-reports
 for private in server-ed25519.pem tls-key.pem; do
     [ ! -f "/var/lib/rustyrig/identity/$private" ] ||
         chmod 0600 "/var/lib/rustyrig/identity/$private"
