@@ -812,6 +812,17 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
       }
    }
    if (!strcmp(cmd, "join")) {
+      /* Current clients maintain one active room decoder/microphone context
+       * per server. Do not silently retain a second room subscription and
+       * leave invisible listeners holding codec negotiation hostage. */
+      for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; ++i) {
+         rr_roomvoice_peer *peer = &roomvoice_peers[i];
+         if (peer->client == client && roomvoice_peer_live(peer) &&
+             strcasecmp(roomvoice_rooms[peer->room_index].room, name)) {
+            ws_send_error(client, "Leave the current room voice before joining another");
+            return false;
+         }
+      }
       const char *codecs = dict_get(request, "roomvoice.codecs", "");
       unsigned kbps = dict_get_uint(request, "roomvoice.bandwidth-kbps", 0);
       if (!*codecs || strlen(codecs) >= sizeof(roomvoice_peers[0].codecs) ||
