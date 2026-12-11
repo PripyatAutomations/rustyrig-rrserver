@@ -58,6 +58,7 @@ rrserver_objs += database.o		# sqlite3 database stuff
 rrserver_objs += database.accounting.o
 rrserver_objs += database.privileges.o
 rrserver_objs += database.rooms.o
+rrserver_objs += room.modes.o # Independent IRC-style moderated chat/voice privileges
 rrserver_objs += database.users.o
 rrserver_objs += defconfig.o		# Default configuration
 rrserver_objs += events.o		# Our event hooks
