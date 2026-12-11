@@ -1053,7 +1053,7 @@ static void add_object(const char *uuid, const char *type, const char *owner, co
    dict_add(d, "object.alias", alias);
    dict_add(d, "object.name", alias);
    dict_add(d, "object.room", room);
-   if (room && rrserver_room_secret(room)) {
+   if (room && strcmp(type, "node") && rrserver_room_secret(room)) {
       /* The signed descriptor stays on servers for mesh authority/routing,
        * but cannot enter the client discovery catalog. */
       dict_add(d, "catalog.visibility", "server-only");
