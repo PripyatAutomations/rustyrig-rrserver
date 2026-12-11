@@ -733,6 +733,11 @@ struct catalog *rr_relay_room_catalog(const char *room) {
    return rr_relay_find_catalog(key);
 }
 
+bool rrserver_relay_room_is_remote(const char *room) {
+   struct catalog *owner = rr_relay_room_catalog(room);
+   return owner && !rr_relay_local_owner(owner->owner);
+}
+
 /* Resolve the room targeted by a supported relay message. */
 const char *rr_relay_message_room(dict *d) {
    const char *room = dict_get(d, "cat.room", dict_get(d, "talk.room", dict_get(d, "request.room", dict_get(d, "media.room", NULL))));
