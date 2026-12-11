@@ -331,7 +331,9 @@ static bool voice_online(rrconn_t *c) {
          return c->authenticated && c->is_ws && c->user && c->user->enabled;
       }
    }
-   return false;
+   /* The signed mesh application relay maintains synthetic owner-side
+    * rrconn sessions; their identity and route are checked independently. */
+   return rrserver_relay_remote_session_live(c);
 }
 static void voice_expire(void) {
    for (unsigned i = 0; i < RR_VOICE_MAX_CALLS; i++) {
@@ -792,7 +794,7 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
     * but only the catalog owner may allocate a room voice graph. A local
     * second mixer would silently split the same room across nodes. */
    if (rrserver_relay_room_is_remote(name)) {
-      ws_send_error(client, "Remote room voice requires a mesh media attachment; local mixer not created");
+      ws_send_error(client, "Room voice owner mismatch: request must be relayed to authoritative node");
       return false;
    }
    unsigned index = RR_ROOMVOICE_ROOMS;
@@ -1385,6 +1387,9 @@ bool ws_binframe_process_mg(rrconn_t *client, const char *data, size_t len) {
        frame.hdr.stream >= RR_ROOMVOICE_STREAM_FIRST &&
        frame.hdr.stream < RR_ROOMVOICE_STREAM_FIRST + RR_ROOMVOICE_ROOMS &&
        frame.hdr.rig == RR_BINFRAME_RIG_NA && frame.hdr.vfo == RR_BINFRAME_VFO_NA) {
+      if (rrserver_relay_roomvoice_incoming(client, data, len, frame.hdr.stream)) {
+         return true; /* Remote owner, signed mesh relay handles the frame. */
+      }
       return roomvoice_media_frame(client, &frame);
    }
    if (frame.hdr.subsystem == RR_BINFRAME_SUBSYS_AUDIO && frame.hdr.stream >= 192 && frame.hdr.direction == RR_BINFRAME_DIR_TX &&
