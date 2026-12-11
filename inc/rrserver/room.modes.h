@@ -13,6 +13,9 @@ bool rrserver_room_operator(const char *room, rrconn_t *client);
 bool rrserver_room_high_quality(const char *room);
 bool rrserver_room_invite_only(const char *room);
 bool rrserver_room_secret(const char *room);
+/* Password is configured on the owning rig backend, never a room MODE argument. */
+bool rrserver_room_has_key(const char *room);
+bool rrserver_room_key_matches(const char *room, const char *supplied);
 bool rrserver_room_invited(const char *room, rrconn_t *client);
 bool rrserver_room_invite(const char *room, rrconn_t *actor,
                           const char *username, const char *home);
