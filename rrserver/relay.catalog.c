@@ -1053,6 +1053,9 @@ static void add_object(const char *uuid, const char *type, const char *owner, co
    dict_add(d, "object.alias", alias);
    dict_add(d, "object.name", alias);
    dict_add(d, "object.room", room);
+   if (room && strcmp(type, "node")) {
+      dict_add_bool(d, "catalog.key-required", rrserver_room_has_key(room));
+   }
    if (room && strcmp(type, "node") && rrserver_room_secret(room)) {
       /* The signed descriptor stays on servers for mesh authority/routing,
        * but cannot enter the client discovery catalog. */
@@ -2564,6 +2567,8 @@ static void inventory_entry(rrconn_t *client, const char *request, struct catalo
          dict_add(d, "inventory.location", location);
       }
       dict_add(d, "inventory.room", room);
+      dict_add_bool(d, "inventory.key-required",
+                    dict_get_bool(c->descriptor, "catalog.key-required", false));
 
       if (!strcmp(kind, "site")) {
          dict_add(d, "inventory.domain", cfg_get("domain"));
