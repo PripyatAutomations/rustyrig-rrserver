@@ -244,7 +244,7 @@ static gboolean rrserver_support_is_desktop(void) {
                             &mode_file, NULL, NULL)) {
       return FALSE;
    }
-   gchar **fields = g_strsplit_set(g_strstrip(mode_file), " \\t\\r\\n", -1);
+   gchar **fields = g_strsplit_set(g_strstrip(mode_file), " \t\r\n", -1);
    gboolean desktop = g_strcmp0(fields[0], "desktop") == 0 &&
                       fields[1] && g_strcmp0(fields[1], g_get_user_name()) == 0;
    g_strfreev(fields);
