@@ -538,12 +538,14 @@ typedef struct {
    unsigned room_index;
    char session[96], codecs[192];
    unsigned bandwidth_kbps;
+   bool hq_capable;
    bool keyed;
    uint64_t keyed_at;
 } rr_roomvoice_peer;
 typedef struct {
    char room[128], codec[5];
    unsigned bandwidth_kbps;
+   unsigned sample_rate; /* Opus decoder clock 16k or 48k. */
    uint64_t frame_window;
    unsigned frame_count;
    size_t window_bytes;
@@ -655,11 +657,10 @@ static void roomvoice_notify(rrconn_t *peer, const rr_roomvoice_room *room,
    dict_add(d, "roomvoice.cmd", cmd);
    dict_add(d, "roomvoice.room", room->room);
    dict_add(d, "roomvoice.codec", room->codec);
-   /* HQ is policy requested by +H. Until an independently negotiated
-    * 44.1/48 kHz Opus media path exists, live room voice stays at 16 kHz. */
-   bool hq = rrserver_room_high_quality(room->room);
-   dict_add_bool(d, "roomvoice.hq-requested", hq);
-   if (hq) dict_add(d, "roomvoice.preferred-rates", "48000 44100");
+   dict_add_bool(d, "roomvoice.hq-requested",
+                 rrserver_room_high_quality(room->room));
+   dict_add_uint(d, "roomvoice.sample-rate",
+                 room->sample_rate ? room->sample_rate : 16000u);
    dict_add_uint(d, "roomvoice.stream", RR_ROOMVOICE_STREAM_FIRST + index);
    unsigned speakers = roomvoice_active_count(index);
    unsigned per_speaker = room->bandwidth_kbps / (speakers ? speakers : 1u);
