@@ -934,12 +934,15 @@ static bool roomvoice_media_frame(rrconn_t *sender, const struct rr_binframe *fr
     * Receivers each own a decoder and connect it to their local room mixer.
     * Never forward the sending microphone back to its own speaker. */
    uint8_t payload[4097];
-   payload[0] = (uint8_t)speaker_id;
-   memcpy(payload + 1, frame->data, frame->len);
+   size_t encoded_length = 0;
+   if (!rr_room_voice_payload_wrap(payload, sizeof(payload), speaker_id,
+                                   frame->data, frame->len, &encoded_length)) {
+      return false;
+   }
    uint8_t *packet = NULL;
    int n = rr_binframe_frame(&packet, RR_BINFRAME_SUBSYS_AUDIO, room->codec,
                             RR_BINFRAME_DIR_RX, RR_BINFRAME_VFO_NA, RR_BINFRAME_RIG_NA,
-                            frame->hdr.stream, frame->hdr.seq, at, payload, frame->len + 1);
+                            frame->hdr.stream, frame->hdr.seq, at, payload, encoded_length);
    if (n < 0 || !packet) {
       return false;
    }
