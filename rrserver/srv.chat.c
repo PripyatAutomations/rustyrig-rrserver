@@ -28,6 +28,9 @@
 #include <librrprotocol/server.events.h>
 #include <rrserver/srv.chat.internal.h>
 #include <rrserver/room.modes.h>
+#ifdef HOST_POSIX
+extern void rrserver_roomvoice_mode_changed(const char *room);
+#endif
 #include <rrserver/relay.internal.h>
 /* The standalone media-channel fixture does not link the relay engine. */
 extern struct remote_session *rr_relay_remote_for(rrconn_t *) __attribute__((weak));
@@ -1611,9 +1614,11 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
             return false;
          }
          if (mode == 'H') {
-            /* The network policy changed. Publish to all subscribed clients,
-             * but preserve the live wire format until a supported HQ codec
-             * transport can switch without disrupting other subscribers. */
+            /* Reevaluate each active Opus listener before announcing the
+             * media policy. Incompatible listeners force 16 kHz fallback. */
+#ifdef HOST_POSIX
+            rrserver_roomvoice_mode_changed(requested);
+#endif
             media_send_available_all(NULL);
          }
          dict *changed = dict_new();
