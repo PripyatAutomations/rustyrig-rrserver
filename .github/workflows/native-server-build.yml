@@ -93,3 +93,18 @@ jobs:
           PROFILE=rrserver bash rrserver/tests/test_mesh_native_live.sh
       - name: Standalone CW key safety and timing regression
         run: make -C rrpk/src/rustyrig-rrserver test-cw-key
+
+  support-bundle:
+    name: Local support bundle regression
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check Python helper and packaging shell syntax
+        run: |
+          python3 -m py_compile tools/rrserver-support-bundle.py
+          sh -n packaging/rrserver-session-setup.sh
+          sh -n debian/rustyrig-server.postinst
+      - name: Exercise private, unsubmitted support archives
+        run: python3 -m unittest discover -s tests/selftest -p test_support_bundle.py -v
