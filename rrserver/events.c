@@ -682,6 +682,10 @@ void rrserver_register_events(void) {
    event_on("authdb.load", rrserver_handle_authdb_load, NULL);
    event_on_binary(RR_SERVER_AUTH_REFRESH_EVENT, rrserver_auth_refresh, NULL);
    event_on("server.poll", rrserver_auth_poll, NULL);
+#ifdef HOST_POSIX
+   extern void rrserver_roomvoice_poll(const char *, const char *, rrconn_t *, void *);
+   event_on("server.poll", rrserver_roomvoice_poll, NULL);
+#endif
    event_on("hello", rrserver_handle_hello, NULL);
    event_on("latency", rrserver_handle_latency, NULL);
    event_on("ptt.off", rrserver_handle_ptt_off, NULL);
