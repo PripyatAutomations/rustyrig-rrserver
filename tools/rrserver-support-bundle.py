@@ -27,7 +27,7 @@ def private_directory(path: Path) -> None:
     if not path.is_absolute():
         raise ValueError("Support dump directory must be absolute")
     try:
-        path.mkdir(mode=0o700)
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
     except FileExistsError:
         pass
     info = path.lstat()  # Do not accept a symlink to a different directory.
