@@ -84,5 +84,12 @@ jobs:
           pkg-config --exists librustyrig glib-2.0
           cd rrpk/src/rustyrig-rrserver
           bash rrserver/tests/test_audio_routing.sh
+      - name: Live ordinary-room voice and authenticated two-node mesh regressions
+        run: |
+          cd rrpk/src/rustyrig-rrserver
+          test -x bin/rrserver
+          test -x bin/rrhashpass
+          PROFILE=rrserver bash rrserver/tests/test_rig_rooms_live.sh
+          PROFILE=rrserver bash rrserver/tests/test_mesh_native_live.sh
       - name: Standalone CW key safety and timing regression
         run: make -C rrpk/src/rustyrig-rrserver test-cw-key
