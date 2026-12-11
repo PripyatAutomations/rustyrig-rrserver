@@ -655,6 +655,11 @@ static void roomvoice_notify(rrconn_t *peer, const rr_roomvoice_room *room,
    dict_add(d, "roomvoice.cmd", cmd);
    dict_add(d, "roomvoice.room", room->room);
    dict_add(d, "roomvoice.codec", room->codec);
+   /* HQ is policy requested by +H. Until an independently negotiated
+    * 44.1/48 kHz Opus media path exists, live room voice stays at 16 kHz. */
+   bool hq = rrserver_room_high_quality(room->room);
+   dict_add_bool(d, "roomvoice.hq-requested", hq);
+   if (hq) dict_add(d, "roomvoice.preferred-rates", "48000 44100");
    dict_add_uint(d, "roomvoice.stream", RR_ROOMVOICE_STREAM_FIRST + index);
    unsigned speakers = roomvoice_active_count(index);
    unsigned per_speaker = room->bandwidth_kbps / (speakers ? speakers : 1u);
