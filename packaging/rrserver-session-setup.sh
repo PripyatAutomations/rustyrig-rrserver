@@ -96,7 +96,7 @@ fi
 # Keep server identity and SQLite DB; only migrate their ownership while
 # both old and new services are stopped. Never regenerate node identity.
 for dir in /var/lib/rustyrig/db /var/lib/rustyrig/identity \
-           /var/lib/rustyrig/recordings /var/lib/rustyrig/bug-reports \
+           /var/lib/rustyrig/recordings \
            /var/log/rustyrig /var/run/rustyrig; do
     [ -d "$dir" ] || continue
     [ ! -L "$dir" ] || { echo "Refusing symlink $dir" >&2; exit 1; }
@@ -105,7 +105,20 @@ done
 chown "$owner:rustyrig" /var/lib/rustyrig
 chmod 0755 /var/lib/rustyrig
 chmod 0700 /var/lib/rustyrig/identity
-[ ! -d /var/lib/rustyrig/bug-reports ] || chmod 0700 /var/lib/rustyrig/bug-reports
+# Preserve existing system-service support reports when moving to Desktop mode.
+# Desktop reports are kept in that user's XDG state directory instead.
+if [ "$mode" = system ]; then
+    [ ! -L /var/lib/rustyrig/bug-reports ] || {
+        echo "Refusing symlink /var/lib/rustyrig/bug-reports" >&2
+        exit 1
+    }
+    if [ -d /var/lib/rustyrig/bug-reports ]; then
+        chown -R rustyrig:rustyrig /var/lib/rustyrig/bug-reports
+        chmod 0700 /var/lib/rustyrig/bug-reports
+    else
+        install -d -o rustyrig -g rustyrig -m 0700 /var/lib/rustyrig/bug-reports
+    fi
+fi
 for private in server-ed25519.pem tls-key.pem; do
     [ ! -f "/var/lib/rustyrig/identity/$private" ] ||
         chmod 0600 "/var/lib/rustyrig/identity/$private"
