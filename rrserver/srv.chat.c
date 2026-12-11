@@ -1598,14 +1598,14 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
          char action = 0, mode = 0, subject[97] = {0}, extra[2] = {0};
          int count = sscanf(data, " %c%c %96s %1s", &action, &mode, subject, extra);
          if ((action != '+' && action != '-') ||
-             (mode != 'm' && mode != 'v' && mode != 'o') ||
-             (mode == 'm' ? count != 2 : count != 3)) {
+             (mode != 'm' && mode != 'H' && mode != 'v' && mode != 'o') ||
+             ((mode == 'm' || mode == 'H') ? count != 2 : count != 3)) {
             rrserver_send_target_error(cptr, requested,
-                "Usage: /mode #room +m|-m or +v|-v USER or +o|-o USER");
+                "Usage: /mode #room +m|-m | +H|-H | +v|-v USER | +o|-o USER");
             return false;
          }
          if (!rrserver_room_mode_change(requested, cptr, mode, action == '+',
-                                        mode == 'm' ? NULL : subject)) {
+                                        (mode == 'm' || mode == 'H') ? NULL : subject)) {
             rrserver_send_target_error(cptr, requested,
                 "MODE denied: operator required (+o restricted to local server staff)");
             return false;
