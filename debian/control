@@ -9,7 +9,7 @@ Build-Depends:
  python3,
  pkg-config,
  libbsd-dev,
- librustyaxe-dev (>= 0.2.7),
+ librustyaxe-dev (>= 0.2.10),
  librustyrig-dev (>= 1.1.4),
  librustyscript-dev,
  librrprotocol-dev (>= 0.2.6-1),
@@ -81,8 +81,9 @@ Package: rustyrig-server-directory-http
 Build-Profiles: <!pkg.rustyrig.client-only !pkg.rustyrig.no-http-helpers>
 Architecture: any
 Depends: rustyrig-server (= ${binary:Version}), ${shlibs:Depends}, ${misc:Depends}
+Recommends: librustyaxe-http-curl
 Description: Optional HTTPS transport for RustyRig SDR directory catalogs
- All server catalog providers share one bounded libcurl transport implementation.
+ All server catalog providers use the shared RustyAxe HTTP service.
  The server can still serve cached snapshots when this module is absent.
  It never performs an upstream fetch merely because rrserver starts.
 

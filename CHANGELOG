@@ -1,5 +1,8 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Route the optional catalog HTTPS fetch module through librustyaxe's
+    HTTP API. Only pinned mesh enrollment still requires libcurl directly.
+
   * Reuse the shared librustyrig schema-1 parser for all server SDR directory
     providers, including persisted last-good snapshot validation.
 
