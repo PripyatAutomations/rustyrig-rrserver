@@ -1432,7 +1432,8 @@ void handle_frame(struct link_session *session, const char *data, size_t length)
          /* For live commands, merely verifying a packet-supplied Ed25519 key is not sufficient: the key must be enrolled/pinned for claimed UUID. Catalog
           * discovery/revocation have their own admission paths. */
          bool control = !strcmp(kind, "request") || !strcmp(kind, "reply") || !strcmp(kind, "subscribe") || !strcmp(kind, "unsubscribe") ||
-                        !strcmp(kind, "state") || !strcmp(kind, "close") || !strcmp(kind, "identity-revocation-ack");
+                        !strcmp(kind, "state") || !strcmp(kind, "close") || !strcmp(kind, "identity-revocation-ack") ||
+                        !strcmp(kind, "ttl-exceeded");
          bool trusted = true;
 
          if (match && control) {
