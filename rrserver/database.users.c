@@ -91,6 +91,20 @@ bool db_user_key_revoke(sqlite3 *db, const char *username, const char *key_id) {
    if (!db || !username || !*username || !key_id || !*key_id) {
       return false;
    }
+   /* Keep an independently verified key if password authentication is off. */
+   if (!db_user_password_login_enabled(db, username)) {
+      sqlite3_stmt *remaining = NULL;
+      int other = 0;
+      if (sqlite3_prepare_v2(db,
+            "SELECT count(*) FROM user_public_keys k JOIN users u ON u.uid=k.uid "
+            "WHERE u.name=?1 AND k.enabled=1 AND k.key_id<>?2 AND k.last_used_at IS NOT NULL",
+            -1, &remaining, NULL) != SQLITE_OK) return false;
+      sqlite3_bind_text(remaining, 1, username, -1, SQLITE_TRANSIENT);
+      sqlite3_bind_text(remaining, 2, key_id, -1, SQLITE_TRANSIENT);
+      if (sqlite3_step(remaining) == SQLITE_ROW) other = sqlite3_column_int(remaining, 0);
+      sqlite3_finalize(remaining);
+      if (other == 0) return false;
+   }
    sqlite3_stmt *stmt = NULL;
 
    if (sqlite3_prepare_v2(db,
