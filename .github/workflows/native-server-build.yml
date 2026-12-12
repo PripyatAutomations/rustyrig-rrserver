@@ -163,7 +163,10 @@ jobs:
           set -eu
           # Do not merely inspect DT_NEEDED: compile the same core without
           # curl headers or its pkg-config metadata on the runner.
-          apt-get remove -y libcurl4-openssl-dev
+          # APT may swap OpenSSL for GnuTLS curl-devel because unrelated
+          # GIS SDKs require *some* libcurl development implementation.
+          # Remove that unused SDK dependency in this disposable CI runner.
+          apt-get remove -y libproj-dev libcurl4-openssl-dev libcurl4-gnutls-dev libcurl4-nss-dev
           if pkg-config --exists libcurl; then
             echo 'libcurl SDK still present after removal' >&2
             exit 1
