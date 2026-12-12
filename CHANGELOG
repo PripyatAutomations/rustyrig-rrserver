@@ -1,5 +1,9 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Guard rrserver core ELF and Debian dependencies against accidental
+    linkage to optional hardware and desktop libraries in native CI.
+    Document the minimal-host module boundary and full-host parity checks.
+
   * Negotiate v2 baseline and optional metadata features before WebSocket login;
     downgrade descriptors for baseline peers, classify unsupported operations,
     and track capabilities for authenticated direct mesh neighbors.
