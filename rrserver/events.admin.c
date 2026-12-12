@@ -307,6 +307,12 @@ static bool admin_actor_has_sdr_priv(rrconn_t *client, const char *privilege) {
 }
 
 #ifdef USE_SQLITE
+bool rrserver_admin_room_moderation_allowed(rrconn_t *client) {
+   /* Remote users are never granted moderation by their origin server
+    * alone: admin_actor_has_priv enforces grants on this destination. */
+   return admin_actor_has_priv(client, "admin|owner");
+}
+
 /* Send one structured administration result without credential fields. */
 bool rrserver_admin_send(rrconn_t *client, const char *table, const char *action, dict *row) {
    dict *reply = dict_new();
@@ -3820,6 +3826,7 @@ static void admin_room_browser_reply(rrconn_t *client, const char *action,
       return;
    }
    dict_add(row, "room", room ? room : "");
+   dict_add(row, "owner", rrserver_links_node());
    if (message) {
       dict_add(row, "message", message);
    }
@@ -4354,7 +4361,7 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
       const char *room = dict_get(request, "talk.target", "");
       if (browser_list) {
          admin_room_browser_reply(client, "list-begin", "", NULL);
-         if (authorized && !rr_relay_remote_for(client) && masterdb) {
+         if (authorized && masterdb) {
             sqlite3_stmt *st = NULL;
             if (sqlite3_prepare_v2(masterdb,
                 "SELECT name, topic FROM rooms WHERE deleted=1 ORDER BY name;", -1, &st, NULL) == SQLITE_OK) {
@@ -4366,6 +4373,7 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
                   const char *name = (const char *)sqlite3_column_text(st, 0);
                   const char *topic = (const char *)sqlite3_column_text(st, 1);
                   dict_add(row, "room", name ? name : "");
+                  dict_add(row, "owner", rrserver_links_node());
                   dict_add(row, "topic", topic ? topic : "");
                   rrserver_admin_send(client, "room-browser", "list-row", row);
                   dict_free(row);
@@ -4377,9 +4385,9 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
          dict_free(request);
          return;
       }
-      if (!authorized || rr_relay_remote_for(client)) {
+      if (!authorized) {
          admin_room_browser_reply(client, "error", room,
-             "Admin or owner privileges on the directly connected room owner are required.");
+             "Destination requires admin/owner; relayed users also need remote-admin from this owner.");
          dict_free(request);
          return;
       }
