@@ -9,12 +9,11 @@ Build-Depends:
  python3,
  pkg-config,
  libbsd-dev,
- librustyaxe-dev (>= 0.2.10),
+ librustyaxe-dev (>= 0.2.12),
  librustyrig-dev (>= 1.1.6),
  librustyscript-dev,
  librrprotocol-dev (>= 0.2.6-1),
  librustyirc-dev (>= 0.2.6),
- libcurl4-openssl-dev <!pkg.rustyrig.no-http-helpers>,
  libudev-dev <!pkg.rustyrig.no-udev>,
  libssl-dev,
  libargon2-dev,
@@ -91,6 +90,7 @@ Package: rustyrig-server-mesh-enroll
 Build-Profiles: <!pkg.rustyrig.client-only !pkg.rustyrig.no-http-helpers>
 Architecture: any
 Depends: rustyrig-server (= ${binary:Version}), ${shlibs:Depends}, ${misc:Depends}
+Recommends: librustyaxe-http-curl
 Description: Optional pinned-HTTPS mesh enrollment for RustyRig server
  Provides the one-shot outbound enrollment operation to administrators.
  Existing enrolled servers retain normal mesh routing and inbound verification

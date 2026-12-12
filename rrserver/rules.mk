@@ -152,19 +152,12 @@ rrserver_objs += http.api.o
 rrserver_objs += http.bans.o
 rrserver_objs += ws.mediachan.o
 
-# Directory fetches use the shared RustyAxe HTTP ABI, not libcurl.
-# Only optional mesh enrollment still needs libcurl for SPKI pinning.
+# Catalog fetching and SPKI-pinned mesh enrollment both use the
+# shared RustyAxe HTTP service. Server core and helpers link no libcurl.
 USE_DIRECTORY_HTTP ?= true
 USE_MESH_ENROLL ?= true
 ifneq ($(filter-out true false,$(USE_DIRECTORY_HTTP) $(USE_MESH_ENROLL)),)
 $(error USE_DIRECTORY_HTTP and USE_MESH_ENROLL must be true or false)
-endif
-ifeq ($(filter clean distclean debclean uninstall,$(MAKECMDGOALS)),)
-ifeq ($(USE_MESH_ENROLL),true)
-ifeq ($(shell pkg-config --exists libcurl && echo yes),)
-$(error Mesh enrollment requires libcurl development files; install libcurl4-openssl-dev or USE_MESH_ENROLL=false)
-endif
-endif
 endif
 ifeq ($(USE_DIRECTORY_HTTP),true)
 bins += bin/rrserver-directory-http.so
@@ -175,10 +168,10 @@ bin/rrserver-directory-http.so: ${BUILD_DIR}/rrserver/module.directory-http.o
 endif
 ifeq ($(USE_MESH_ENROLL),true)
 bins += bin/rrserver-mesh-enroll.so
-${BUILD_DIR}/rrserver/mesh.enroll.o: CFLAGS_RRSERVER += -fPIC $(shell pkg-config --cflags libcurl)
+${BUILD_DIR}/rrserver/mesh.enroll.o: CFLAGS_RRSERVER += -fPIC $(shell pkg-config --cflags librustyaxe)
 bin/rrserver-mesh-enroll.so: ${BUILD_DIR}/rrserver/mesh.enroll.o
 	@mkdir -p bin
-	@$(CC) $(LIB_LDFLAGS) -o $@ $< $(shell pkg-config --libs libcurl) $(LDFLAGS)
+	@$(CC) $(LIB_LDFLAGS) -o $@ $< $(shell pkg-config --libs librustyaxe) $(LDFLAGS)
 endif
 extra_clean += ${BUILD_DIR}/rrserver/module.directory-http.o ${BUILD_DIR}/rrserver/mesh.enroll.o
 extra_clean += bin/rrserver-directory-http.so bin/rrserver-mesh-enroll.so
