@@ -263,25 +263,25 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
       return false;
    }
 
-   if (cptr->authenticated && (!strcasecmp(cmd, "login") || !strcasecmp(cmd, "pass"))) {
+   if (cptr->authenticated && (!strcasecmp(cmd, "login") || !strcasecmp(cmd, "pass") || !strcasecmp(cmd, "key-login") || !strcasecmp(cmd, "key-proof"))) {
       ws_send_error(cptr, "Already authenticated; reconnect to change accounts");
 
       return false;
    }
 
-   if ((!strcasecmp(cmd, "login") || !strcasecmp(cmd, "pass")) && !auth_tls_connection(cptr)) {
+   if ((!strcasecmp(cmd, "login") || !strcasecmp(cmd, "pass") || !strcasecmp(cmd, "key-login") || !strcasecmp(cmd, "key-proof")) && !auth_tls_connection(cptr)) {
       ws_kick_client(cptr, "Password login requires TLS");
 
       return false;
    }
 
-   if ((!strcasecmp(cmd, "login") || !strcasecmp(cmd, "pass")) && !auth_peer_allowed(cptr->user_ip)) {
+   if ((!strcasecmp(cmd, "login") || !strcasecmp(cmd, "pass") || !strcasecmp(cmd, "key-login") || !strcasecmp(cmd, "key-proof")) && !auth_peer_allowed(cptr->user_ip)) {
       ws_kick_client(cptr, "Too many authentication attempts; try again in a minute");
 
       return false;
    }
 
-   if (strcasecmp(cmd, "login") == 0) {
+   if (strcasecmp(cmd, "login") == 0 || strcasecmp(cmd, "key-login") == 0) {
       if (!user || !*user) {
          Log(LOG_WARN, "auth", "Login request did not include a username");
 
@@ -324,7 +324,11 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
          return false;
       }
 
-      if (cptr->user->password_expires > 0 && cptr->user->password_expires <= now) {
+      if (!strcasecmp(cmd, "login") && !db_user_password_login_enabled(masterdb, cptr->user->name)) {
+         ws_kick_client(cptr, "Password login is disabled for this account");
+         return false;
+      }
+      if (!strcasecmp(cmd, "login") && cptr->user->password_expires > 0 && cptr->user->password_expires <= now) {
          ws_kick_client(cptr, "Password expired; ask an administrator to reset it");
 
          return false;
@@ -356,7 +360,7 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
       dict *auth_msg = dict_new();
       dict_add(auth_msg, "msg.type", "auth");
       dict_add(auth_msg, "auth.cmd", "challenge");
-      dict_add(auth_msg, "auth.method", "tls-password-v1");
+      dict_add(auth_msg, "auth.method", !strcasecmp(cmd, "key-login") ? "ed25519-v1" : "tls-password-v1");
       dict_add(auth_msg, "auth.nonce", cptr->nonce);
       dict_add(auth_msg, "auth.user", user);
       dict_add(auth_msg, "auth.token", cptr->token);
@@ -393,10 +397,10 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
       /* PARITY: rrclient/cmd.misc.c cmd_quit and rustyrig-www/js/webui.auth.js logout. */
       const char *reason = !strcasecmp(cmd, "quit") ? dict_get(d, "auth.msg", "Logged out. 73!") : "Logged out. 73!";
       ws_kick_client(cptr, reason && *reason ? reason : "Logged out. 73!");
-   } else if (strcasecmp(cmd, "pass") == 0) {
+   } else if (strcasecmp(cmd, "pass") == 0 || strcasecmp(cmd, "key-proof") == 0) {
       bool guest = false;
 
-      if (pass == NULL || token == NULL) {
+      if ((!strcasecmp(cmd, "pass") && pass == NULL) || token == NULL) {
          Log(LOG_DEBUG, "auth", "auth pass command without password <%p> / token <%p>", pass, token);
          ws_kick_client(cptr, "auth.pass message incomplete/invalid. Goodbye");
 
@@ -430,30 +434,51 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
          return false;
       }
 
-      if (!up->enabled || (up->password_expires > 0 && up->password_expires <= now) || strcmp(token, cptr->token) || (user && strcasecmp(user, up->name))) {
+      if (!up->enabled || (!strcasecmp(cmd, "pass") && up->password_expires > 0 && up->password_expires <= now) || strcmp(token, cptr->token) || (user && strcasecmp(user, up->name))) {
          ws_kick_client(cptr, "Invalid or expired login challenge");
 
          return false;
       }
 
       const char *method = dict_get(d, "auth.method", "");
-
-      if (strcmp(method, "tls-password-v1") || strlen(pass) > 256 || !cptr->nonce[0] || !auth_tls_connection(cptr)) {
+      bool is_key = !strcasecmp(cmd, "key-proof");
+      if (!auth_tls_connection(cptr) || !cptr->nonce[0] ||
+          strcmp(method, is_key ? "ed25519-v1" : "tls-password-v1") ||
+          (!is_key && strlen(pass) > 256)) {
          cptr->nonce[0] = '\0';
-         ws_kick_client(cptr, "Unsupported or expired TLS password challenge");
-
+         ws_kick_client(cptr, "Unsupported or expired TLS authentication challenge");
          return false;
       }
-      /* Consume the nonce before expensive verification. */
-      cptr->nonce[0] = '\0';
-      bool upgraded = false;
-      bool password_valid = db_user_password_authenticate(masterdb, up->name, pass, &upgraded);
-
+      bool verified = false, upgraded = false;
+      const char *key_id = NULL;
+      if (is_key) {
+         /* Bind key proof to this account, nonce and session token. */
+         key_id = dict_get(d, "auth.key-id", NULL);
+         const char *signature_b64 = dict_get(d, "auth.signature", NULL);
+         if (key_id && *key_id && strlen(key_id) <= 96 && signature_b64 && strlen(signature_b64) == 88) {
+            gsize decoded_len = 0;
+            guchar *signature = g_base64_decode(signature_b64, &decoded_len);
+            gchar *canonical = signature && decoded_len == 64 ? g_base64_encode(signature, decoded_len) : NULL;
+            if (canonical && !strcmp(canonical, signature_b64)) {
+               gchar *payload = g_strdup_printf("rustyrig-key-login-v1\\n%s\\n%s\\n%s", up->name, cptr->nonce, token);
+               if (payload) {
+                  verified = db_user_key_verify(masterdb, up->name, key_id, payload, strlen(payload), signature);
+                  g_free(payload);
+               }
+            }
+            g_free(canonical);
+            g_free(signature);
+         }
+      } else {
+         verified = db_user_password_login_enabled(masterdb, up->name) &&
+                    db_user_password_authenticate(masterdb, up->name, pass, &upgraded);
+      }
+      cptr->nonce[0] = '\0'; /* Single use, including failed attempts. */
       if (upgraded) {
          Log(LOG_INFO, "auth", "Upgraded legacy account %s to Argon2id", up->name);
       }
 
-      if (password_valid) {
+      if (verified) {
          /* Never grant authenticated access on an unresolved ACL decision. The listener event is backend-independent. */
          rr_server_admission_t admission = {auth_tls_connection(cptr) ? "https" : "http", cptr->user_ip, up, false};
          event_emit_binary(RR_SERVER_ADMISSION_EVENT, cptr, &admission, sizeof(admission));
@@ -477,7 +502,24 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
          cptr->authenticated = true;
          cptr->user->sessions++;
 
-         Log(LOG_AUDIT, "auth", "Verified credentials for %s", up->name);
+         Log(LOG_AUDIT, "auth", "Verified credentials for %s via %s", up->name, is_key ? "Ed25519" : "password");
+         if (is_key && key_id) {
+            sqlite3_stmt *seen = NULL;
+            bool saved = sqlite3_prepare_v2(masterdb,
+                "UPDATE user_public_keys SET last_used_at=unixepoch() WHERE uid=?1 AND key_id=?2 AND enabled=1",
+                -1, &seen, NULL) == SQLITE_OK;
+            if (saved) {
+               sqlite3_bind_int(seen, 1, up->uid);
+               sqlite3_bind_text(seen, 2, key_id, -1, SQLITE_TRANSIENT);
+               saved = sqlite3_step(seen) == SQLITE_DONE && sqlite3_changes(masterdb) == 1;
+            }
+            sqlite3_finalize(seen);
+            if (saved && db_user_set_password_login(masterdb, up->name, false)) {
+               Log(LOG_AUDIT, "auth.users", "Password login auto-disabled for %s after verified key session", up->name);
+            } else {
+               Log(LOG_WARN, "auth.users", "Unable to auto-disable password login for %s", up->name);
+            }
+         }
 
          // Store some timestamps such as when user joined & session will
          // forcibly expire
