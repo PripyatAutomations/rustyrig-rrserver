@@ -21,6 +21,8 @@
 #include <librustyaxe/core.h>
 #include <librrprotocol/rrprotocol.h>
 #include <librrprotocol/codecneg.h>
+#include <librrprotocol/crypto.h>
+#include <glib.h>
 #include <librrprotocol/server.events.h>
 #include <librustyaxe/transport.h>
 #include <rrserver/password.policy.h>
@@ -367,6 +369,51 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
       Log(LOG_CRAZY, "auth", "Sending login challenge to cptr <%p>", cptr);
       ws_send_dict(NULL, cptr, auth_msg, WEBSOCKET_OP_TEXT);
       dict_free(auth_msg);
+   } else if (!strcasecmp(cmd, "enroll-key")) {
+      /* Enrollment is self-service, but requires an authenticated TLS session,
+       * completion of any mandatory password rotation, and proof of possession. */
+      const char *key_id = dict_get(d, "auth.key-id", NULL);
+      const char *public_b64 = dict_get(d, "auth.public-key", NULL);
+      const char *signature_b64 = dict_get(d, "auth.signature", NULL);
+      bool allowed = cptr->authenticated && cptr->user && cptr->user->enabled &&
+                     !cptr->user->password_change_required && auth_tls_connection(cptr) &&
+                     token && !strcmp(token, cptr->token) && user &&
+                     !strcasecmp(user, cptr->user->name) && key_id && *key_id &&
+                     strlen(key_id) <= 96 && public_b64 && strlen(public_b64) == 44 &&
+                     signature_b64 && strlen(signature_b64) == 88;
+      bool verified = false;
+      if (allowed) {
+         gsize public_len = 0, signature_len = 0;
+         guchar *public_bytes = g_base64_decode(public_b64, &public_len);
+         guchar *signature = g_base64_decode(signature_b64, &signature_len);
+         gchar *canonical_public = public_bytes && public_len == 32 ? g_base64_encode(public_bytes, public_len) : NULL;
+         gchar *canonical_sig = signature && signature_len == 64 ? g_base64_encode(signature, signature_len) : NULL;
+         if (canonical_public && canonical_sig && !strcmp(canonical_public, public_b64) &&
+             !strcmp(canonical_sig, signature_b64)) {
+            rr_crypto_key_t *key = rr_crypto_ed25519_public(public_bytes, public_len);
+            gchar *payload = g_strdup_printf("rustyrig-enroll-key-v1\\n%s\\n%s\\n%s", cptr->user->name, token, public_b64);
+            if (key && payload) verified = rr_crypto_ed25519_verify(key, payload, strlen(payload), signature);
+            g_free(payload);
+            rr_crypto_key_free(key);
+         }
+         g_free(canonical_public);
+         g_free(canonical_sig);
+         g_free(public_bytes);
+         g_free(signature);
+      }
+      bool enrolled = verified && masterdb &&
+                      db_user_key_add(masterdb, cptr->user->name, key_id, public_b64, "native device");
+      dict *reply = dict_new();
+      if (reply) {
+         dict_add(reply, "msg.type", "auth");
+         dict_add(reply, "auth.cmd", enrolled ? "key-enrolled" : "key-enrollment-failed");
+         dict_add(reply, "auth.user", cptr->user ? cptr->user->name : "");
+         if (enrolled) dict_add(reply, "auth.key-id", key_id);
+         ws_send_dict(NULL, cptr, reply, WEBSOCKET_OP_TEXT);
+         dict_free(reply);
+      }
+      if (enrolled) Log(LOG_AUDIT, "auth.users", "Verified public key enrolled for %s (id %s)", cptr->user->name, key_id);
+      return enrolled;
    } else if (!strcasecmp(cmd, "change-password")) {
       /* Self-service password rotation over the existing verified TLS session. Do not route credentials through chat commands or application logs. */
       const char *replacement = dict_get(d, "auth.new-password", NULL);
