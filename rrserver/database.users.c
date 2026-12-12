@@ -67,6 +67,13 @@ bool db_user_key_add(sqlite3 *db, const char *username, const char *key_id, cons
    sqlite3_bind_text(stmt, 4, label ? label : "", -1, SQLITE_TRANSIENT);
    bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;
    sqlite3_finalize(stmt);
+   if (!ok) {
+      /* An enrollment ACK may be lost after a successful INSERT. Retrying
+       * the identical, still-enabled identity is safe and idempotent. */
+      unsigned char existing[32];
+      ok = db_user_key_lookup(db, username, key_id, existing) &&
+           memcmp(existing, raw, sizeof(existing)) == 0;
+   }
 
    return ok;
 }
