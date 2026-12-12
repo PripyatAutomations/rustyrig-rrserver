@@ -126,8 +126,14 @@ jobs:
             deb=$(find rrpk/deb -name "rustyrig-server-$spec"_'[0-9]*_*.deb' -print -quit)
             test -s "$so"
             test -s "$deb"
-            readelf -d "$so" | grep -E 'NEEDED.*libcurl'
-            dpkg-deb --field "$deb" Depends | grep -E 'libcurl'
+            if [ "$spec" = mesh-enroll ]; then
+              readelf -d "$so" | grep -E 'NEEDED.*libcurl'
+              dpkg-deb --field "$deb" Depends | grep -E 'libcurl'
+            else
+              ! readelf -d "$so" | grep -E 'NEEDED.*libcurl'
+              ! dpkg-deb --field "$deb" Depends | grep -E 'libcurl'
+              readelf -d "$so" | grep -E 'NEEDED.*librustyaxe'
+            fi
             dpkg-deb --contents "$deb" | grep -q "/rrserver/rrserver-$spec.so"
             ! dpkg-deb --contents "$core" | grep -q "/rrserver/rrserver-$spec.so"
           done
