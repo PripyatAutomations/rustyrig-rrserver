@@ -90,6 +90,28 @@ jobs:
           dpkg-deb --field "$plugin" Depends | grep -q 'libudev'
           echo 'PASS: libudev only lives in the optional server module'
 
+      - name: Guard minimal-host core ELF linkage
+        run: |
+          set -eu
+          server=rrpk/src/rustyrig-rrserver/bin/rrserver
+          test -x "$server"
+          # Optional hardware and desktop libraries must not enter the core
+          # daemon's direct DT_NEEDED set when full-host modules are built.
+          # Inspect both the ELF and the core Debian Depends field.
+          core=$(find rrpk/deb -name 'rustyrig-server_[0-9]*_*.deb' -print -quit)
+          test -s "$core"
+          for library in libudev libgpiod libhamlib libgps libpulse libasound libgstreamer libgst libv4l; do
+            if readelf -d "$server" | grep -E "NEEDED.*$library"; then
+              echo "ERROR: optional library $library linked into rrserver" >&2
+              exit 1
+            fi
+            if dpkg-deb --field "$core" Depends | grep -E "(^|[, ])$library[0-9.-]*([ ,(]|$)"; then
+              echo "ERROR: optional library $library required by core package" >&2
+              exit 1
+            fi
+          done
+          echo 'PASS: no optional desktop or hardware libraries directly required by rrserver'
+
       - name: Verify packaged state permissions and ACL repair
         run: |
           apt-get update -qq
