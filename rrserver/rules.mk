@@ -157,7 +157,7 @@ rrserver_objs += ws.mediachan.o
 # avoids both the libcurl SDK and any core runtime libcurl dependency.
 USE_DIRECTORY_HTTP ?= true
 USE_MESH_ENROLL ?= true
-ifneq ($(filter $(USE_DIRECTORY_HTTP) $(USE_MESH_ENROLL),true false),$(USE_DIRECTORY_HTTP) $(USE_MESH_ENROLL))
+ifneq ($(filter-out true false,$(USE_DIRECTORY_HTTP) $(USE_MESH_ENROLL)),)
 $(error USE_DIRECTORY_HTTP and USE_MESH_ENROLL must be true or false)
 endif
 ifeq ($(filter clean distclean debclean uninstall,$(MAKECMDGOALS)),)
