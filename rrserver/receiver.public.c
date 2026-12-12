@@ -6,8 +6,8 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <sqlite3.h>
-#include <curl/curl.h>
-#include "receiver.fetch.h"
+#include <rrserver/receiver.http.h>
+
 #include <string.h>
 #include <stdlib.h>
 #include <time.h>
@@ -30,14 +30,14 @@ typedef struct {
    time_t fetched, next, last_attempt;
    guint64 generation;
    long http;
-   CURLcode curl;
+   int curl;
    struct {
       GThread *thread;
       gint done;
       char *url, *bytes;
       size_t size;
       long http;
-      CURLcode result;
+      int result;
    } job;
 } PublicSource;
 static PublicSource sources[] = {
@@ -400,52 +400,19 @@ static void save(PublicSource *s) {
    }
    sqlite3_finalize(stmt);
 }
-static size_t collect(char *ptr,size_t size,size_t count,void *user) {
-   PublicSource *s=user;
-   if (size && count>G_MAXSIZE/size) return 0;
-   size_t n=size*count;
-   if (n>MAX_BODY-s->job.size) return 0;
-   s->job.bytes=g_realloc(s->job.bytes,s->job.size+n+1);
-   memcpy(s->job.bytes+s->job.size,ptr,n);
-   s->job.size+=n;
-   s->job.bytes[s->job.size]=0;
-   return n;
-}
 static gpointer fetch(gpointer user) {
-   PublicSource *s=user;
-   CURL *curl=curl_easy_init();
-   if (curl) {
-      curl_easy_setopt(curl,CURLOPT_URL,s->job.url);
-      curl_easy_setopt(curl,CURLOPT_FOLLOWLOCATION,0L);
-      curl_easy_setopt(curl,CURLOPT_PROXY,"");
-      curl_easy_setopt(curl,CURLOPT_CONNECTTIMEOUT,8L);
-      curl_easy_setopt(curl,CURLOPT_TIMEOUT,25L);
-      curl_easy_setopt(curl,CURLOPT_NOSIGNAL,1L);
-      curl_easy_setopt(curl,CURLOPT_ACCEPT_ENCODING,"");
-      curl_easy_setopt(curl,CURLOPT_USERAGENT,"RustyRig Server SDR Catalog");
-      curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,collect);
-      curl_easy_setopt(curl,CURLOPT_WRITEDATA,s);
-#if LIBCURL_VERSION_NUM >= 0x075500
-      curl_easy_setopt(curl,CURLOPT_PROTOCOLS_STR,"https");
-#else
-      curl_easy_setopt(curl,CURLOPT_PROTOCOLS,CURLPROTO_HTTPS);
-#endif
-      s->job.result=rr_receiver_fetch_perform(curl, &fetch_cancelled);
-      curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&s->job.http);
-      char *content_type = NULL;
-      curl_easy_getinfo(curl,CURLINFO_CONTENT_TYPE,&content_type);
-      Log(LOG_INFO,"receiver.public","Directory HTTP response: provider=%s HTTP=%ld bytes=%zu content-type=%.100s",s->provider,s->job.http,s->job.size,content_type?content_type:"(none)");
-      curl_easy_cleanup(curl);
-   } else s->job.result=CURLE_FAILED_INIT;
-   if (s->job.result==CURLE_OK && s->job.http==200 && s->job.bytes) {
-      /* Parse large upstream feeds off the real-time server event loop.
-       * Only the finished, bounded schema-1 snapshot crosses threads. */
-      char *converted=normalize(s,s->job.bytes);
-      g_clear_pointer(&s->job.bytes,g_free);
-      s->job.bytes=converted;
-      s->job.size=converted?strlen(converted):0;
+   PublicSource *s = user;
+   s->job.result = rr_receiver_http_fetch(s->job.url, NULL, NULL,
+                                          &fetch_cancelled, &s->job.bytes,
+                                          &s->job.size, &s->job.http);
+   if (s->job.result == RR_RECEIVER_HTTP_OK && s->job.http == 200 && s->job.bytes) {
+      /* Keep provider-specific parsing off the server event loop. */
+      char *converted = normalize(s, s->job.bytes);
+      g_clear_pointer(&s->job.bytes, g_free);
+      s->job.bytes = converted;
+      s->job.size = converted ? strlen(converted) : 0;
    }
-   g_atomic_int_set(&s->job.done,1);
+   g_atomic_int_set(&s->job.done, 1);
    return NULL;
 }
 /* Count entries in a validated normalized snapshot, not unique radios
@@ -467,7 +434,7 @@ static void collect_finished(PublicSource *s) {
    g_thread_join(s->job.thread); s->job.thread=NULL;
    time_t now=time(NULL);
    s->last_attempt=now;s->http=s->job.http;s->curl=s->job.result;
-   char *new_json=s->job.result==CURLE_OK && s->job.http==200 ?
+   char *new_json=s->job.result==RR_RECEIVER_HTTP_OK && s->job.http==200 ?
       g_steal_pointer(&s->job.bytes) : NULL;
    if (new_json && valid_snapshot(s,new_json)) {
       g_free(s->payload);s->payload=new_json;
@@ -480,10 +447,10 @@ static void collect_finished(PublicSource *s) {
       g_free(new_json);
       s->next=now+(!strcmp(s->provider,"sdrx")?TTL:RETRY);
       Log(LOG_WARN,"receiver.public","Directory fetch failed: provider=%s HTTP=%ld curl=%d (%s) cache=%s cached_entries=%u cache_age_sec=%lld%s",
-          s->provider,s->job.http,s->job.result,curl_easy_strerror(s->job.result),
+          s->provider,s->job.http,s->job.result,rr_receiver_http_error(s->job.result),
           s->payload?"retained":"absent",s->payload?snapshot_entries(s->payload):0,
           s->payload && s->fetched ? (long long)(now-s->fetched) : -1LL,
-          s->job.result==CURLE_OK && s->job.http==200?" (invalid payload)":"");
+          s->job.result==RR_RECEIVER_HTTP_OK && s->job.http==200?" (invalid payload)":"");
    }
    save(s);
    g_clear_pointer(&s->job.url,g_free);
@@ -495,14 +462,13 @@ static void start_fetch(PublicSource *s,bool force) {
    if (!db || s->job.thread || (!force && time(NULL)<s->next)) return;
    g_autofree char *url=rr_directory_source_url(s->provider,s->default_url);
    if (!source_allowed(url)) { Log(LOG_WARN,"receiver.public","Directory fetch skipped: provider=%s disabled/invalid URL",s->provider); s->next=time(NULL)+RETRY;return; }
-   static gsize ready;
-   if (g_once_init_enter(&ready)) {
-      CURLcode rc=curl_global_init(CURL_GLOBAL_DEFAULT);
-      g_once_init_leave(&ready,rc==CURLE_OK?1:2);
+   if (!rr_receiver_http_available()) {
+      Log(LOG_WARN,"receiver.public","Directory fetch deferred: provider=%s optional directory HTTP module not installed",s->provider);
+      s->next=time(NULL)+RETRY;
+      return;
    }
-   if (ready!=1) { Log(LOG_WARN,"receiver.public","Directory fetch failed: provider=%s libcurl initialization failed",s->provider); s->next=time(NULL)+RETRY;return; }
    s->job.url=g_strdup(url);
-   s->job.http=0;s->job.result=CURLE_FAILED_INIT;
+   s->job.http=0;s->job.result=RR_RECEIVER_HTTP_UNAVAILABLE;
    g_atomic_int_set(&s->job.done,0);
    Log(LOG_INFO,"receiver.public","Directory fetch start: provider=%s forced=%s",s->provider,force?"yes":"no");
    s->job.thread=g_thread_try_new("rr-public-sdr-catalog",fetch,s,NULL);

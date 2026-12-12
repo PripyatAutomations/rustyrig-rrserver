@@ -7,8 +7,8 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <sqlite3.h>
-#include <curl/curl.h>
-#include "receiver.fetch.h"
+#include <rrserver/receiver.http.h>
+
 #include <string.h>
 #include <time.h>
 #include <stdlib.h>
@@ -30,7 +30,7 @@ static char *snapshot, *source_url, *validator, *modified;
 static char digest[65];
 static time_t next_fetch, fetched_at, published_at, last_attempt;
 static long last_http_status;
-static CURLcode last_curl_result;
+static int last_curl_result;
 static guint64 generation;
 static struct {
    GThread *thread;
@@ -38,7 +38,7 @@ static struct {
    char *url, *etag, *modified, *data, *new_etag, *new_modified;
    size_t length, capacity;
    long http_status;
-   CURLcode result;
+   int result;
    bool overflow;
 } request;
 static char *db_path;
@@ -167,188 +167,13 @@ static bool body_valid(const char *data, size_t len) {
    return valid;
 }
 
-static size_t receive_body(char *ptr, size_t sz, size_t count, void *unused) {
-   (void)unused;
-
-   if (sz && count > G_MAXSIZE / sz) {
-      return 0;
-   }
-   size_t bytes = sz * count;
-
-   if (bytes > DIR_MAX_BODY - request.length) {
-      request.overflow = true;
-
-      return 0;
-   }
-   char *data = g_realloc(request.data, request.length + bytes + 1);
-   request.data = data;
-   memcpy(data + request.length, ptr, bytes);
-   request.length += bytes;
-   data[request.length] = 0;
-
-   return bytes;
-}
-
 static gpointer downloader(gpointer unused) {
    (void)unused;
-   CURL *curl = curl_easy_init();
-
-   if (curl) {
-      struct curl_slist *headers = NULL;
-
-      if (request.etag && *request.etag) {
-         char *h = g_strdup_printf("If-None-Match: %s", request.etag);
-         headers = curl_slist_append(headers, h);
-         g_free(h);
-      } else if (request.modified && *request.modified) {
-         char *h = g_strdup_printf("If-Modified-Since: %s", request.modified);
-         headers = curl_slist_append(headers, h);
-         g_free(h);
-      }
-      curl_easy_setopt(curl, CURLOPT_URL, request.url);
-      curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
-      curl_easy_setopt(curl, CURLOPT_PROXY, "");
-      curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
-      curl_easy_setopt(curl, CURLOPT_TIMEOUT, 25L);
-      curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-      curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
-      curl_easy_setopt(curl, CURLOPT_USERAGENT, "RustyRig ReceiverDirectory");
-      curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive_body);
-#if LIBCURL_VERSION_NUM >= 0x075500
-      curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
-#else
-      curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
-#endif
-      curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-      request.result = rr_receiver_fetch_perform(curl, &fetch_cancelled);
-      curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &request.http_status);
-      char *content_type = NULL;
-      curl_easy_getinfo(curl, CURLINFO_CONTENT_TYPE, &content_type);
-      Log(LOG_INFO, "receiver.spyserver", "Directory HTTP response: HTTP=%ld bytes=%zu content-type=%.100s", request.http_status, request.length, content_type ? content_type : "(none)");
-      curl_slist_free_all(headers);
-      curl_easy_cleanup(curl);
-   } else {
-      request.result = CURLE_FAILED_INIT;
-   }
+   request.result = rr_receiver_http_fetch(request.url, request.etag, request.modified,
+                                          &fetch_cancelled, &request.data,
+                                          &request.length, &request.http_status);
    g_atomic_int_set(&request.done, 1);
-
    return NULL;
-}
-
-/* Airspy's status.json is a metadata-only directory, not an API bridge.
- * Never contact individual hosts during import. Reject malformed endpoint
- * identities, cap output, and retain existing snapshots on a bad response. */
-/* json_escape() returns a quoted JSON literal; these builders already
- * include quotes in their format strings, so retain only its escaped data. */
-static char *directory_json_fragment(const char *value) {
-   char *quoted = json_escape(value);
-   if (!quoted) return NULL;
-   size_t len = strlen(quoted);
-   if (len < 2 || quoted[0] != '"' || quoted[len - 1] != '"') {
-      free(quoted);
-      return NULL;
-   }
-   memmove(quoted, quoted + 1, len - 2);
-   quoted[len - 2] = '\0';
-   return quoted;
-}
-
-static char *spyserver_normalize(const char *data) {
-   if (!data || strlen(data) > DIR_MAX_BODY) {
-      Log(LOG_WARN, "receiver.spyserver", "SpyServer normalization failed: absent or oversized payload");
-      return NULL;
-   }
-   dict *src = json2dict(data);
-   if (!src) {
-      Log(LOG_WARN, "receiver.spyserver", "SpyServer normalization failed: invalid JSON");
-      return NULL;
-   }
-   if (!strstr(data, "\"servers\"") || dict_get_type(src, "servers[0].streamingHost") == VAL_END) {
-      Log(LOG_WARN, "receiver.spyserver", "SpyServer normalization failed: missing servers[0].streamingHost (empty feed or changed schema)");
-      dict_free(src);
-      return NULL;
-   }
-   GString *out = g_string_new("{\"schema\":1,\"provider\":\"spyserver\",\"receivers\":[");
-   unsigned count = 0;
-   for (unsigned i = 0; i < 10000; i++) {
-      char prefix[64], key[128];
-      g_snprintf(prefix, sizeof(prefix), "servers[%u]", i);
-      g_snprintf(key, sizeof(key), "%s.streamingHost", prefix);
-      if (dict_get_type(src, key) == VAL_END) {
-         break;
-      }
-      const char *host = dict_get(src, key, "");
-      g_snprintf(key, sizeof(key), "%s.streamingPort", prefix);
-      long long port = dict_get_llong(src, key, 0);
-      if (!*host || strlen(host) > 253 || port < 1 || port > 65535 ||
-          strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != strlen(host)) {
-         continue;
-      }
-      g_snprintf(key, sizeof(key), "%s.generalDescription", prefix);
-      const char *name = dict_get(src, key, host);
-      g_snprintf(key, sizeof(key), "%s.deviceType", prefix);
-      const char *hw = dict_get(src, key, "");
-      g_snprintf(key, sizeof(key), "%s.antennaType", prefix);
-      const char *antenna = dict_get(src, key, "");
-      if (strlen(name) > 512 || strlen(hw) > 512 || strlen(antenna) > 512) {
-         continue;
-      }
-      char *n = directory_json_fragment(name), *h = directory_json_fragment(hw), *a = directory_json_fragment(antenna);
-      g_snprintf(key, sizeof(key), "%s.currentClientCount", prefix);
-      long long clients = CLAMP(dict_get_llong(src, key, 0), 0, 2147483647);
-      g_snprintf(key, sizeof(key), "%s.maxClients", prefix);
-      long long maximum = CLAMP(dict_get_llong(src, key, 0), 0, 2147483647);
-      g_snprintf(key, sizeof(key), "%s.minimumFrequency", prefix);
-      long long low = dict_get_llong(src, key, 0);
-      g_snprintf(key, sizeof(key), "%s.maximumFrequency", prefix);
-      long long high = dict_get_llong(src, key, 0);
-      g_snprintf(key, sizeof(key), "%s.antennaLocation.lat", prefix);
-      bool have_lat = dict_get_type(src, key) != VAL_END;
-      double lat = dict_get_double(src, key, 0);
-      g_snprintf(key, sizeof(key), "%s.antennaLocation.long", prefix);
-      bool have_lon = dict_get_type(src, key) != VAL_END;
-      double lon = dict_get_double(src, key, 0);
-      char lat_text[G_ASCII_DTOSTR_BUF_SIZE], lon_text[G_ASCII_DTOSTR_BUF_SIZE];
-      bool coords = have_lat && have_lon && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
-      if (coords) {
-         g_ascii_dtostr(lat_text, sizeof(lat_text), lat);
-         g_ascii_dtostr(lon_text, sizeof(lon_text), lon);
-      }
-      g_snprintf(key, sizeof(key), "%s.online", prefix);
-      bool online = dict_get_type(src, key) == VAL_BOOL && dict_get_bool(src, key, false);
-      g_snprintf(key, sizeof(key), "%s.fullControlAllowed", prefix);
-      bool control = dict_get_type(src, key) == VAL_BOOL && dict_get_bool(src, key, false);
-      if (n && h && a) {
-         g_string_append_printf(out,
-                                "%s{\"url\":\"spyserver://%s:%lld\",\"driver\":\"spyserver\","
-                                "\"name\":\"%s\",\"sdr_hw\":\"%s\",\"antenna\":\"%s\","
-                                "\"users\":%lld,\"users_max\":%lld,\"offline\":%s,"
-                                "\"ext_api\":0,\"full_control_allowed\":%s",
-                                count ? "," : "", host, port, n, h, a, clients, maximum, online ? "false" : "true", control ? "true" : "false");
-         if (coords) {
-            g_string_append_printf(out, ",\"loc\":\"%s, %s\",\"latitude\":%s,\"longitude\":%s", lat_text, lon_text, lat_text, lon_text);
-         }
-         if (low >= 0 && high > low && high <= 1000000000000LL) {
-            g_string_append_printf(out, ",\"bands\":[%lld,%lld]", low, high);
-         }
-         g_string_append_c(out, '}');
-         count++;
-      }
-      free(n);
-      free(h);
-      free(a);
-      if (out->len > DIR_MAX_BODY) {
-         break;
-      }
-   }
-   dict_free(src);
-   g_string_append(out, "]}");
-   if (!count || out->len > DIR_MAX_BODY) {
-      Log(LOG_WARN, "receiver.spyserver", "SpyServer normalization failed: accepted=%u bytes=%zu (check streamingHost and streamingPort) ", count, out->len);
-      g_string_free(out, TRUE);
-      return NULL;
-   }
-   return g_string_free(out, FALSE);
 }
 
 static void complete_download(void) {
@@ -362,7 +187,7 @@ static void complete_download(void) {
    last_http_status = request.http_status;
    last_curl_result = request.result;
 
-   if (request.result == CURLE_OK && request.http_status == 200 && request.data) {
+   if (request.result == RR_RECEIVER_HTTP_OK && request.http_status == 200 && request.data) {
       char *normalized = spyserver_normalize(request.data);
       if (normalized) {
          g_free(request.data);
@@ -370,7 +195,7 @@ static void complete_download(void) {
          request.length = strlen(normalized);
       }
    }
-   bool accepted = request.result == CURLE_OK && request.http_status == 200 && body_valid(request.data, request.length);
+   bool accepted = request.result == RR_RECEIVER_HTTP_OK && request.http_status == 200 && body_valid(request.data, request.length);
 
    if (accepted) {
       g_free(snapshot);
@@ -383,15 +208,15 @@ static void complete_download(void) {
       make_digest();
       Log(LOG_INFO, "receiver.spyserver", "Directory fetch succeeded: provider=spyserver HTTP=200 generation %llu: %zu bytes, upstream publication %lld seconds old", (unsigned long long)generation,
           strlen(snapshot), (long long)publication_age(current));
-   } else if (request.result == CURLE_OK && request.http_status == 304 && snapshot) {
+   } else if (request.result == RR_RECEIVER_HTTP_OK && request.http_status == 304 && snapshot) {
       fetched_at = current; /* Revalidated cache, not newly published data. */
       Log(LOG_INFO, "receiver.spyserver", "Directory fetch succeeded: provider=spyserver HTTP=304: cached generation %llu revalidated, publication age %lld seconds",
           (unsigned long long)generation, (long long)publication_age(current));
    } else {
-      Log(LOG_WARN, "receiver.spyserver", "Directory fetch failed: provider=spyserver curl=%d (%s) HTTP=%ld cache=%s%s", (int)request.result, curl_easy_strerror(request.result), request.http_status, snapshot ? "retained" : "absent", request.result == CURLE_OK && request.http_status == 200 ? " (invalid payload)" : "");
+      Log(LOG_WARN, "receiver.spyserver", "Directory fetch failed: provider=spyserver curl=%d (%s) HTTP=%ld cache=%s%s", (int)request.result, rr_receiver_http_error(request.result), request.http_status, snapshot ? "retained" : "absent", request.result == RR_RECEIVER_HTTP_OK && request.http_status == 200 ? " (invalid payload)" : "");
    }
    /* A successful 200 or 304 validation starts a fresh daily window. Failed downloads retain the old snapshot and retry after one hour. */
-   bool verified = accepted || (request.result == CURLE_OK && request.http_status == 304 && snapshot);
+   bool verified = accepted || (request.result == RR_RECEIVER_HTTP_OK && request.http_status == 304 && snapshot);
    /* No publication timestamp is normally supplied; HTTP validation governs TTL. */
    bool stale = published_at > 0 && publication_age(current) > DIR_STALE;
 
@@ -425,16 +250,9 @@ static void start_fetch(bool forced) {
 
       return;
    }
-   static gsize curl_ready;
-
-   if (g_once_init_enter(&curl_ready)) {
-      CURLcode rc = curl_global_init(CURL_GLOBAL_DEFAULT);
-      g_once_init_leave(&curl_ready, rc == CURLE_OK ? 1 : 2);
-   }
-
-   if (curl_ready != 1) {
-      Log(LOG_WARN, "receiver.spyserver", "Unable to initialize libcurl for server catalog fetch");
-
+   if (!rr_receiver_http_available()) {
+      Log(LOG_WARN, "receiver.spyserver", "Optional directory HTTP module unavailable; retaining cached catalog");
+      next_fetch = time(NULL) + DIR_RETRY;
       return;
    }
 
@@ -452,7 +270,7 @@ static void start_fetch(bool forced) {
    bool fresh = !published_at || publication_age(time(NULL)) <= DIR_STALE;
    request.etag = fresh && source_url && !strcmp(source_url, url) ? g_strdup(validator) : NULL;
    request.modified = fresh && source_url && !strcmp(source_url, url) ? g_strdup(modified) : NULL;
-   request.result = CURLE_FAILED_INIT;
+   request.result = RR_RECEIVER_HTTP_UNAVAILABLE;
    request.http_status = 0;
    request.overflow = false;
    g_atomic_int_set(&request.done, 0);

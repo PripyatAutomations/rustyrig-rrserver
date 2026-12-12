@@ -7,8 +7,8 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <sqlite3.h>
-#include <curl/curl.h>
-#include "receiver.fetch.h"
+#include <rrserver/receiver.http.h>
+
 #include <string.h>
 #include <time.h>
 #include <stdlib.h>
@@ -30,7 +30,7 @@ static char *snapshot, *source_url, *validator, *modified;
 static char digest[65];
 static time_t next_fetch, fetched_at, published_at, last_attempt;
 static long last_http_status;
-static CURLcode last_curl_result;
+static int last_curl_result;
 static guint64 generation;
 static struct {
    GThread *thread;
@@ -38,7 +38,7 @@ static struct {
    char *url, *etag, *modified, *data, *new_etag, *new_modified;
    size_t length, capacity;
    long http_status;
-   CURLcode result;
+   int result;
    bool overflow;
 } request;
 static char *db_path;
@@ -168,171 +168,15 @@ static bool body_valid(const char *data, size_t len) {
    return valid;
 }
 
-static size_t receive_body(char *ptr, size_t sz, size_t count, void *unused) {
-   (void)unused;
-
-   if (sz && count > G_MAXSIZE / sz) {
-      return 0;
-   }
-   size_t bytes = sz * count;
-
-   if (bytes > DIR_MAX_BODY - request.length) {
-      request.overflow = true;
-
-      return 0;
-   }
-   char *data = g_realloc(request.data, request.length + bytes + 1);
-   request.data = data;
-   memcpy(data + request.length, ptr, bytes);
-   request.length += bytes;
-   data[request.length] = 0;
-
-   return bytes;
-}
-
 static gpointer downloader(gpointer unused) {
    (void)unused;
-   CURL *curl = curl_easy_init();
-
-   if (curl) {
-      struct curl_slist *headers = NULL;
-
-      if (request.etag && *request.etag) {
-         char *h = g_strdup_printf("If-None-Match: %s", request.etag);
-         headers = curl_slist_append(headers, h);
-         g_free(h);
-      } else if (request.modified && *request.modified) {
-         char *h = g_strdup_printf("If-Modified-Since: %s", request.modified);
-         headers = curl_slist_append(headers, h);
-         g_free(h);
-      }
-      curl_easy_setopt(curl, CURLOPT_URL, request.url);
-      curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
-      curl_easy_setopt(curl, CURLOPT_PROXY, "");
-      curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
-      curl_easy_setopt(curl, CURLOPT_TIMEOUT, 25L);
-      curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-      curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
-      curl_easy_setopt(curl, CURLOPT_USERAGENT, "RustyRig ReceiverDirectory");
-      curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive_body);
-#if LIBCURL_VERSION_NUM >= 0x075500
-      curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
-#else
-      curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
-#endif
-      curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-      request.result = rr_receiver_fetch_perform(curl, &fetch_cancelled);
-      curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &request.http_status);
-      char *content_type = NULL;
-      curl_easy_getinfo(curl, CURLINFO_CONTENT_TYPE, &content_type);
-      Log(LOG_INFO, "receiver.openwebrx", "Directory HTTP response: HTTP=%ld bytes=%zu content-type=%.100s", request.http_status, request.length, content_type ? content_type : "(none)");
-      curl_slist_free_all(headers);
-      curl_easy_cleanup(curl);
-   } else {
-      request.result = CURLE_FAILED_INIT;
-   }
+   request.result = rr_receiver_http_fetch(request.url, request.etag, request.modified,
+                                          &fetch_cancelled, &request.data,
+                                          &request.length, &request.http_status);
    g_atomic_int_set(&request.done, 1);
-
    return NULL;
 }
 
-/* Legacy Receiverbook opt-in import. This is a single 24-hour server-side
- * fetch, never a client scraper or per-receiver probe. No JavaScript runs. */
-#define RECEIVERBOOK_URL "https://www.receiverbook.de/map?type=openwebrx"
-/* json_escape() returns a quoted JSON literal; these builders already
- * include quotes in their format strings, so retain only its escaped data. */
-static char *directory_json_fragment(const char *value) {
-   char *quoted = json_escape(value);
-   if (!quoted) return NULL;
-   size_t len = strlen(quoted);
-   if (len < 2 || quoted[0] != '"' || quoted[len - 1] != '"') {
-      free(quoted);
-      return NULL;
-   }
-   memmove(quoted, quoted + 1, len - 2);
-   quoted[len - 2] = '\0';
-   return quoted;
-}
-
-static char *receiverbook_normalize(const char *html) {
-   GRegex *regex = g_regex_new("\\bvar\\s+receivers\\s*=\\s*(\\[.*?\\])\\s*;", G_REGEX_DOTALL, 0, NULL);
-   GMatchInfo *match = NULL;
-   char *array = NULL;
-   if (regex && g_regex_match(regex, html, 0, &match)) {
-      array = g_match_info_fetch(match, 1);
-   }
-   if (match) {
-      g_match_info_free(match);
-   }
-   if (regex) {
-      g_regex_unref(regex);
-   }
-   if (!array) {
-      Log(LOG_WARN, "receiver.openwebrx", "Receiverbook normalization failed: expected embedded var receivers array not found");
-      return NULL;
-   }
-   char *wrapped = g_strdup_printf("{\"sites\":%s}", array);
-   g_free(array);
-   dict *site = json2dict(wrapped);
-   g_free(wrapped);
-   if (!site) {
-      Log(LOG_WARN, "receiver.openwebrx", "Receiverbook normalization failed: embedded receiver array is not valid JSON");
-      return NULL;
-   }
-   GString *out = g_string_new("{\"schema\":1,\"provider\":\"openwebrx\",\"receivers\":[");
-   unsigned count = 0;
-   for (unsigned i = 0; i < 10000 && count < 10000; i++) {
-      char prefix[48], key[144];
-      g_snprintf(prefix, sizeof(prefix), "sites[%u]", i);
-      g_snprintf(key, sizeof(key), "%s.label", prefix);
-      if (dict_get_type(site, key) == VAL_END) {
-         break;
-      }
-      char *loc = g_strdup(dict_get(site, key, ""));
-      for (unsigned j = 0; j < 10000 && count < 10000; j++) {
-         char rx[80];
-         g_snprintf(rx, sizeof(rx), "%s.receivers[%u]", prefix, j);
-         g_snprintf(key, sizeof(key), "%s.url", rx);
-         if (dict_get_type(site, key) == VAL_END) {
-            break;
-         }
-         const char *url = dict_get(site, key, "");
-         GUri *uri = g_uri_parse(url, G_URI_FLAGS_NONE, NULL);
-         const char *scheme = uri ? g_uri_get_scheme(uri) : NULL;
-         bool allowed =
-            uri && scheme && (!strcmp(scheme, "https") || !strcmp(scheme, "http")) && g_uri_get_host(uri) && !g_uri_get_userinfo(uri) && strlen(url) <= 1024;
-         if (allowed) {
-            g_snprintf(key, sizeof(key), "%s.label", rx);
-            const char *name = dict_get(site, key, loc);
-            g_snprintf(key, sizeof(key), "%s.version", rx);
-            const char *version = dict_get(site, key, "");
-            char *u = directory_json_fragment(url), *n = directory_json_fragment(name), *l = directory_json_fragment(loc), *v = directory_json_fragment(version);
-            if (u && n && l && v) {
-               g_string_append_printf(out,
-                                      "%s{\"url\":\"%s\",\"name\":\"%s\",\"loc\":\"%s\","
-                                      "\"driver\":\"openwebrx\",\"description\":\"Receiverbook: %s\"}",
-                                      count ? "," : "", u, n, l, v);
-               count++;
-            }
-            free(u);
-            free(n);
-            free(l);
-            free(v);
-         }
-         if (uri) {
-            g_uri_unref(uri);
-         }
-      }
-      g_free(loc);
-   }
-   dict_free(site);
-   g_string_append(out, "]}");
-   if (count == 0 || out->len > DIR_MAX_BODY) {
-      g_string_free(out, TRUE);
-      return NULL;
-   }
-   return g_string_free(out, FALSE);
-}
 static void complete_download(void) {
    if (!request.thread || !g_atomic_int_get(&request.done)) {
       return;
@@ -344,7 +188,7 @@ static void complete_download(void) {
    last_http_status = request.http_status;
    last_curl_result = request.result;
 
-   if (request.result == CURLE_OK && request.http_status == 200 && request.url && !strcmp(request.url, RECEIVERBOOK_URL) && request.data) {
+   if (request.result == RR_RECEIVER_HTTP_OK && request.http_status == 200 && request.url && !strcmp(request.url, RECEIVERBOOK_URL) && request.data) {
       char *normalized = receiverbook_normalize(request.data);
       if (normalized) {
          g_free(request.data);
@@ -352,7 +196,7 @@ static void complete_download(void) {
          request.length = strlen(normalized);
       }
    }
-   bool accepted = request.result == CURLE_OK && request.http_status == 200 && body_valid(request.data, request.length);
+   bool accepted = request.result == RR_RECEIVER_HTTP_OK && request.http_status == 200 && body_valid(request.data, request.length);
 
    if (accepted) {
       g_free(snapshot);
@@ -365,15 +209,15 @@ static void complete_download(void) {
       make_digest();
       Log(LOG_INFO, "receiver.openwebrx", "Directory fetch succeeded: provider=openwebrx HTTP=200 generation %llu: %zu bytes, upstream publication %lld seconds old", (unsigned long long)generation,
           strlen(snapshot), (long long)publication_age(current));
-   } else if (request.result == CURLE_OK && request.http_status == 304 && snapshot) {
+   } else if (request.result == RR_RECEIVER_HTTP_OK && request.http_status == 304 && snapshot) {
       fetched_at = current; /* Revalidated cache, not newly published data. */
       Log(LOG_INFO, "receiver.openwebrx", "Directory fetch succeeded: provider=openwebrx HTTP=304: cached generation %llu revalidated, publication age %lld seconds",
           (unsigned long long)generation, (long long)publication_age(current));
    } else {
-      Log(LOG_WARN, "receiver.openwebrx", "Directory fetch failed: provider=openwebrx curl=%d (%s) HTTP=%ld cache=%s%s", (int)request.result, curl_easy_strerror(request.result), request.http_status, snapshot ? "retained" : "absent", request.result == CURLE_OK && request.http_status == 200 ? " (invalid payload)" : "");
+      Log(LOG_WARN, "receiver.openwebrx", "Directory fetch failed: provider=openwebrx curl=%d (%s) HTTP=%ld cache=%s%s", (int)request.result, rr_receiver_http_error(request.result), request.http_status, snapshot ? "retained" : "absent", request.result == RR_RECEIVER_HTTP_OK && request.http_status == 200 ? " (invalid payload)" : "");
    }
    /* A successful 200 or 304 validation starts a fresh daily window. Failed downloads retain the old snapshot and retry after one hour. */
-   bool verified = accepted || (request.result == CURLE_OK && request.http_status == 304 && snapshot);
+   bool verified = accepted || (request.result == RR_RECEIVER_HTTP_OK && request.http_status == 304 && snapshot);
    /* A successful fetch is not proof of freshly published data. Keep the old receivers usable but retry hourly while upstream is stale. */
    bool stale = published_at > 0 && publication_age(current) > DIR_STALE;
 
@@ -407,16 +251,9 @@ static void start_fetch(bool forced) {
 
       return;
    }
-   static gsize curl_ready;
-
-   if (g_once_init_enter(&curl_ready)) {
-      CURLcode rc = curl_global_init(CURL_GLOBAL_DEFAULT);
-      g_once_init_leave(&curl_ready, rc == CURLE_OK ? 1 : 2);
-   }
-
-   if (curl_ready != 1) {
-      Log(LOG_WARN, "receiver.openwebrx", "Unable to initialize libcurl for server catalog fetch");
-
+   if (!rr_receiver_http_available()) {
+      Log(LOG_WARN, "receiver.openwebrx", "Optional directory HTTP module unavailable; retaining cached catalog");
+      next_fetch = time(NULL) + DIR_RETRY;
       return;
    }
 
@@ -434,7 +271,7 @@ static void start_fetch(bool forced) {
    bool fresh = !published_at || publication_age(time(NULL)) <= DIR_STALE;
    request.etag = fresh && source_url && !strcmp(source_url, url) ? g_strdup(validator) : NULL;
    request.modified = fresh && source_url && !strcmp(source_url, url) ? g_strdup(modified) : NULL;
-   request.result = CURLE_FAILED_INIT;
+   request.result = RR_RECEIVER_HTTP_UNAVAILABLE;
    request.http_status = 0;
    request.overflow = false;
    g_atomic_int_set(&request.done, 0);
