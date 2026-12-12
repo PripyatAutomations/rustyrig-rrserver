@@ -124,6 +124,30 @@ int main(void) {
    run_file(db, "sql/sqlite.master.sql");
    run_file(db, "sql/sqlite.master.preload.sql");
 
+   /* Password login stays available until an enrolled key has actually
+    * completed a signed authentication. Never strand the last usable login. */
+   assert(db_user_create(db, 20, "policy-test", true, "not-a-real-password-hash",
+                         "", 1, "chat", false, 0));
+   assert(db_user_password_login_enabled(db, "policy-test"));
+   assert(!db_user_set_password_login(db, "policy-test", false));
+   unsigned char raw_key[32] = {1};
+   char *encoded_key = g_base64_encode(raw_key, sizeof(raw_key));
+   assert(encoded_key);
+   assert(db_user_key_add(db, "policy-test", "device-test", encoded_key, "test"));
+   assert(db_user_key_add(db, "policy-test", "device-test", encoded_key, "test"));
+   assert(!db_user_set_password_login(db, "policy-test", false));
+   assert(sqlite3_exec(db, "UPDATE user_public_keys SET last_used_at=unixepoch() "
+                         "WHERE key_id='device-test'", NULL, NULL, NULL) == SQLITE_OK);
+   assert(db_user_set_password_login(db, "policy-test", false));
+   assert(!db_user_password_login_enabled(db, "policy-test"));
+   assert(!db_user_key_revoke(db, "policy-test", "device-test"));
+   assert(db_user_set_password_login(db, "policy-test", true));
+   assert(db_user_password_login_enabled(db, "policy-test"));
+   assert(db_user_key_revoke(db, "policy-test", "device-test"));
+   assert(!db_user_set_password_login(db, "policy-test", false));
+   g_free(encoded_key);
+
+
    // Public persistence helpers must reject incomplete calls without
    // dereferencing a null handle or inserting malformed state.
    assert(!db_room_ensure(NULL, "#invalid", false, 0, "TEST"));
