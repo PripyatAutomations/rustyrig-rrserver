@@ -11,7 +11,7 @@
 #include <rrserver/database.h>
 #include <librrprotocol/crypto.h>
 #include <librustyaxe/core.h>
-#include <curl/curl.h>
+#include <librustyaxe/http.client.h>
 #include <glib.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -27,77 +27,51 @@ struct response {
    char buf[512];
    size_t size;
 };
-static size_t collect(char *data, size_t size, size_t count, void *context) {
-   struct response *r = context;
-
-   if (size && count > (sizeof(r->buf) - 1 - r->size) / size) {
-      return 0;
-   }
-   size_t n = size * count;
-   memcpy(r->buf + r->size, data, n);
-   r->size += n;
-   r->buf[r->size] = 0;
-
-   return n;
-}
-
-static bool post(CURL *curl, const char *url, const char *body, struct response *r, bool quiet_not_found) {
-   long code = 0;
+/* Pinned HTTPS is mandatory for issuer bootstrap, including self-signed
+ * issuers. An HTTP backend without this security capability fails closed. */
+static bool post(const char *pin, const char *url, const char *body,
+                 struct response *r, bool quiet_not_found) {
    memset(r, 0, sizeof(*r));
-   curl_easy_setopt(curl, CURLOPT_URL, url);
-   curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body);
-   curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)strlen(body));
-   curl_easy_setopt(curl, CURLOPT_WRITEDATA, r);
-   CURLcode result = curl_easy_perform(curl);
-
-   if (result != CURLE_OK) {
-      fprintf(stderr, "Mesh enrollment: HTTPS request to %s failed: %s (curl code %d).\n", url, curl_easy_strerror(result), (int)result);
-
+   rr_http_request_t req = {
+      .url = url, .method = "POST", .body = body,
+      .body_length = strlen(body),
+      .content_type = "application/x-www-form-urlencoded",
+      .timeout_ms = 15000, .max_body = sizeof(r->buf)-1
+   };
+   rr_http_response_t reply = {0};
+   bool ok = rr_http_perform_pinned(&req, &reply, pin);
+   if (!ok) {
+      fprintf(stderr, "Mesh enrollment: pinned HTTPS to %s failed: %s (transport %d).\n",
+              url, reply.error ? reply.error : "unavailable backend", reply.transport_code);
+      rr_http_response_clear(&reply);
       return false;
    }
-   curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
-
+   if (reply.body && reply.length) {
+      memcpy(r->buf, reply.body, reply.length);
+      r->size = reply.length;
+      r->buf[r->size] = 0;
+   }
+   long code = reply.status;
+   rr_http_response_clear(&reply);
    if (code != 200) {
-      if (quiet_not_found && code == 404) {
-         return false;
-      }
-      fprintf(stderr, "Mesh enrollment: issuer returned HTTP %ld at %s: %.*s\n", code, url, (int)r->size, r->buf);
-
+      if (quiet_not_found && code == 404) return false;
+      fprintf(stderr, "Mesh enrollment: issuer returned HTTP %ld at %s: %.*s\n",
+              code, url, (int)r->size, r->buf);
       return false;
    }
-
    return true;
 }
-
-static char *form(CURL *curl, const char *const *names, const char *const *values, size_t n) {
+static char *form(const char *const *names, const char *const *values, size_t n) {
    GString *out = g_string_new(NULL);
-
-   if (!out) {
-      return NULL;
-   }
-   bool ok = true;
-
+   if (!out) return NULL;
    for (size_t i = 0; i < n; ++i) {
-      char *encoded = curl_easy_escape(curl, values[i], 0);
-
-      if (!encoded) {
-         ok = false;
-         break;
-      }
-
-      if (i) {
-         g_string_append_c(out, '&');
-      }
+      if (!names[i] || !values[i]) { g_string_free(out, TRUE); return NULL; }
+      char *encoded = g_uri_escape_string(values[i], NULL, false);
+      if (!encoded) { g_string_free(out, TRUE); return NULL; }
+      if (i) g_string_append_c(out, '&');
       g_string_append_printf(out, "%s=%s", names[i], encoded);
-      curl_free(encoded);
+      g_free(encoded);
    }
-
-   if (!ok) {
-      g_string_free(out, TRUE);
-
-      return NULL;
-   }
-
    return g_string_free(out, FALSE);
 }
 
@@ -159,12 +133,12 @@ static bool bootstrap_store(sqlite3 *db, const char *domain, const char *node, c
 }
 
 /* A signed status response can complete interrupted enrollment safely. */
-static bool committed_status(CURL *curl, const char *url, sqlite3 *db, char *fields[8], const char *catalog, const char *spki) {
+static bool committed_status(const char *pin, const char *url, sqlite3 *db, char *fields[8], const char *catalog, const char *spki) {
    const char *names[] = {"ticket", "domain", "node", "catalog", "spki"};
    const char *values[] = {fields[1], fields[2], fields[3], catalog, spki};
-   char *body = form(curl, names, values, 5);
+   char *body = form(names, values, 5);
    struct response response;
-   bool ok = body && post(curl, url, body, &response, true);
+   bool ok = body && post(pin, url, body, &response, true);
 
    if (body) {
       memset(body, 0, strlen(body));
@@ -271,13 +245,12 @@ static void explain_tls_identity_failure(const char *cert_path, const char *key_
    X509_free(cert);
 }
 
-/* Token fields were split and validated by main.c. This is never called on a plaintext transport or with certificate verification disabled without SPKI
- * pinning: libcurl's public-key pin is mandatory. */
+/* Token fields were split and validated by main.c. This is never called on plaintext or unpinned HTTPS; the RustyAxe
+ * backend must confirm the issuer's SPKI before accepting an exchange. */
 bool rr_mesh_enroll_execute(char *fields[8]) {
    bool success = false;
    sqlite3 *db = NULL;
-   CURL *curl = NULL;
-   rr_crypto_key_t *invite = NULL;
+      rr_crypto_key_t *invite = NULL;
    char *pem = NULL, *pin = NULL, *challenge_url = NULL, *redeem_url = NULL, *status_url = NULL;
    char *body = NULL, *reply_body = NULL, *transcript = NULL, *binding = NULL;
    char *node = NULL, *spki = NULL, *proof64 = NULL;
@@ -371,9 +344,7 @@ bool rr_mesh_enroll_execute(char *fields[8]) {
    if (!invite) {
       goto done;
    }
-   curl = curl_easy_init();
-
-   if (!curl || !decode_fixed(fields[6], issuer_public, sizeof(issuer_public))) {
+   if (!decode_fixed(fields[6], issuer_public, sizeof(issuer_public))) {
       goto done;
    }
    pin = g_strdup_printf("sha256//%s", fields[5]);
@@ -390,23 +361,16 @@ bool rr_mesh_enroll_execute(char *fields[8]) {
    status_url = g_strdup_printf("https://%s/mesh/enroll/status", base + 6);
    g_free(base);
 
-   if (curl_easy_setopt(curl, CURLOPT_PINNEDPUBLICKEY, pin) != CURLE_OK || curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L) != CURLE_OK ||
-       curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L) != CURLE_OK || curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L) != CURLE_OK ||
-       curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L) != CURLE_OK || curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, collect) != CURLE_OK) {
-      fprintf(stderr, "Mesh enrollment: TLS SPKI pinning unavailable; refusing connection.\\n");
-      goto done;
-   }
-
-   if (committed_status(curl, status_url, db, fields, rr_identity_public_base64(), spki)) {
+   if (committed_status(pin, status_url, db, fields, rr_identity_public_base64(), spki)) {
       fprintf(stderr, "Mesh enrollment: previous redemption confirmed; issuer trust restored.\n");
       success = true;
       goto done;
    }
    const char *names[] = {"ticket", "domain", "node"};
    const char *values[] = {fields[1], fields[2], fields[3]};
-   body = form(curl, names, values, 3);
+   body = form(names, values, 3);
 
-   if (!body || !post(curl, challenge_url, body, &response, false)) {
+   if (!body || !post(pin, challenge_url, body, &response, false)) {
       fprintf(stderr, "Mesh enrollment: pinned issuer challenge request failed.\n");
       goto done;
    }
@@ -450,13 +414,13 @@ bool rr_mesh_enroll_execute(char *fields[8]) {
    }
    const char *rnames[] = {"ticket", "domain", "node", "challenge", "catalog", "spki", "binding", "proof"};
    const char *rvalues[] = {fields[1], domain, node, challenge, rr_identity_public_base64(), spki, binding, proof64};
-   reply_body = form(curl, rnames, rvalues, 8);
+   reply_body = form(rnames, rvalues, 8);
 
    if (reply_body) {
-      (void)post(curl, redeem_url, reply_body, &response, false);
+      (void)post(pin, redeem_url, reply_body, &response, false);
    }
 
-   if (!committed_status(curl, status_url, db, fields, rr_identity_public_base64(), spki)) {
+   if (!committed_status(pin, status_url, db, fields, rr_identity_public_base64(), spki)) {
       fprintf(stderr, "Mesh enrollment: redemption not confirmed; retry using the same invitation.\n");
       goto done;
    }
@@ -493,10 +457,6 @@ done:
    g_free(issuer_sig);
    free(node);
    free(spki);
-
-   if (curl) {
-      curl_easy_cleanup(curl);
-   }
 
    if (db) {
       sqlite3_close(db);

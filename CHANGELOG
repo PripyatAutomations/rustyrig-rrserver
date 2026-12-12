@@ -1,5 +1,9 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Route outbound mesh enrollment through RustyAxe's fail-closed,
+    SPKI-pinned HTTPS provider instead of linking curl into server helpers.
+    Keep issuer identity checks, ticket persistence and signed redemption.
+
   * Reuse shared provider normalizers for FM-DX, UberSDR, SDR List,
     SDRx, CQDX and Receiverbook; retain per-provider server caches.
 
