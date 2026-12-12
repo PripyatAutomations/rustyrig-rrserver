@@ -158,6 +158,27 @@ jobs:
       - name: Standalone CW key safety and timing regression
         run: make -C rrpk/src/rustyrig-rrserver test-cw-key
 
+      - name: Verify minimal-host build without libcurl development SDK
+        run: |
+          set -eu
+          # Do not merely inspect DT_NEEDED: compile the same core without
+          # curl headers or its pkg-config metadata on the runner.
+          apt-get remove -y libcurl4-openssl-dev
+          if pkg-config --exists libcurl; then
+            echo 'libcurl SDK still present after removal' >&2
+            exit 1
+          fi
+          cd rrpk/src/rustyrig-rrserver
+          export DEB_BUILD_PROFILES=pkg.rustyrig.no-http-helpers
+          dpkg-checkbuilddeps
+          make PROFILE=rrserver distclean
+          make -j2 PROFILE=rrserver USE_DIRECTORY_HTTP=false USE_MESH_ENROLL=false
+          test -x bin/rrserver
+          test ! -e bin/rrserver-directory-http.so
+          test ! -e bin/rrserver-mesh-enroll.so
+          ! readelf -d bin/rrserver | grep -E 'NEEDED.*libcurl'
+          echo 'PASS: minimal-host rrserver builds without the libcurl SDK'
+
   support-bundle:
     name: Local support bundle regression
     runs-on: ubuntu-latest
