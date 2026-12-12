@@ -24,18 +24,32 @@ on the desktop and optional hardware libraries above. This is an audit of
 **direct** dependencies; transitive shared-library dependencies require
 separate inspection.
 
-## Next isolation boundary (not implemented yet)
+## HTTP helper split (first stage implemented)
 
-The directory cache and on-demand catalog protocol must remain reachable
-from rrserver even when no upstream fetcher is installed. Move upstream HTTPS
-fetching into a separately packaged worker/module with bounded IPC messages.
-The core retains snapshot serving and last-good SQLite state. Ensure global
-catalog fetches are shared, demand-driven, and never duplicated per client.
+Both helper modules are built by default on full hosts and installed separately:
 
-The outbound mesh **enrollment client** can then move into an operator-run
-`rrmesh-enroll` tool. Keep incoming enrollment verification and all normal
-authenticated mesh routing in the daemon. Preserve certificate/SPKI pinning,
-ticket state and crash recovery before dropping the core libcurl link.
+- `rustyrig-server-directory-http` provides a **single shared libcurl
+  implementation** for all provider-specific on-demand directory fetch threads.
+  The daemon keeps the catalog protocol, caches, authorization, schema checks,
+  and last-good snapshots even when this module is absent. A missing module
+  defers network refreshes without deleting cached data.
+- `rustyrig-server-mesh-enroll` exposes the existing pinned-HTTPS outbound
+  enrollment implementation only when `rrserver --mesh-join` is invoked.
+  The permanent mesh routing runtime and inbound ticket verification stay
+  in the daemon.
+
+For a build with no libcurl development dependency, use the Debian build
+profile `pkg.rustyrig.no-http-helpers`, or pass
+`USE_DIRECTORY_HTTP=false USE_MESH_ENROLL=false` to make.
+The full-host package recommends the directory transport; minimal
+installations can omit recommendations.
+
+This stage is a **loadable-module boundary, not subprocess fault
+isolation**. A future stage can run the shared fetch engine as a dedicated
+unprivileged subprocess without changing the server's catalog protocol.
+A standalone operator-oriented `rrmesh-enroll` executable is also still
+planned; the current optional helper is a loadable module for the existing
+`--mesh-join` command.
 
 Do not mark `rustyrig-fwdsp` optional for 1.x; there is no safe fallback
 audio executor yet.

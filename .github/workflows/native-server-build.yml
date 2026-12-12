@@ -112,6 +112,27 @@ jobs:
           done
           echo 'PASS: no optional desktop or hardware libraries directly required by rrserver'
 
+      - name: Audit optional HTTPS helper package boundaries
+        run: |
+          set -eu
+          server=rrpk/src/rustyrig-rrserver/bin/rrserver
+          modules=rrpk/src/rustyrig-rrserver/bin
+          core=$(find rrpk/deb -name 'rustyrig-server_[0-9]*_*.deb' -print -quit)
+          test -s "$core"
+          ! readelf -d "$server" | grep -E 'NEEDED.*libcurl'
+          ! dpkg-deb --field "$core" Depends | grep -E '(^|[, ])libcurl'
+          for spec in directory-http mesh-enroll; do
+            so="$modules/rrserver-$spec.so"
+            deb=$(find rrpk/deb -name "rustyrig-server-$spec"_'[0-9]*_*.deb' -print -quit)
+            test -s "$so"
+            test -s "$deb"
+            readelf -d "$so" | grep -E 'NEEDED.*libcurl'
+            dpkg-deb --field "$deb" Depends | grep -E 'libcurl'
+            dpkg-deb --contents "$deb" | grep -q "/rrserver/rrserver-$spec.so"
+            ! dpkg-deb --contents "$core" | grep -q "/rrserver/rrserver-$spec.so"
+          done
+          echo 'PASS: cached SDR serving and mesh core have no direct libcurl; HTTPS helpers are separately packaged'
+
       - name: Verify packaged state permissions and ACL repair
         run: |
           apt-get update -qq

@@ -1,5 +1,13 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Move all server SDR catalog libcurl fetching behind one optional
+    runtime-loaded HTTP module, preserving schema checks, on-demand refresh,
+    per-provider caches and persisted last-good snapshots without the module.
+  * Package outbound pinned-HTTPS mesh enrollment separately; retain
+    inbound mesh and core routing without a libcurl dependency.
+  * Add a no-http-helpers Debian profile and CI checks for ELF/package
+    linkage so minimal hosts can omit libcurl while full hosts retain it.
+
   * Guard rrserver core ELF and Debian dependencies against accidental
     linkage to optional hardware and desktop libraries in native CI.
     Document the minimal-host module boundary and full-host parity checks.
