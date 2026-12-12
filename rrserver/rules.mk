@@ -8,7 +8,7 @@ bin/rrhashpass: rrserver/password.hash.c rrserver/rules.mk mk/compile.mk
 CFLAGS_RRSERVER += -pthread
 CFLAGS_RRSERVER += $(shell pkg-config --cflags openssl gio-2.0)
 LDFLAGS_RRSERVER += $(shell pkg-config --libs openssl gio-2.0) -lwslay
-LDFLAGS_RRSERVER += -pthread -lm $(SERVER_EXPORT_FLAGS) $(shell pkg-config --libs libcurl sqlite3)
+LDFLAGS_RRSERVER += -pthread -lm $(SERVER_EXPORT_FLAGS) $(shell pkg-config --libs sqlite3)
 # Headless servers may operate radios/SDRs and serve audio without host
 # PulseAudio or ALSA device discovery (GStreamer/fwdsp remains separate).
 # Default preserves existing audio inventory and card profile behavior.
@@ -19,10 +19,6 @@ RRSERVER_HOST_AUDIO ?= yes
 # Core only loads the optional USB/ALSA notifier; it never links libudev.
 CFLAGS_RRSERVER += $(shell pkg-config --cflags gmodule-2.0)
 LDFLAGS_RRSERVER += $(shell pkg-config --libs gmodule-2.0)
-${BUILD_DIR}/rrserver/receiver.directory.o: CFLAGS_RRSERVER += $(shell pkg-config --cflags libcurl sqlite3)
-${BUILD_DIR}/rrserver/receiver.openwebrx.o: CFLAGS_RRSERVER += $(shell pkg-config --cflags libcurl sqlite3)
-${BUILD_DIR}/rrserver/receiver.spyserver.o: CFLAGS_RRSERVER += $(shell pkg-config --cflags libcurl sqlite3)
-${BUILD_DIR}/rrserver/receiver.public.o: CFLAGS_RRSERVER += $(shell pkg-config --cflags libcurl sqlite3)
 CFLAGS_RRSERVER += -DRRSERVER
 rrserver := bin/rrserver
 rrserver_objs += gpio.host.o gpio.blocks.o
@@ -95,7 +91,9 @@ rrserver_objs += link.native.o
 rrserver_objs += link.tree.o		# Server-link tree admission and routing
 rrserver_objs += mesh.auth.o
 rrserver_objs += mesh.bootstrap.o
-rrserver_objs += mesh.enroll.o	        # One-shot mesh enrollment client
+rrserver_objs += mesh.enroll.loader.o   # Optional pinned-HTTPS enrollment entry point
+rrserver_objs += module.optional.o       # Resolve optional non-autoloaded helpers
+rrserver_objs += receiver.http.o         # Shared directory transport interface
 rrserver_objs += mesh.enroll.native.o
 rrserver_objs += mesh.native.client.o
 rrserver_objs += mesh.native.listener.o
@@ -153,6 +151,38 @@ rrserver_objs += srv.session.o
 rrserver_objs += http.api.o
 rrserver_objs += http.bans.o
 rrserver_objs += ws.mediachan.o
+
+# Optional HTTPS transports are the only server-owned libcurl consumers.
+# On restricted builders, USE_DIRECTORY_HTTP=false USE_MESH_ENROLL=false
+# avoids both the libcurl SDK and any core runtime libcurl dependency.
+USE_DIRECTORY_HTTP ?= true
+USE_MESH_ENROLL ?= true
+ifneq ($(filter $(USE_DIRECTORY_HTTP) $(USE_MESH_ENROLL),true false),$(USE_DIRECTORY_HTTP) $(USE_MESH_ENROLL))
+$(error USE_DIRECTORY_HTTP and USE_MESH_ENROLL must be true or false)
+endif
+ifeq ($(filter clean distclean debclean uninstall,$(MAKECMDGOALS)),)
+ifneq ($(filter true,$(USE_DIRECTORY_HTTP) $(USE_MESH_ENROLL)),)
+ifeq ($(shell pkg-config --exists libcurl && echo yes),)
+$(error Optional HTTPS helpers selected but libcurl development files are missing; install libcurl4-openssl-dev or disable both helpers)
+endif
+endif
+endif
+ifeq ($(USE_DIRECTORY_HTTP),true)
+bins += bin/rrserver-directory-http.so
+${BUILD_DIR}/rrserver/module.directory-http.o: CFLAGS_RRSERVER += -fPIC $(shell pkg-config --cflags libcurl)
+bin/rrserver-directory-http.so: ${BUILD_DIR}/rrserver/module.directory-http.o
+	@mkdir -p bin
+	@$(CC) $(LIB_LDFLAGS) -o $@ $< $(shell pkg-config --libs libcurl) $(LDFLAGS)
+endif
+ifeq ($(USE_MESH_ENROLL),true)
+bins += bin/rrserver-mesh-enroll.so
+${BUILD_DIR}/rrserver/mesh.enroll.o: CFLAGS_RRSERVER += -fPIC $(shell pkg-config --cflags libcurl)
+bin/rrserver-mesh-enroll.so: ${BUILD_DIR}/rrserver/mesh.enroll.o
+	@mkdir -p bin
+	@$(CC) $(LIB_LDFLAGS) -o $@ $< $(shell pkg-config --libs libcurl) $(LDFLAGS)
+endif
+extra_clean += ${BUILD_DIR}/rrserver/module.directory-http.o ${BUILD_DIR}/rrserver/mesh.enroll.o
+extra_clean += bin/rrserver-directory-http.so bin/rrserver-mesh-enroll.so
 
 # Optional read-only libudev hotplug notifier. All device access,
 # inventory and configuration remain in rrserver/rrsdr, not this module.

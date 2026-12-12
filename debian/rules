@@ -11,6 +11,9 @@ DEB_HOST_AUDIO_FLAGS := RRSERVER_HOST_AUDIO=$(if $(filter yes,$(DEB_HEADLESS_AUD
 # Debian packages use the native OpenSSL/wslay transport only.
 # Override profile JSON settings without modifying developer configurations.
 DEB_TRANSPORT_FLAGS := USE_MONGOOSE=false
+DEB_HTTP_HELPERS := $(if $(filter pkg.rustyrig.no-http-helpers,$(DEB_BUILD_PROFILES)),false,true)
+DEB_HTTP_FLAGS := USE_DIRECTORY_HTTP=$(DEB_HTTP_HELPERS) USE_MESH_ENROLL=$(DEB_HTTP_HELPERS)
+HTTP_DH_EXCLUDE := $(if $(filter true,$(DEB_HTTP_HELPERS)),,-Nrustyrig-server-directory-http -Nrustyrig-server-mesh-enroll)
 PKG_CONFIG ?= pkg-config
 # GPIO uses the v2 SDK; an absent or older SDK must not block packaging.
 DEB_GPIO := $(if $(filter pkg.rustyrig.no-gpio,$(DEB_BUILD_PROFILES)),false,$(shell $(PKG_CONFIG) --atleast-version=2.0 libgpiod 2>/dev/null && echo true || echo false))
@@ -76,7 +79,7 @@ $(error Invalid build job count '$(DEB_BUILD_JOBS)'; use DEB_BUILD_JOBS=N or DEB
 endif
 
 %:
-	dh $@ $(OPTIONAL_DH_EXCLUDES) $(GPIO_DH_EXCLUDE) $(GPSD_DH_EXCLUDE) $(UDEV_DH_EXCLUDE)
+	dh $@ $(OPTIONAL_DH_EXCLUDES) $(GPIO_DH_EXCLUDE) $(GPSD_DH_EXCLUDE) $(UDEV_DH_EXCLUDE) $(HTTP_DH_EXCLUDE)
 
 # Keep package builds independent of the optional hardware/integration test suite.
 override_dh_auto_test:
@@ -89,16 +92,16 @@ override_dh_auto_clean:
 # installed package's description. Missing libgpiod-v2 disables GPIO.
 override_dh_gencontrol:
 	@printf 'gpiod:Description=%s\n' '$(if $(filter true,$(DEB_GPIO)),enabled (libgpiod v2),disabled (libgpiod v2 development files unavailable))' >> debian/rustyrig-server.substvars
-	dh_gencontrol $(OPTIONAL_DH_EXCLUDES) $(GPIO_DH_EXCLUDE) $(GPSD_DH_EXCLUDE) $(UDEV_DH_EXCLUDE)
+	dh_gencontrol $(OPTIONAL_DH_EXCLUDES) $(GPIO_DH_EXCLUDE) $(GPSD_DH_EXCLUDE) $(UDEV_DH_EXCLUDE) $(HTTP_DH_EXCLUDE)
 
 override_dh_auto_build:
 	@echo "Optional modules enabled: $(ENABLED_OPTIONAL_MODULES); skipped: $(DISABLED_OPTIONAL_MODULES)"
 	# Binary destinations are shared; force outputs to match their profile even
 	# when packaging follows a prior developer build of a different profile.
-	rm -f bin/rrhashpass bin/rrserver bin/rrserver-gps-nmea.so bin/rrserver-gpsd.so bin/rrserver-udev.so bin/rrserver-hamlib.so bin/rrhamlib bin/rr-dds-si5351 bin/rustyrig-server-gpiod.so
+	rm -f bin/rrhashpass bin/rrserver bin/rrserver-gps-nmea.so bin/rrserver-gpsd.so bin/rrserver-udev.so bin/rrserver-hamlib.so bin/rrhamlib bin/rr-dds-si5351 bin/rustyrig-server-gpiod.so bin/rrserver-directory-http.so bin/rrserver-mesh-enroll.so
 	# FWDSP is packaged by librustyrig. Do not build it from rrserver,
 	# regardless of the local profile's historical components.fwdsp value.
-	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) BUILD_FWDSP=false $(DEB_TRANSPORT_FLAGS) $(DEB_GPIO_FLAGS) $(DEB_GPSD_FLAGS) $(DEB_RTL_FLAGS) $(DEB_HOST_AUDIO_FLAGS) $(DEB_UDEV_FLAGS) $(OPTIONAL_MAKE_FLAGS)
+	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) BUILD_FWDSP=false $(DEB_TRANSPORT_FLAGS) $(DEB_GPIO_FLAGS) $(DEB_GPSD_FLAGS) $(DEB_RTL_FLAGS) $(DEB_HOST_AUDIO_FLAGS) $(DEB_UDEV_FLAGS) $(DEB_HTTP_FLAGS) $(OPTIONAL_MAKE_FLAGS)
 override_dh_auto_install: $(OPTIONAL_INSTALL_TARGETS)
 ifeq ($(RR_BUILD_SERVER),yes)
 	install -Dm755 packaging/seed-remote-admin.py debian/rustyrig-server/usr/lib/rustyrig/seed-remote-admin
@@ -122,6 +125,10 @@ ifeq ($(DEB_GPSD),true)
 endif
 endif
 ifeq ($(RR_BUILD_SERVER),yes)
+ifeq ($(DEB_HTTP_HELPERS),true)
+	install -Dm755 bin/rrserver-directory-http.so debian/rustyrig-server-directory-http$(MODULEDIR)/rrserver/rrserver-directory-http.so
+	install -Dm755 bin/rrserver-mesh-enroll.so debian/rustyrig-server-mesh-enroll$(MODULEDIR)/rrserver/rrserver-mesh-enroll.so
+endif
 	install -Dm755 tools/rr-get-audit-log debian/rustyrig-server$(BINDIR)/rr-get-audit-log
 	install -Dm755 tools/rr-get-chat-log debian/rustyrig-server$(BINDIR)/rr-get-chat-log
 	install -Dm755 tools/rr-get-ptt-log debian/rustyrig-server$(BINDIR)/rr-get-ptt-log
@@ -209,6 +216,6 @@ override_dh_installsystemd:
 	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade
 
 override_dh_installdeb:
-	dh_installdeb $(OPTIONAL_DH_EXCLUDES) $(GPIO_DH_EXCLUDE) $(GPSD_DH_EXCLUDE) $(UDEV_DH_EXCLUDE)
+	dh_installdeb $(OPTIONAL_DH_EXCLUDES) $(GPIO_DH_EXCLUDE) $(GPSD_DH_EXCLUDE) $(UDEV_DH_EXCLUDE) $(HTTP_DH_EXCLUDE)
 	# dh_installdeb combines package preinst scripts with .maintscript migrations.
 	# Do not overwrite its generated preinst: that would disable rm_conffile.
