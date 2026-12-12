@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #include <librustyaxe/core.h>
 #include <librustyaxe/json.h>
+#include <librustyrig/directory.schema.h>
+#include <librustyrig/directory.normalize.h>
 #include <librrprotocol/rrprotocol.h>
 #include <librrprotocol/server.events.h>
 #include <rrserver/receiver.spyserver.h>
@@ -123,47 +125,9 @@ static void save_snapshot(void) {
 }
 
 static bool body_valid(const char *data, size_t len) {
-   if (!data || len < 20 || len > DIR_MAX_BODY || memchr(data, 0, len) || !g_utf8_validate(data, len, NULL)) {
-      Log(LOG_WARN, "receiver.spyserver", "Directory schema rejected: invalid size, encoding or embedded NUL (bytes=%zu)", len);
-      return false;
-   }
-   const char *start = data;
-   while (*start && g_ascii_isspace(*start)) {
-      start++;
-   }
-
-   if (*start != '{') {
-      Log(LOG_WARN, "receiver.spyserver", "Directory schema rejected: expected JSON object");
-      return false;
-   }
-   dict *json = json2dict(data);
-
-   if (!json) {
-      Log(LOG_WARN, "receiver.spyserver", "Directory schema rejected: JSON parser failed");
-      return false;
-   }
-   bool valid = dict_get_llong(json, "schema", -1) == 1 && !strcmp(dict_get(json, "provider", ""), "spyserver") && strstr(data, "\"receivers\"") != NULL;
-   if (!valid) Log(LOG_WARN, "receiver.spyserver", "Directory schema rejected: expected schema=1, matching provider and receivers array (schema=%lld, receivers key=%s)", (long long)dict_get_llong(json, "schema", -1), strstr(data, "\"receivers\"") ? "present" : "absent");
-   const char *key;
-   dict_value_t value;
-   val_type_t type;
-   int pos = 0;
-   while (valid && (pos = dict_enumerate_typed(json, pos, &key, &value, &type)) >= 0) {
-      if (strncmp(key, "receivers[", 10)) {
-         continue;
-      }
-      const char *digits = key + 10;
-      char *end = NULL;
-      unsigned long n = strtoul(digits, &end, 10);
-
-      if (end == digits || *end != ']' || (end[1] != '.' && end[1] != '[' && end[1] != '\0') || n >= 10000) {
-         Log(LOG_WARN, "receiver.spyserver", "Directory schema rejected: malformed receiver index or row limit exceeded");
-         valid = false;
-         break;
-      }
-   }
-   dict_free(json);
-
+   bool valid = rr_directory_schema_valid(data, len, "spyserver");
+   if (!valid)
+      Log(LOG_WARN, "receiver.spyserver", "Rejected invalid or oversized %s directory snapshot", "spyserver");
    return valid;
 }
 
@@ -174,122 +138,6 @@ static gpointer downloader(gpointer unused) {
                                           &request.length, &request.http_status);
    g_atomic_int_set(&request.done, 1);
    return NULL;
-}
-
-/* Airspy's status.json is a metadata-only directory, not an API bridge.
- * Never contact individual hosts during import. Reject malformed endpoint
- * identities, cap output, and retain existing snapshots on a bad response. */
-/* json_escape() returns a quoted JSON literal; these builders already
- * include quotes in their format strings, so retain only its escaped data. */
-static char *directory_json_fragment(const char *value) {
-   char *quoted = json_escape(value);
-   if (!quoted) return NULL;
-   size_t len = strlen(quoted);
-   if (len < 2 || quoted[0] != '"' || quoted[len - 1] != '"') {
-      free(quoted);
-      return NULL;
-   }
-   memmove(quoted, quoted + 1, len - 2);
-   quoted[len - 2] = '\0';
-   return quoted;
-}
-
-static char *spyserver_normalize(const char *data) {
-   if (!data || strlen(data) > DIR_MAX_BODY) {
-      Log(LOG_WARN, "receiver.spyserver", "SpyServer normalization failed: absent or oversized payload");
-      return NULL;
-   }
-   dict *src = json2dict(data);
-   if (!src) {
-      Log(LOG_WARN, "receiver.spyserver", "SpyServer normalization failed: invalid JSON");
-      return NULL;
-   }
-   if (!strstr(data, "\"servers\"") || dict_get_type(src, "servers[0].streamingHost") == VAL_END) {
-      Log(LOG_WARN, "receiver.spyserver", "SpyServer normalization failed: missing servers[0].streamingHost (empty feed or changed schema)");
-      dict_free(src);
-      return NULL;
-   }
-   GString *out = g_string_new("{\"schema\":1,\"provider\":\"spyserver\",\"receivers\":[");
-   unsigned count = 0;
-   for (unsigned i = 0; i < 10000; i++) {
-      char prefix[64], key[128];
-      g_snprintf(prefix, sizeof(prefix), "servers[%u]", i);
-      g_snprintf(key, sizeof(key), "%s.streamingHost", prefix);
-      if (dict_get_type(src, key) == VAL_END) {
-         break;
-      }
-      const char *host = dict_get(src, key, "");
-      g_snprintf(key, sizeof(key), "%s.streamingPort", prefix);
-      long long port = dict_get_llong(src, key, 0);
-      if (!*host || strlen(host) > 253 || port < 1 || port > 65535 ||
-          strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != strlen(host)) {
-         continue;
-      }
-      g_snprintf(key, sizeof(key), "%s.generalDescription", prefix);
-      const char *name = dict_get(src, key, host);
-      g_snprintf(key, sizeof(key), "%s.deviceType", prefix);
-      const char *hw = dict_get(src, key, "");
-      g_snprintf(key, sizeof(key), "%s.antennaType", prefix);
-      const char *antenna = dict_get(src, key, "");
-      if (strlen(name) > 512 || strlen(hw) > 512 || strlen(antenna) > 512) {
-         continue;
-      }
-      char *n = directory_json_fragment(name), *h = directory_json_fragment(hw), *a = directory_json_fragment(antenna);
-      g_snprintf(key, sizeof(key), "%s.currentClientCount", prefix);
-      long long clients = CLAMP(dict_get_llong(src, key, 0), 0, 2147483647);
-      g_snprintf(key, sizeof(key), "%s.maxClients", prefix);
-      long long maximum = CLAMP(dict_get_llong(src, key, 0), 0, 2147483647);
-      g_snprintf(key, sizeof(key), "%s.minimumFrequency", prefix);
-      long long low = dict_get_llong(src, key, 0);
-      g_snprintf(key, sizeof(key), "%s.maximumFrequency", prefix);
-      long long high = dict_get_llong(src, key, 0);
-      g_snprintf(key, sizeof(key), "%s.antennaLocation.lat", prefix);
-      bool have_lat = dict_get_type(src, key) != VAL_END;
-      double lat = dict_get_double(src, key, 0);
-      g_snprintf(key, sizeof(key), "%s.antennaLocation.long", prefix);
-      bool have_lon = dict_get_type(src, key) != VAL_END;
-      double lon = dict_get_double(src, key, 0);
-      char lat_text[G_ASCII_DTOSTR_BUF_SIZE], lon_text[G_ASCII_DTOSTR_BUF_SIZE];
-      bool coords = have_lat && have_lon && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
-      if (coords) {
-         g_ascii_dtostr(lat_text, sizeof(lat_text), lat);
-         g_ascii_dtostr(lon_text, sizeof(lon_text), lon);
-      }
-      g_snprintf(key, sizeof(key), "%s.online", prefix);
-      bool online = dict_get_type(src, key) == VAL_BOOL && dict_get_bool(src, key, false);
-      g_snprintf(key, sizeof(key), "%s.fullControlAllowed", prefix);
-      bool control = dict_get_type(src, key) == VAL_BOOL && dict_get_bool(src, key, false);
-      if (n && h && a) {
-         g_string_append_printf(out,
-                                "%s{\"url\":\"spyserver://%s:%lld\",\"driver\":\"spyserver\","
-                                "\"name\":\"%s\",\"sdr_hw\":\"%s\",\"antenna\":\"%s\","
-                                "\"users\":%lld,\"users_max\":%lld,\"offline\":%s,"
-                                "\"ext_api\":0,\"full_control_allowed\":%s",
-                                count ? "," : "", host, port, n, h, a, clients, maximum, online ? "false" : "true", control ? "true" : "false");
-         if (coords) {
-            g_string_append_printf(out, ",\"loc\":\"%s, %s\",\"latitude\":%s,\"longitude\":%s", lat_text, lon_text, lat_text, lon_text);
-         }
-         if (low >= 0 && high > low && high <= 1000000000000LL) {
-            g_string_append_printf(out, ",\"bands\":[%lld,%lld]", low, high);
-         }
-         g_string_append_c(out, '}');
-         count++;
-      }
-      free(n);
-      free(h);
-      free(a);
-      if (out->len > DIR_MAX_BODY) {
-         break;
-      }
-   }
-   dict_free(src);
-   g_string_append(out, "]}");
-   if (!count || out->len > DIR_MAX_BODY) {
-      Log(LOG_WARN, "receiver.spyserver", "SpyServer normalization failed: accepted=%u bytes=%zu (check streamingHost and streamingPort) ", count, out->len);
-      g_string_free(out, TRUE);
-      return NULL;
-   }
-   return g_string_free(out, FALSE);
 }
 
 static void complete_download(void) {
@@ -304,7 +152,7 @@ static void complete_download(void) {
    last_curl_result = request.result;
 
    if (request.result == RR_RECEIVER_HTTP_OK && request.http_status == 200 && request.data) {
-      char *normalized = spyserver_normalize(request.data);
+      char *normalized = rr_directory_spyserver_normalize(request.data);
       if (normalized) {
          g_free(request.data);
          request.data = normalized;

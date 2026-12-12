@@ -14,6 +14,7 @@
 #include <math.h>
 #include <librustyaxe/core.h>
 #include <librustyaxe/json.h>
+#include <librustyrig/directory.schema.h>
 #include <librrprotocol/rrprotocol.h>
 #include <librrprotocol/server.events.h>
 #include <rrclient/directory.sources.edit.h>
@@ -371,15 +372,8 @@ static char *normalize(PublicSource *s,const char *raw) {
    if (!added || out->len>MAX_BODY) { Log(LOG_WARN, "receiver.public", "Directory normalization failed: provider=%s accepted=%u bytes=%zu", s->provider, added, out->len); g_string_free(out,TRUE);return NULL; }
    return g_string_free(out,FALSE);
 }
-static bool valid_snapshot(const PublicSource *s,const char *json) {
-   if (!json || strlen(json)>MAX_BODY) return false;
-   dict *d=json2dict(json);
-   if (!d) return false;
-   bool valid=dict_get_llong(d,"schema",0)==1 &&
-      !strcmp(dict_get(d,"provider",""),s->provider) &&
-      strstr(json,"\"receivers\"")!=NULL;
-   dict_free(d);
-   return valid;
+static bool valid_snapshot(const PublicSource *s, const char *json) {
+   return s && json && rr_directory_schema_valid(json, strlen(json), s->provider);
 }
 static void save(PublicSource *s) {
    sqlite3_stmt *stmt=NULL;
