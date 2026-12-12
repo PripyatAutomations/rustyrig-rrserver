@@ -551,6 +551,7 @@ static bool admin_user_edit(rrconn_t *client, dict *request) {
    const char *privs = dict_get(fields, "permissions", http_users[uid].privs);
    const char *enabled = dict_get(fields, "enabled", http_users[uid].enabled ? "1" : "0");
    const char *required = dict_get(fields, "password_change_required", http_users[uid].password_change_required ? "1" : "0");
+   const char *password_login = dict_get(fields, "password_login_enabled", NULL);
    char previous_sessions[32], previous_expiry[32];
    snprintf(previous_sessions, sizeof(previous_sessions), "%d", http_users[uid].max_sessions);
    snprintf(previous_expiry, sizeof(previous_expiry), "%lld", (long long)http_users[uid].password_expires);
@@ -591,6 +592,17 @@ static bool admin_user_edit(rrconn_t *client, dict *request) {
          error = "Cannot disable your own account";
       }
    }
+   if (!error && password_login && strcmp(password_login, "0") && strcmp(password_login, "1")) {
+      error = "Invalid password_login_enabled: expected 0 or 1";
+   }
+   if (!error && password_login && !strcmp(password_login, "0") && !db_user_has_enabled_key(masterdb, name)) {
+      error = "Enroll a public key before disabling password login";
+   }
+   if (!error && password_login && !strcmp(password_login, "1") &&
+       !db_user_password_login_enabled(masterdb, name) &&
+       strcmp(dict_get(fields, "password_login_confirm", ""), "ENABLE PASSWORD LOGIN")) {
+      error = "Confirm password login re-enablement explicitly";
+   }
    if (!error && dict_get_type(fields, "password_change_required") != VAL_END && strcmp(required, "0") && strcmp(required, "1")) {
       error = "Invalid password_change_required: expected 0 or 1";
    }
@@ -622,6 +634,7 @@ static bool admin_user_edit(rrconn_t *client, dict *request) {
       return false;
    }
    dict_del(fields, "full_rig_access");
+   dict_del(fields, "password_login_confirm");
    bool ok = db_user_edit(masterdb, name, fields);
 
    if (ok && change_rig) {
@@ -633,7 +646,7 @@ static bool admin_user_edit(rrconn_t *client, dict *request) {
    }
 
    if (ok) {
-      const char *editable[] = {"email", "permissions", "enabled", "maxsessions", "password_change_required", "password_expires"};
+      const char *editable[] = {"email", "permissions", "enabled", "maxsessions", "password_change_required", "password_expires", "password_login_enabled"};
       char changed[256] = "";
 
       for (unsigned i = 0; i < sizeof(editable) / sizeof(editable[0]); i++) {
@@ -5031,7 +5044,7 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
 
    if (!strcasecmp(table, "users")) {
       strcpy(table, "users");
-      sql = "SELECT rowid AS cursor,uid,name,enabled,permissions,email,maxsessions,password_set,password_expires,password_change_required FROM users WHERE "
+      sql = "SELECT rowid AS cursor,uid,name,enabled,permissions,email,maxsessions,password_set,password_expires,password_change_required,password_login_enabled FROM users WHERE "
             "(?=0 OR rowid<?) ORDER BY rowid DESC LIMIT 100";
    } else if (!strcasecmp(table, "quotas")) {
       strcpy(table, "quotas");
