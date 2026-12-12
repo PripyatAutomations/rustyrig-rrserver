@@ -23,6 +23,7 @@
 #include <librrprotocol/codecneg.h>
 #include <librrprotocol/server.events.h>
 #include <librustyaxe/transport.h>
+#include <rrserver/password.policy.h>
 #include <rrserver/database.h>
 
 // This defines a hard-coded fallback path for httpd root, if not set in config
@@ -367,8 +368,8 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
       const char *replacement = dict_get(d, "auth.new-password", NULL);
 
       if (!cptr->authenticated || !cptr->user || !auth_tls_connection(cptr) || !token || strcmp(token, cptr->token) || !user ||
-          strcasecmp(user, cptr->user->name) || !replacement || strlen(replacement) < 8 || strlen(replacement) > 256) {
-         auth_password_change_reply(cptr, false, "A verified TLS session and 8-256 character password are required");
+          strcasecmp(user, cptr->user->name) || !rrserver_password_acceptable(replacement, cptr->user->name)) {
+         auth_password_change_reply(cptr, false, "Verified TLS and a 12-256 character password with 3 character classes (excluding username) required");
 
          return false;
       }
