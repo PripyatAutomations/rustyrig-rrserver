@@ -1,5 +1,8 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Reuse shared provider normalizers for FM-DX, UberSDR, SDR List,
+    SDRx, CQDX and Receiverbook; retain per-provider server caches.
+
   * Route the optional catalog HTTPS fetch module through librustyaxe's
     HTTP API. Only pinned mesh enrollment still requires libcurl directly.
 
