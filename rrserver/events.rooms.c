@@ -649,6 +649,7 @@ static void room_browser_remove_reply(rrconn_t *client, const char *action,
       return;
    }
    dict_add(row, "room", room ? room : "");
+   dict_add(row, "owner", rrserver_links_node());
    if (message) {
       dict_add(row, "message", message);
    }
@@ -689,7 +690,13 @@ void rrserver_handle_room_delete(const char *event, const char *data, rrconn_t *
    bool history = dict_get_bool(d, "talk.history", false);
    bool exists, deleted;
 
-   if (!cptr || !cptr->authenticated || !cptr->user || !has_priv(cptr->user->uid, "admin|owner") || !room ||
+   /* Ordinary room commands retain the local-UID check. Only the
+    * server-generated browser-remove operation may use destination-side
+    * remote-admin + admin/owner grants (the enclosing admin handler
+    * independently authorized this command before creating the event). */
+   if (!cptr || !cptr->authenticated || !cptr->user ||
+       !(browser ? rrserver_admin_room_moderation_allowed(cptr) :
+                  has_priv(cptr->user->uid, "admin|owner")) || !room ||
        strlen(room) >= sizeof(room_confirmations[0].room) || !db_room_status(masterdb, room, &exists, &deleted) || !exists || (deleted && !force) ||
        (history && !force)) {
       if (browser) {
