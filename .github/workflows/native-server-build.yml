@@ -71,6 +71,25 @@ jobs:
           dpkg-parsechangelog -l server-under-test/CHANGELOG -S Version
           find rrpk/deb -name 'rustyrig-server*.deb' -print -quit | grep -q .
           for file in rrpk/deb/rustyrig-server*.deb; do dpkg-deb --info "$file" >/dev/null; done
+      - name: Audit optional udev notifier boundaries
+        run: |
+          set -eu
+          server=rrpk/src/rustyrig-rrserver/bin/rrserver
+          notifier=rrpk/src/rustyrig-rrserver/bin/rrserver-udev.so
+          test -x "$server"
+          test -s "$notifier"
+          ! readelf -d "$server" | grep -E 'NEEDED.*libudev'
+          readelf -d "$notifier" | grep -E 'NEEDED.*libudev'
+          core=$(find rrpk/deb -name 'rustyrig-server_[0-9]*_*.deb' -print -quit)
+          plugin=$(find rrpk/deb -name 'rustyrig-server-udev_[0-9]*_*.deb' -print -quit)
+          test -s "$core"
+          test -s "$plugin"
+          ! dpkg-deb --contents "$core" | grep -q '/rrserver-udev.so'
+          ! dpkg-deb --field "$core" Depends | grep -q 'libudev'
+          dpkg-deb --contents "$plugin" | grep -q '/rrserver/rrserver-udev.so'
+          dpkg-deb --field "$plugin" Depends | grep -q 'libudev'
+          echo 'PASS: libudev only lives in the optional server module'
+
       - name: Verify packaged state permissions and ACL repair
         run: |
           apt-get update -qq
