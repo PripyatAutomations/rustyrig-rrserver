@@ -16,8 +16,9 @@ LDFLAGS_RRSERVER += -pthread -lm $(SERVER_EXPORT_FLAGS) $(shell pkg-config --lib
 # Preserve the old build knob for compatibility; server itself has no
 # libpulse or libasound SDK or link dependency in either configuration.
 RRSERVER_HOST_AUDIO ?= yes
-CFLAGS_RRSERVER += $(shell pkg-config --cflags libudev)
-LDFLAGS_RRSERVER += $(shell pkg-config --libs libudev)
+# Core only loads the optional USB/ALSA notifier; it never links libudev.
+CFLAGS_RRSERVER += $(shell pkg-config --cflags gmodule-2.0)
+LDFLAGS_RRSERVER += $(shell pkg-config --libs gmodule-2.0)
 ${BUILD_DIR}/rrserver/receiver.directory.o: CFLAGS_RRSERVER += $(shell pkg-config --cflags libcurl sqlite3)
 ${BUILD_DIR}/rrserver/receiver.openwebrx.o: CFLAGS_RRSERVER += $(shell pkg-config --cflags libcurl sqlite3)
 ${BUILD_DIR}/rrserver/receiver.spyserver.o: CFLAGS_RRSERVER += $(shell pkg-config --cflags libcurl sqlite3)
@@ -65,7 +66,7 @@ rrserver_objs += events.o		# Our event hooks
 rrserver_objs += events.admin.o
 rrserver_objs += audio.routing.o   # Server-side RX graph routes
 rrserver_objs += sdr.local.o      # Local RTL-SDR worker, persistent config and 16k slice PCM
-rrserver_objs += hardware.watch.o # libudev USB/ALSA and PipeWire/Pulse device hotplug monitoring
+rrserver_objs += hardware.watch.o # Core reconciliation; optional libudev notifications live in rrserver-udev.so
 rrserver_objs += events.quota.o
 rrserver_objs += events.rig.o
 rrserver_objs += events.rooms.o
@@ -152,6 +153,21 @@ rrserver_objs += srv.session.o
 rrserver_objs += http.api.o
 rrserver_objs += http.bans.o
 rrserver_objs += ws.mediachan.o
+
+# Optional read-only libudev hotplug notifier. All device access,
+# inventory and configuration remain in rrserver/rrsdr, not this module.
+# A missing plugin falls back to periodic USB/audio reconciliation.
+USE_UDEV ?= $(shell pkg-config --exists libudev && echo true || echo false)
+ifeq ($(USE_UDEV),true)
+bins += bin/rrserver-udev.so
+extra_clean += $(BUILD_DIR)/rrserver/hardware.udev.o bin/rrserver-udev.so
+$(BUILD_DIR)/rrserver/hardware.udev.o: rrserver/hardware.udev.c
+	@mkdir -p $(dir $@)
+	@$(CC) $(CFLAGS) $(shell pkg-config --cflags libudev glib-2.0) -fPIC -MMD -MP -c -o $@ $<
+bin/rrserver-udev.so: $(BUILD_DIR)/rrserver/hardware.udev.o
+	@mkdir -p bin
+	@$(CC) $(LIB_LDFLAGS) -o $@ $< $(shell pkg-config --libs libudev glib-2.0) $(LDFLAGS)
+endif
 
 # A Hamlib-selected build links only the IPC proxy, never libhamlib.
 ifeq ($(USE_HAMLIB),true)
