@@ -176,6 +176,15 @@ jobs:
           export DEB_BUILD_PROFILES=pkg.rustyrig.no-http-helpers
           dpkg-checkbuilddeps
           make PROFILE=rrserver distclean
+          # Both optional helpers must also compile with no libcurl SDK.
+          # Their HTTP functions resolve through installed librustyaxe,
+          # not a bundled or direct curl linkage.
+          make -j2 PROFILE=rrserver USE_DIRECTORY_HTTP=true USE_MESH_ENROLL=true
+          for spec in directory-http mesh-enroll; do
+            test -s "bin/rrserver-$spec.so"
+            ! readelf -d "bin/rrserver-$spec.so" | grep -E 'NEEDED.*libcurl'
+          done
+          make PROFILE=rrserver distclean
           make -j2 PROFILE=rrserver USE_DIRECTORY_HTTP=false USE_MESH_ENROLL=false
           test -x bin/rrserver
           test ! -e bin/rrserver-directory-http.so
