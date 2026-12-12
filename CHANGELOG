@@ -1,5 +1,8 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Reuse the shared librustyrig schema-1 parser for all server SDR directory
+    providers, including persisted last-good snapshot validation.
+
   * Move all server SDR catalog libcurl fetching behind one optional
     runtime-loaded HTTP module, preserving schema checks, on-demand refresh,
     per-provider caches and persisted last-good snapshots without the module.

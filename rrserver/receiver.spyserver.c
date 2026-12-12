@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <librustyaxe/core.h>
 #include <librustyaxe/json.h>
+#include <librustyrig/directory.schema.h>
 #include <librrprotocol/rrprotocol.h>
 #include <librrprotocol/server.events.h>
 #include <rrserver/receiver.spyserver.h>
@@ -123,47 +124,9 @@ static void save_snapshot(void) {
 }
 
 static bool body_valid(const char *data, size_t len) {
-   if (!data || len < 20 || len > DIR_MAX_BODY || memchr(data, 0, len) || !g_utf8_validate(data, len, NULL)) {
-      Log(LOG_WARN, "receiver.spyserver", "Directory schema rejected: invalid size, encoding or embedded NUL (bytes=%zu)", len);
-      return false;
-   }
-   const char *start = data;
-   while (*start && g_ascii_isspace(*start)) {
-      start++;
-   }
-
-   if (*start != '{') {
-      Log(LOG_WARN, "receiver.spyserver", "Directory schema rejected: expected JSON object");
-      return false;
-   }
-   dict *json = json2dict(data);
-
-   if (!json) {
-      Log(LOG_WARN, "receiver.spyserver", "Directory schema rejected: JSON parser failed");
-      return false;
-   }
-   bool valid = dict_get_llong(json, "schema", -1) == 1 && !strcmp(dict_get(json, "provider", ""), "spyserver") && strstr(data, "\"receivers\"") != NULL;
-   if (!valid) Log(LOG_WARN, "receiver.spyserver", "Directory schema rejected: expected schema=1, matching provider and receivers array (schema=%lld, receivers key=%s)", (long long)dict_get_llong(json, "schema", -1), strstr(data, "\"receivers\"") ? "present" : "absent");
-   const char *key;
-   dict_value_t value;
-   val_type_t type;
-   int pos = 0;
-   while (valid && (pos = dict_enumerate_typed(json, pos, &key, &value, &type)) >= 0) {
-      if (strncmp(key, "receivers[", 10)) {
-         continue;
-      }
-      const char *digits = key + 10;
-      char *end = NULL;
-      unsigned long n = strtoul(digits, &end, 10);
-
-      if (end == digits || *end != ']' || (end[1] != '.' && end[1] != '[' && end[1] != '\0') || n >= 10000) {
-         Log(LOG_WARN, "receiver.spyserver", "Directory schema rejected: malformed receiver index or row limit exceeded");
-         valid = false;
-         break;
-      }
-   }
-   dict_free(json);
-
+   bool valid = rr_directory_schema_valid(data, len, "spyserver");
+   if (!valid)
+      Log(LOG_WARN, "receiver.spyserver", "Rejected invalid or oversized %s directory snapshot", "spyserver");
    return valid;
 }
 
