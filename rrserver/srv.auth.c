@@ -376,7 +376,7 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
       const char *public_b64 = dict_get(d, "auth.public-key", NULL);
       const char *signature_b64 = dict_get(d, "auth.signature", NULL);
       bool allowed = cptr->authenticated && cptr->user && cptr->user->enabled &&
-                     !cptr->user->password_change_required && auth_tls_connection(cptr) &&
+                     !cptr->user->password_change_required && strcasecmp(cptr->user->name, "guest") && auth_tls_connection(cptr) &&
                      token && !strcmp(token, cptr->token) && user &&
                      !strcasecmp(user, cptr->user->name) && key_id && *key_id &&
                      strlen(key_id) <= 96 && public_b64 && strlen(public_b64) == 44 &&
@@ -391,7 +391,7 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
          if (canonical_public && canonical_sig && !strcmp(canonical_public, public_b64) &&
              !strcmp(canonical_sig, signature_b64)) {
             rr_crypto_key_t *key = rr_crypto_ed25519_public(public_bytes, public_len);
-            gchar *payload = g_strdup_printf("rustyrig-enroll-key-v1\\n%s\\n%s\\n%s", cptr->user->name, token, public_b64);
+            gchar *payload = g_strdup_printf("rustyrig-enroll-key-v1\n%s\n%s\n%s", cptr->user->name, token, public_b64);
             if (key && payload) verified = rr_crypto_ed25519_verify(key, payload, strlen(payload), signature);
             g_free(payload);
             rr_crypto_key_free(key);
@@ -414,6 +414,53 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
       }
       if (enrolled) Log(LOG_AUDIT, "auth.users", "Verified public key enrolled for %s (id %s)", cptr->user->name, key_id);
       return enrolled;
+   } else if (!strcasecmp(cmd, "confirm-key")) {
+      /* Only the enrolled device can complete the transition. The client has
+       * already committed its local key and enrollment marker before sending
+       * this proof, so a failed confirmation leaves password login enabled. */
+      const char *key_id = dict_get(d, "auth.key-id", NULL);
+      const char *signature_b64 = dict_get(d, "auth.signature", NULL);
+      bool valid = cptr->authenticated && cptr->user && cptr->user->enabled &&
+                   strcasecmp(cptr->user->name, "guest") &&
+                   !cptr->user->password_change_required &&
+                   auth_tls_connection(cptr) && token && !strcmp(token, cptr->token) &&
+                   user && !strcasecmp(user, cptr->user->name) &&
+                   key_id && *key_id && strlen(key_id) <= 96 &&
+                   signature_b64 && strlen(signature_b64) == 88;
+      if (valid) {
+         gsize size = 0;
+         guchar *signature = g_base64_decode(signature_b64, &size);
+         gchar *canonical = signature && size == 64 ? g_base64_encode(signature, size) : NULL;
+         gchar *payload = g_strdup_printf("rustyrig-confirm-key-v1\n%s\n%s", cptr->user->name, token);
+         valid = canonical && !strcmp(canonical, signature_b64) && payload &&
+                 db_user_key_verify(masterdb, cptr->user->name, key_id, payload, strlen(payload), signature);
+         g_free(payload);
+         g_free(canonical);
+         g_free(signature);
+      }
+      if (valid) {
+         sqlite3_stmt *statement = NULL;
+         bool recorded = sqlite3_prepare_v2(masterdb,
+             "UPDATE user_public_keys SET last_used_at=unixepoch() WHERE uid=?1 AND key_id=?2 AND enabled=1",
+             -1, &statement, NULL) == SQLITE_OK;
+         if (recorded) {
+            sqlite3_bind_int(statement, 1, cptr->user->uid);
+            sqlite3_bind_text(statement, 2, key_id, -1, SQLITE_TRANSIENT);
+            recorded = sqlite3_step(statement) == SQLITE_DONE && sqlite3_changes(masterdb) == 1;
+         }
+         sqlite3_finalize(statement);
+         valid = recorded && db_user_set_password_login(masterdb, cptr->user->name, false);
+      }
+      dict *reply = dict_new();
+      if (reply) {
+         dict_add(reply, "msg.type", "auth");
+         dict_add(reply, "auth.cmd", valid ? "key-confirmed" : "key-confirmation-failed");
+         dict_add(reply, "auth.user", cptr->user ? cptr->user->name : "");
+         ws_send_dict(NULL, cptr, reply, WEBSOCKET_OP_TEXT);
+         dict_free(reply);
+      }
+      if (valid) Log(LOG_AUDIT, "auth.users", "Disabled password login after first authenticated device-key confirmation for %s", cptr->user->name);
+      return valid;
    } else if (!strcasecmp(cmd, "change-password")) {
       /* Self-service password rotation over the existing verified TLS session. Do not route credentials through chat commands or application logs. */
       const char *replacement = dict_get(d, "auth.new-password", NULL);
@@ -507,7 +554,7 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
             guchar *signature = g_base64_decode(signature_b64, &decoded_len);
             gchar *canonical = signature && decoded_len == 64 ? g_base64_encode(signature, decoded_len) : NULL;
             if (canonical && !strcmp(canonical, signature_b64)) {
-               gchar *payload = g_strdup_printf("rustyrig-key-login-v1\\n%s\\n%s\\n%s", up->name, cptr->nonce, token);
+               gchar *payload = g_strdup_printf("rustyrig-key-login-v1\n%s\n%s\n%s", up->name, cptr->nonce, token);
                if (payload) {
                   verified = db_user_key_verify(masterdb, up->name, key_id, payload, strlen(payload), signature);
                   g_free(payload);
