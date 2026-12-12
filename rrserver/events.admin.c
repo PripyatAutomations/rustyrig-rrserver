@@ -4355,8 +4355,9 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
    bool browser_purge = !strcmp(action, "room-browser-purge");
    bool browser_list = !strcmp(action, "room-browser-list");
 
-   /* The browser sends these only to the directly connected owner. Never
-    * apply a destructive operation to the local server through a relay. */
+   /* Owner-targeted browser requests may arrive through signed mesh relays.
+    * Execute them only on the selected destination, after this node grants
+    * both remote-admin and admin/owner to the authenticated remote actor. */
    if (browser_ban || browser_purge || browser_list) {
       const char *room = dict_get(request, "talk.target", "");
       if (browser_list) {
