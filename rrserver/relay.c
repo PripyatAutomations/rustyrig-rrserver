@@ -249,7 +249,7 @@ bool rr_relay_packet(const char *dest, const char *kind, const char *session, co
    dict *signed_reply = NULL;
 
    if (!strcmp(kind, "request") || !strcmp(kind, "reply") || !strcmp(kind, "subscribe") || !strcmp(kind, "unsubscribe") || !strcmp(kind, "state") ||
-       !strcmp(kind, "close") || !strcmp(kind, "identity-revocation-ack")) {
+       !strcmp(kind, "close") || !strcmp(kind, "identity-revocation-ack") || !strcmp(kind, "ttl-exceeded")) {
       signed_reply = dict_clone(payload);
 
       if (!signed_reply || !rr_identity_public_base64()) {
@@ -917,7 +917,7 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
    /* Control-plane operations other than object catalogs and signed revocation notices must also have end-to-end origin authenticity. No intermediary may forge
     * state, subscriptions, close or ACK traffic. */
    bool signed_control = !strcmp(kind, "subscribe") || !strcmp(kind, "unsubscribe") || !strcmp(kind, "state") || !strcmp(kind, "close") ||
-                         !strcmp(kind, "identity-revocation-ack");
+                         !strcmp(kind, "identity-revocation-ack") || !strcmp(kind, "ttl-exceeded");
 
    if (signed_control) {
       char operation[96];
@@ -1208,7 +1208,41 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
          rr_relay_subscribe_upstream(dest, room, after);
       }
    } else if (!rr_relay_local_owner(dest)) {
-      rrserver_links_send(dest, envelope);
+      /* Each authenticated hop has already decremented the outer TTL.
+       * Never forward at zero, including when the next hop is reachable. */
+      if (!strcmp(dict_get(envelope, "ttl", ""), "0")) {
+         Log(LOG_WARN, "mesh.ttl", "TTL exceeded: dropped kind=%s origin=%s destination=%s ingress=%s session=%s",
+             kind, origin, dest, ingress, id);
+         /* The diagnostic is separately signed by this server. Its own
+          * hop budget is fresh; an expired diagnostic must never generate
+          * another diagnostic (which would amplify a routing loop). */
+         if (strcmp(kind, "ttl-exceeded") && strcmp(origin, rrserver_links_node())) {
+            dict *report = dict_new();
+            if (report) {
+               dict_add(report, "ttl.error", "exceeded");
+               dict_add(report, "ttl.origin", origin);
+               dict_add(report, "ttl.destination", dest);
+               dict_add(report, "ttl.at", rrserver_links_node());
+               dict_add(report, "ttl.ingress", ingress);
+               dict_add(report, "ttl.kind", kind);
+               if (*id) dict_add(report, "ttl.session", id);
+               if (!rr_relay_packet(origin, "ttl-exceeded", "", NULL, report))
+                  Log(LOG_WARN, "mesh.ttl", "Unable to route TTL-exceeded diagnostic to origin=%s", origin);
+               dict_free(report);
+            }
+         }
+      } else {
+         if (!strcmp(kind, "ttl-exceeded"))
+            Log(LOG_WARN, "mesh.ttl", "TTL exceeded in mesh path: source=%s dest=%s exceeded-at=%s via=%s",
+                dict_get(d, "ttl.origin", ""), dict_get(d, "ttl.destination", ""),
+                dict_get(d, "ttl.at", ""), ingress);
+         rrserver_links_send(dest, envelope);
+      }
+   } else if (!strcmp(kind, "ttl-exceeded")) {
+      Log(LOG_WARN, "mesh.ttl", "TTL exceeded (returned diagnostic): origin=%s target=%s stopped-at=%s ingress=%s kind=%s session=%s",
+          dict_get(d, "ttl.origin", ""), dict_get(d, "ttl.destination", ""),
+          dict_get(d, "ttl.at", ""), ingress, dict_get(d, "ttl.kind", ""),
+          dict_get(d, "ttl.session", ""));
    } else if (!strcmp(kind, "catalog") || !strcmp(kind, "catalog-remove") || !strcmp(kind, "users")) {
       if (!strcmp(kind, "catalog")) {
          catalog_receive_t *sync = (*id && catalog_receives) ? g_hash_table_lookup(catalog_receives, id) : NULL;
