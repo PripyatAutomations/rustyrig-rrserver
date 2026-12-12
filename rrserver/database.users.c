@@ -599,7 +599,7 @@ bool db_user_has_enabled_key(sqlite3 *db, const char *username) {
     sqlite3_stmt *stmt = NULL;
     if (sqlite3_prepare_v2(db,
             "SELECT 1 FROM user_public_keys k JOIN users u ON u.uid=k.uid "
-            "WHERE u.name=?1 AND u.enabled=1 AND k.enabled=1 LIMIT 1",
+            "WHERE u.name=?1 AND u.enabled=1 AND k.enabled=1 AND k.last_used_at IS NOT NULL LIMIT 1",
             -1, &stmt, NULL) != SQLITE_OK) return false;
     sqlite3_bind_text(stmt, 1, username, -1, SQLITE_TRANSIENT);
     bool found = sqlite3_step(stmt) == SQLITE_ROW;
