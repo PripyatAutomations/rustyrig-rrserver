@@ -24,32 +24,39 @@ on the desktop and optional hardware libraries above. This is an audit of
 **direct** dependencies; transitive shared-library dependencies require
 separate inspection.
 
-## HTTP helper split (first stage implemented)
+## Shared HTTP service and optional backends
 
-Both helper modules are built by default on full hosts and installed separately:
+All outbound HTTP calls use the backend-neutral `librustyaxe1` service.
+Installing `librustyaxe-http-curl` provides the default optional transport.
+The core library and server have **no direct libcurl dependency**, even
+when the HTTP helpers are compiled. Other transports may implement the
+same versioned HTTP ABI later; Mongoose remains an independent optional
+build-time WebSocket/server choice, not a requirement for outbound HTTP.
 
-- `rustyrig-server-directory-http` provides a **single shared libcurl
-  implementation** for all provider-specific on-demand directory fetch threads.
-  The daemon keeps the catalog protocol, caches, authorization, schema checks,
-  and last-good snapshots even when this module is absent. A missing module
-  defers network refreshes without deleting cached data.
-- `rustyrig-server-mesh-enroll` exposes the existing pinned-HTTPS outbound
-  enrollment implementation only when `rrserver --mesh-join` is invoked.
-  The permanent mesh routing runtime and inbound ticket verification stay
-  in the daemon.
+The server has two separately installed helpers:
 
-For a build with no libcurl development dependency, use the Debian build
-profile `pkg.rustyrig.no-http-helpers`, or pass
-`USE_DIRECTORY_HTTP=false USE_MESH_ENROLL=false` to make.
-The full-host package recommends the directory transport; minimal
-installations can omit recommendations.
+- `rustyrig-server-directory-http` calls the RustyAxe HTTP service for
+  on-demand provider catalog updates. Schema parsing/normalization is
+  shared in `librustyrig`. rrserver keeps cached snapshots, expiration,
+  per-provider metadata, and client/mesh catalog protocol state.
+- `rustyrig-server-mesh-enroll` makes one-shot outbound enrollment requests
+  through **SPKI-pinned** RustyAxe HTTPS. A backend that cannot enforce
+  the exact issuer SPKI fails closed; it must never fall back to ordinary
+  unpinned HTTP or allow redirects during enrollment.
 
-This stage is a **loadable-module boundary, not subprocess fault
-isolation**. A future stage can run the shared fetch engine as a dedicated
-unprivileged subprocess without changing the server's catalog protocol.
-A standalone operator-oriented `rrmesh-enroll` executable is also still
-planned; the current optional helper is a loadable module for the existing
-`--mesh-join` command.
+The controls are independent: `pkg.rustyrig.no-http-helpers` omits the
+server's optional helper modules; `pkg.librustyaxe.no-http-curl` omits
+the libcurl provider and its development SDK. In `./toolkit menuconfig`,
+the corresponding switches are **SERVER_HTTP** and **HTTP_CURL**.
+A server without either HTTP backend still serves last-good cached
+catalogs and continues already-established authenticated mesh routing;
+new network refreshes and outbound enrollment require an appropriate
+installed provider.
+
+This is a **loadable-module boundary, not subprocess fault isolation**.
+A later unprivileged directory worker may use the same API without
+changing server catalog parsing or the client-first distribution policy.
+A standalone `rrmesh-enroll` executable remains a future option.
 
 Do not mark `rustyrig-fwdsp` optional for 1.x; there is no safe fallback
 audio executor yet.
