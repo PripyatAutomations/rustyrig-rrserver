@@ -580,6 +580,48 @@ int db_get_users(sqlite3 *db) {
    return user_count;
 }
 
+/* This flag gates password authentication only; already authenticated and
+ * public-key sessions are independent of the password-login setting. */
+bool db_user_password_login_enabled(sqlite3 *db, const char *username) {
+    if (!db || !username || !*username) return false;
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db,
+            "SELECT password_login_enabled FROM users WHERE name=?1 AND enabled=1",
+            -1, &stmt, NULL) != SQLITE_OK) return false;
+    sqlite3_bind_text(stmt, 1, username, -1, SQLITE_TRANSIENT);
+    bool enabled = sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) == 1;
+    sqlite3_finalize(stmt);
+    return enabled;
+}
+
+bool db_user_has_enabled_key(sqlite3 *db, const char *username) {
+    if (!db || !username || !*username) return false;
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db,
+            "SELECT 1 FROM user_public_keys k JOIN users u ON u.uid=k.uid "
+            "WHERE u.name=?1 AND u.enabled=1 AND k.enabled=1 LIMIT 1",
+            -1, &stmt, NULL) != SQLITE_OK) return false;
+    sqlite3_bind_text(stmt, 1, username, -1, SQLITE_TRANSIENT);
+    bool found = sqlite3_step(stmt) == SQLITE_ROW;
+    sqlite3_finalize(stmt);
+    return found;
+}
+
+bool db_user_set_password_login(sqlite3 *db, const char *username, bool enabled) {
+    if (!db || !username || !*username) return false;
+    /* Never turn off the only usable authentication mechanism. */
+    if (!enabled && !db_user_has_enabled_key(db, username)) return false;
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db,
+            "UPDATE users SET password_login_enabled=?2 WHERE name=?1 AND enabled=1",
+            -1, &stmt, NULL) != SQLITE_OK) return false;
+    sqlite3_bind_text(stmt, 1, username, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 2, enabled ? 1 : 0);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
 /* Verify the full encoded hash in SQLite, never the legacy 40-byte in-memory account field. For a proven legacy login, atomically replace SHA-1 with a new
  * salted Argon2id verifier. No SHA-1 wire response is accepted. */
 bool db_user_password_authenticate(sqlite3 *db, const char *username, const char *password, bool *upgraded) {
