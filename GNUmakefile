@@ -226,7 +226,7 @@ ptt-log:
 	./tools/rr-get-ptt-log
 
 # Native programs and the child share the codec list and fallback pipelines.
-${BUILD_DIR}/rrserver/defconfig.o: /usr/include/fwdsp/default-pipelines.h
+${BUILD_DIR}/rrserver/defconfig.o: $(INCLUDEDIR)/fwdsp/default-pipelines.h
 
 # Refresh tracked source-derived privilege catalogs for native and browser editors.
 .PHONY: privileges

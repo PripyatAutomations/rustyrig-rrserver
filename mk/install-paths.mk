@@ -4,6 +4,7 @@ BINDIR ?= $(PREFIX)/bin
 LIBEXECDIR ?= $(PREFIX)/libexec/rustyrig
 MULTIARCH ?= $(shell dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || gcc -print-multiarch)
 LIBDIR ?= $(PREFIX)/lib/$(MULTIARCH)
+INCLUDEDIR ?= $(PREFIX)/include
 MODULEDIR ?= $(PREFIX)/lib/rustyrig/modules
 DATADIR ?= /var/lib/rustyrig
 UI_SCRIPT_DIR ?= $(PREFIX)/share/rustyrig/scripts/client/ui
