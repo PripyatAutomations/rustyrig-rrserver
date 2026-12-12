@@ -273,7 +273,7 @@ static void explain_tls_identity_failure(const char *cert_path, const char *key_
 
 /* Token fields were split and validated by main.c. This is never called on a plaintext transport or with certificate verification disabled without SPKI
  * pinning: libcurl's public-key pin is mandatory. */
-bool rr_mesh_enroll_run(char *fields[8]) {
+bool rr_mesh_enroll_execute(char *fields[8]) {
    bool success = false;
    sqlite3 *db = NULL;
    CURL *curl = NULL;
@@ -508,7 +508,7 @@ done:
 }
 
 #else
-bool rr_mesh_enroll_run(char *fields[8]) {
+bool rr_mesh_enroll_execute(char *fields[8]) {
    (void)fields;
 
    return false;
