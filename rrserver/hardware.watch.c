@@ -19,15 +19,50 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <poll.h>
-#ifdef __linux__
-#include <libudev.h>
-#endif
+#include <gmodule.h>
 
-#ifdef __linux__
-static struct udev *device_udev;
-static struct udev_monitor *device_monitor;
-#endif
+/* Optional libudev notifier lives in rustyrig-server-udev.so. Keep all
+ * scanning/graph authority in the daemon so an absent plugin is safe. */
+static GModule *udev_module;
+static void *udev_context;
+static void *(*udev_create)(void);
+static unsigned (*udev_poll)(void *);
+static void (*udev_destroy)(void *);
+static gint64 udev_retry_due;
+static void rrserver_udev_load(void) {
+   if (udev_context || !g_module_supported()) return;
+   gint64 now = g_get_monotonic_time();
+   if (now < udev_retry_due) return;
+   udev_retry_due = now + 60 * G_USEC_PER_SEC;
+   const char *dir = cfg_get("path.modules");
+   if (!dir || !*dir) dir = "/usr/lib/rustyrig/modules/rrserver";
+   char *path = g_build_filename(dir, "rrserver-udev.so", NULL);
+   GModule *module = g_module_open(path, G_MODULE_BIND_LOCAL);
+   if (module) {
+      void *(*create)(void) = NULL;
+      unsigned (*poll_events)(void *) = NULL;
+      void (*destroy)(void *) = NULL;
+      if (g_module_symbol(module, "rrserver_udev_create", (gpointer *)&create) &&
+          g_module_symbol(module, "rrserver_udev_poll", (gpointer *)&poll_events) &&
+          g_module_symbol(module, "rrserver_udev_destroy", (gpointer *)&destroy) &&
+          create && poll_events && destroy) {
+         void *context = create();
+         if (context) {
+            udev_module = module;
+            udev_context = context;
+            udev_create = create;
+            udev_poll = poll_events;
+            udev_destroy = destroy;
+            Log(LOG_INFO, "hardware.watch", "Optional udev monitor loaded from %s", path);
+            g_free(path);
+            return;
+         }
+      }
+      g_module_close(module);
+      Log(LOG_WARN, "hardware.watch", "Optional udev plugin could not initialize: %s", path);
+   }
+   g_free(path);
+}
 static gint64 usb_scan_due;
 /* RustyAxe owns cached Pulse/ALSA discovery; rrserver only schedules it. */
 static gint64 audio_scan_due;
@@ -120,125 +155,21 @@ void rrserver_hardware_audio_foreach(rrserver_audio_hardware_visit_fn visit, voi
    audio_scan_t scan = {.visit = visit, .user = user};
    rr_audio_host_inventory_foreach(audio_row, &scan);
 }
-/* libudev enumerates currently attached kernel devices; libusb and ALSA
- * remain the authoritative sources of usable RTL-SDRs and audio PCMs. */
-#ifdef __linux__
-static unsigned udev_initial_count(const char *subsystem, const char *type) {
-   struct udev_enumerate *enumeration = udev_enumerate_new(device_udev);
-   if (!enumeration) {
-      return 0;
-   }
-   udev_enumerate_add_match_subsystem(enumeration, subsystem);
-   if (udev_enumerate_scan_devices(enumeration) < 0) {
-      udev_enumerate_unref(enumeration);
-      return 0;
-   }
-   unsigned count = 0;
-   struct udev_list_entry *entry;
-   udev_list_entry_foreach(entry, udev_enumerate_get_list_entry(enumeration)) {
-      struct udev_device *device = udev_device_new_from_syspath(device_udev, udev_list_entry_get_name(entry));
-      if (device) {
-         const char *devtype = udev_device_get_devtype(device);
-         if (!type || (devtype && !strcmp(type, devtype))) {
-            count++;
-         }
-         udev_device_unref(device);
-      }
-   }
-   udev_enumerate_unref(enumeration);
-   return count;
-}
-#endif
+/* Device-specific USB and ALSA/Sound hotplug discovery now runs in the
+ * optional udev plugin, which returns only a category bitmask. */
 void rrserver_hardware_watch_init(void) {
-#ifdef __linux__
-   device_udev = udev_new();
-   if (device_udev) {
-      const unsigned usb = udev_initial_count("usb", "usb_device");
-      const unsigned sound = udev_initial_count("sound", NULL);
-      Log(LOG_INFO, "hardware.watch", "libudev startup inventory: %u USB device(s), %u sound node(s)", usb, sound);
-      device_monitor = udev_monitor_new_from_netlink(device_udev, "udev");
-      if (device_monitor) {
-         if (udev_monitor_filter_add_match_subsystem_devtype(device_monitor, "usb", "usb_device") < 0 ||
-             udev_monitor_filter_add_match_subsystem_devtype(device_monitor, "sound", NULL) < 0 || udev_monitor_enable_receiving(device_monitor) < 0) {
-            udev_monitor_unref(device_monitor);
-            device_monitor = NULL;
-         }
-      }
-   }
-   if (!device_monitor) {
-      Log(LOG_WARN, "hardware.watch", "libudev hotplug monitor unavailable; 30-second reconciliation enabled");
-   }
-#endif
+   rrserver_udev_load();
+   if (!udev_context)
+      Log(LOG_INFO, "hardware.watch", "udev plugin absent; periodic hardware reconciliation enabled");
    audio_scan_due = g_get_monotonic_time();
-   /* sdr.local has already enumerated at startup. Do not run it again. */
-   usb_scan_due = 0;
+   usb_scan_due = 0; /* sdr.local already enumerated at startup */
 }
-#ifdef __linux__
-/* The common RTL2832U/RTL2838 USB IDs, including non-Realtek rebrands.
- * Keep libusb/rrsdr authoritative: these IDs only select refresh events. */
-static bool rtl_usb_device(const struct udev_device *device) {
-   const char *vid = udev_device_get_sysattr_value((struct udev_device *)device, "idVendor");
-   const char *pid = udev_device_get_sysattr_value((struct udev_device *)device, "idProduct");
-   if (!vid) {
-      vid = udev_device_get_property_value((struct udev_device *)device, "ID_VENDOR_ID");
-   }
-   if (!pid) {
-      pid = udev_device_get_property_value((struct udev_device *)device, "ID_MODEL_ID");
-   }
-   if (!vid || !pid) {
-      return false;
-   }
-   return (!g_ascii_strcasecmp(vid, "0bda") && (!g_ascii_strcasecmp(pid, "2838") || !g_ascii_strcasecmp(pid, "2832") || !g_ascii_strcasecmp(pid, "2830"))) ||
-          (!g_ascii_strcasecmp(vid, "1d19") && !g_ascii_strcasecmp(pid, "1101")) || (!g_ascii_strcasecmp(vid, "1b80") && !g_ascii_strcasecmp(pid, "d393"));
-}
-static bool sdr_watch_count_row(const rrserver_sdr_device_t *device, void *user) {
-   (void)device;
-   ++*(unsigned *)user;
-   return false;
-}
-#endif
 static void usb_events(void) {
-#ifdef __linux__
-   if (!device_monitor) {
-      return;
-   }
-   const int fd = udev_monitor_get_fd(device_monitor);
-   if (fd < 0) {
-      return;
-   }
-   for (unsigned n = 0; n < 64; n++) {
-      struct pollfd pfd = {.fd = fd, .events = POLLIN};
-      if (poll(&pfd, 1, 0) <= 0 || !(pfd.revents & POLLIN)) {
-         break;
-      }
-      struct udev_device *device = udev_monitor_receive_device(device_monitor);
-      if (!device) {
-         break;
-      }
-      const char *subsystem = udev_device_get_subsystem(device);
-      const char *action = udev_device_get_action(device);
-      const char *devtype = udev_device_get_devtype(device);
-      const gboolean changed =
-         action && (!strcmp(action, "add") || !strcmp(action, "remove") || !strcmp(action, "change") || !strcmp(action, "bind") || !strcmp(action, "unbind"));
-      if (changed && subsystem && !strcmp(subsystem, "usb") && devtype && !strcmp(devtype, "usb_device")) {
-         /* A removal may lose its sysattrs before userspace observes it.
-          * Rescan removals when we previously had an RTL-SDR in inventory. */
-         bool relevant = rtl_usb_device(device);
-         if (!relevant && !strcmp(action, "remove")) {
-            unsigned count = 0;
-            rrserver_sdr_local_devices_foreach(sdr_watch_count_row, &count, NULL, 0);
-            relevant = count > 0;
-         }
-         if (relevant) {
-            usb_scan_due = g_get_monotonic_time() + 450000;
-         }
-         audio_scan_due = g_get_monotonic_time() + 450000;
-      } else if (changed && subsystem && !strcmp(subsystem, "sound")) {
-         audio_scan_due = g_get_monotonic_time() + 450000;
-      }
-      udev_device_unref(device);
-   }
-#endif
+   if (!udev_context || !udev_poll) return;
+   unsigned changes = udev_poll(udev_context);
+   gint64 next = g_get_monotonic_time() + 450000;
+   if (changes & 1u) usb_scan_due = next;
+   if (changes & 2u) audio_scan_due = next;
 }
 static bool sdr_watch_fingerprint_row(const rrserver_sdr_device_t *device, void *user) {
    GString *inventory = user;
@@ -315,13 +246,10 @@ void rrserver_hardware_watch_poll(void) {
     * per minute as a fallback for missed USB devices. */
    if (now >= fallback_at) {
       fallback_at = now + 60 * G_USEC_PER_SEC;
-#ifdef __linux__
-      if (!device_monitor) {
+      if (!udev_context) {
+         rrserver_udev_load(); /* install a missing plugin without restart */
          usb_scan_due = now;
       }
-#else
-      usb_scan_due = now;
-#endif
       audio_scan_due = now;
    }
    if (usb_scan_due && now >= usb_scan_due) {
@@ -370,16 +298,14 @@ void rrserver_hardware_watch_poll(void) {
    }
 }
 void rrserver_hardware_watch_fini(void) {
-#ifdef __linux__
-   if (device_monitor) {
-      udev_monitor_unref(device_monitor);
-      device_monitor = NULL;
-   }
-   if (device_udev) {
-      udev_unref(device_udev);
-      device_udev = NULL;
-   }
-#endif
+   if (udev_context && udev_destroy)
+      udev_destroy(udev_context);
+   udev_context = NULL;
+   if (udev_module) g_module_close(udev_module);
+   udev_module = NULL;
+   udev_create = NULL;
+   udev_poll = NULL;
+   udev_destroy = NULL;
    rr_audio_host_inventory_shutdown();
    audio_refresh_notify = FALSE;
    audio_scan_due = 0;
