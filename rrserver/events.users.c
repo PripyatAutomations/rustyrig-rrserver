@@ -23,6 +23,7 @@
 #include <librrprotocol/auth.h>
 #include <librrprotocol/objects.h>
 #include <librrprotocol/ws.mediachan.h>
+#include <rrserver/password.policy.h>
 #include <rrserver/database.h>
 #include <rrserver/backend.h>
 #include <rrserver/rig.properties.h>
@@ -648,8 +649,8 @@ static void rrserver_handle_user_cmd(const char *event, const char *data, rrconn
    }
 
    if (strcasecmp(argv[0], "pass") == 0) {
-      if (argc != 3 || !argv[2] || strlen(argv[2]) < 8 || strlen(argv[2]) > 128) {
-         ws_send_notice(cptr, "Usage: /user pass <user> <password> (8-128 characters)");
+      if (argc != 3 || !argv[2] || !rrserver_password_acceptable(argv[2], target->name)) {
+         ws_send_notice(cptr, "Usage: /user pass <user> <password> (12-256 characters, 3 character classes, excluding username)");
 
          return;
       }
