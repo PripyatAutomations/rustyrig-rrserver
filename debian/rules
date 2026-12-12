@@ -19,7 +19,9 @@ GPIO_DH_EXCLUDE := $(if $(filter yestrue,$(RR_BUILD_SERVER)$(DEB_GPIO)),,-Nrusty
 DEB_GPSD := $(if $(filter pkg.rustyrig.no-gpsd,$(DEB_BUILD_PROFILES)),false,true)
 DEB_GPSD_FLAGS := USE_GPSD=$(DEB_GPSD)
 GPSD_DH_EXCLUDE := $(if $(filter true,$(DEB_GPSD)),,-Nrustyrig-server-gpsd)
-USE_RTLSDR ?= $(if $(filter pkg.rustyrig.no-rtlsdr,$(DEB_BUILD_PROFILES)),false,true)
+# USB acquisition now lives in rustyrig-rrbridge-rtlsdr. The core
+# client/server speak to its subprocess over IPC and need no hardware SDK.
+USE_RTLSDR ?= false
 DEB_RTL_FLAGS := USE_RTLSDR=$(USE_RTLSDR)
 # Hamlib is selected by rrpk's package profile, not a stale runtime JSON.
 WITH_HAMLIB := $(if $(filter pkg.rustyrig.no-hamlib,$(DEB_BUILD_PROFILES)),no,yes)
