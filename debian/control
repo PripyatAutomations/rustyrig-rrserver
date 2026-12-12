@@ -22,10 +22,7 @@ Build-Depends:
  libgpiod-dev (>= 2.0) <pkg.rustyrig.gpio>,
  libglib2.0-dev,
  libhamlib-dev <pkg.rustyrig.hamlib>,
- libgstreamer1.0-dev,
- libgstreamer-plugins-base1.0-dev,
- libsqlite3-dev,
- libsrtp2-dev
+ libsqlite3-dev
 Standards-Version: 4.7.2
 Homepage: https://github.com/PripyatAutomations/rustyrig-rrserver
 Vcs-Git: https://github.com/PripyatAutomations/rustyrig-rrserver.git
