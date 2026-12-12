@@ -19,6 +19,9 @@ void rrserver_handle_room_delete(const char *, const char *, rrconn_t *, void *)
 #ifdef USE_SQLITE
 /* Shared account checks and replies; these do not perform admission checks. */
 bool rrserver_admin_send(rrconn_t *, const char *, const char *, dict *);
+/* Destination-authorized room moderation: relayed actors require explicit
+ * remote-admin and admin/owner grants at the owning server. */
+bool rrserver_admin_room_moderation_allowed(rrconn_t *);
 bool rrserver_user_privilege_list_valid(const char *, bool);
 bool rrserver_user_target_allowed(const http_user_t *, const http_user_t *, bool);
 bool rrserver_user_reload_database(rrconn_t *);
