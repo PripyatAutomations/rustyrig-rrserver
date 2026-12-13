@@ -19,6 +19,8 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - name: RTT logging severity and client-latency state
+        run: sh rrserver/tests/test_ping_rtt_logging.sh
       - name: Password policy and recovery input validation
         run: bash rrserver/tests/test_password_policy.sh
       - name: Local support-bundle regressions
