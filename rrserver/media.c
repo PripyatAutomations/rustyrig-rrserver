@@ -155,16 +155,39 @@ static const char *rig_endpoint(rr_server_rig_t *radio, bool tx, char *buf, size
 /* Registry tombstones are guarded before any hot-plug capture callback
  * dereferences the rig identity, including legacy 16k callbacks. */
 static GMutex server_audio_lock;
-/* Producer-facing routing publication epoch. Hold the host lock before
- * taking the routing document lock; the opposite order deadlocks ingress
- * callbacks that query routing while submitting to a per-rig mixer. */
+/* All mixer clocks enter as readers at the beginning of a rendered PCM
+ * buffer. The control publisher takes the writer gate BEFORE the producer
+ * host lock, drains all in-flight output callbacks, then swaps route state
+ * under route_lock. A clock callback arriving during publication drops one
+ * output block instead of applying two routing generations to one buffer.
+ * Do not hold this gate while joining mixer workers on shutdown. */
+static GRWLock server_pcm_output_gate;
+static gsize server_pcm_output_gate_ready;
+static void server_pcm_output_gate_init(void) {
+   if (g_once_init_enter(&server_pcm_output_gate_ready)) {
+      g_rw_lock_init(&server_pcm_output_gate);
+      g_once_init_leave(&server_pcm_output_gate_ready, 1);
+   }
+}
+static bool server_pcm_output_begin(void) {
+   server_pcm_output_gate_init();
+   return g_rw_lock_reader_trylock(&server_pcm_output_gate);
+}
+static void server_pcm_output_end(void) {
+   g_rw_lock_reader_unlock(&server_pcm_output_gate);
+}
 static volatile gint server_audio_route_epoch;
 void rrserver_media_audio_route_epoch_begin(void) {
+   server_pcm_output_gate_init();
+   /* Output workers may call into routing and media. Drain their read-side
+    * critical sections before taking server_audio_lock to avoid inversion. */
+   g_rw_lock_writer_lock(&server_pcm_output_gate);
    g_mutex_lock(&server_audio_lock);
 }
 void rrserver_media_audio_route_epoch_end(bool committed) {
    if (committed) g_atomic_int_inc(&server_audio_route_epoch);
    g_mutex_unlock(&server_audio_lock);
+   g_rw_lock_writer_unlock(&server_pcm_output_gate);
 }
 /* Reuse for graph-owned capture lanes and script PCM sources. */
 static bool server_audio_stream_format_ready(rr_audio_engine_t *engine,
@@ -720,6 +743,7 @@ static gpointer graph_sink_clock(gpointer data) {
       if (next < now - 20000) {
          next = now + 20000;
       }
+      const bool epoch_valid = server_pcm_output_begin();
       g_mutex_lock(&sink->lock);
       if (sink->native) {
          const bool ready = rr_audio_host_endpoint_ready(sink->native);
@@ -731,6 +755,7 @@ static gpointer graph_sink_clock(gpointer data) {
       }
       if (sink->stopping) {
          g_mutex_unlock(&sink->lock);
+         if (epoch_valid) server_pcm_output_end();
          break;
       }
       for (unsigned i = 0; i < sink->lane_count; i++) {
@@ -742,10 +767,17 @@ static gpointer graph_sink_clock(gpointer data) {
          edges[i] = (rr_audio_channel_edge_t){
             .pcm = lane->samples, .source_channels = 1, .source_channel = 0, .sink_channel = lane->sink_channel, .gain_percent = lane->gain_percent};
       }
-      const bool mixed = rr_audio_channels_mix_s16(output, sink->frames, sink->channels, edges, sink->lane_count);
+      /* Drop any buffered pre-publication lanes on a skipped clock tick.
+       * Still write a silent buffer so physical playback stays clocked. */
+      bool mixed = true;
+      if (epoch_valid)
+         mixed = rr_audio_channels_mix_s16(output, sink->frames, sink->channels, edges, sink->lane_count);
+      else
+         memset(output, 0, samples * sizeof(*output));
       g_mutex_unlock(&sink->lock);
       const bool submitted = mixed && (sink->native ? rr_audio_host_endpoint_submit(sink->native, output, sink->frames)
                                                     : (sink->fd >= 0 && fwdsp_pcm_write_fd(sink->fd, output, samples * sizeof(int16_t))));
+      if (epoch_valid) server_pcm_output_end();
       if (!submitted) {
          Log(LOG_WARN, "audio.device", "Graph playback worker stopped: %s (rate=%u Hz, channels=%u, native=%s, fd=%d)",
              mixed ? "PCM device write failed or disconnected" : "PCM channel mix failed",
@@ -1113,7 +1145,7 @@ static unsigned server_audio_rate(rr_server_rig_t *radio) {
 /* The mixer renders stereo for client playback. Server encoders and serial
  * decoders consume mono, so fold identical routed channels at the one and
  * only 16 kHz output bus (no second resampling stage). */
-static void server_audio_transport_output(const int16_t *stereo, size_t frames, void *userdata) {
+static void server_audio_transport_output_epoch(const int16_t *stereo, size_t frames, void *userdata) {
    rr_server_audio_host_t *host = userdata;
    if (!host || !host->radio || !stereo || frames != 320) {
       return;
@@ -1128,7 +1160,14 @@ static void server_audio_transport_output(const int16_t *stereo, size_t frames, 
       16000, mono, frames, 1, g_get_monotonic_time());
    server_codec_tx_pcm(host->radio, mono, sizeof(mono), false);
 }
-static void server_audio_aux_output(const int16_t *stereo, size_t frames, void *userdata) {
+/* A worker observes exactly one routing revision per output buffer. */
+static void server_audio_transport_output(const int16_t *stereo, size_t frames, void *userdata) {
+   if (!server_pcm_output_begin()) return;
+   server_audio_transport_output_epoch(stereo, frames, userdata);
+   server_pcm_output_end();
+}
+
+static void server_audio_aux_output_epoch(const int16_t *stereo, size_t frames, void *userdata) {
    rr_server_audio_host_t *host = userdata;
    if (!host || !host->radio || !stereo || frames != 320) {
       return;
@@ -1146,6 +1185,13 @@ static void server_audio_aux_output(const int16_t *stereo, size_t frames, void *
       16000, mono, frames, 1, g_get_monotonic_time());
    rrserver_serial_rx_pcm(host->radio, mono, sizeof(mono));
 }
+/* A worker observes exactly one routing revision per output buffer. */
+static void server_audio_aux_output(const int16_t *stereo, size_t frames, void *userdata) {
+   if (!server_pcm_output_begin()) return;
+   server_audio_aux_output_epoch(stereo, frames, userdata);
+   server_pcm_output_end();
+}
+
 static void server_audio_dispatch(rr_server_rig_t *radio, const void *samples, size_t len) {
    if (!radio || !samples || !len) {
       return;
@@ -1175,7 +1221,7 @@ static void server_audio_dispatch(rr_server_rig_t *radio, const void *samples, s
 }
 /* Run one detector tap at the shared 16 kHz RX clock before per-branch
  * listening/network gains. Never run once per subscriber or codec. */
-static void server_audio_tone_tap(const int16_t *stereo, size_t frames, void *userdata) {
+static void server_audio_tone_tap_epoch(const int16_t *stereo, size_t frames, void *userdata) {
    rr_server_audio_host_t *host = userdata;
    if (!host || !host->radio || !stereo || frames != 320) {
       return;
@@ -1189,7 +1235,14 @@ static void server_audio_tone_tap(const int16_t *stereo, size_t frames, void *us
    }
    rrserver_audio_routing_tone_feed(uuid, stereo, frames, 2, g_get_monotonic_time());
 }
-static void server_audio_render(const int16_t *stereo, size_t frames, void *userdata) {
+/* A worker observes exactly one routing revision per output buffer. */
+static void server_audio_tone_tap(const int16_t *stereo, size_t frames, void *userdata) {
+   if (!server_pcm_output_begin()) return;
+   server_audio_tone_tap_epoch(stereo, frames, userdata);
+   server_pcm_output_end();
+}
+
+static void server_audio_render_epoch(const int16_t *stereo, size_t frames, void *userdata) {
    rr_server_audio_host_t *host = userdata;
    /* The shared mixer has a fixed 20 ms block at 16 kHz. */
    if (!host || !host->radio || !stereo || frames != 320) {
@@ -1220,9 +1273,16 @@ static void server_audio_render(const int16_t *stereo, size_t frames, void *user
       rr_audio_engine_push(host->aux_mix, "capture.16", serial, frames);
    }
 }
+/* A worker observes exactly one routing revision per output buffer. */
+static void server_audio_render(const int16_t *stereo, size_t frames, void *userdata) {
+   if (!server_pcm_output_begin()) return;
+   server_audio_render_epoch(stereo, frames, userdata);
+   server_pcm_output_end();
+}
+
 /* Native RX capture runs through the HQ mixer, then enters the narrowband
  * bus once via rr_audio_engine's producer-side FIR. No 16 -> HQ -> 16 loop. */
-static void server_audio_rx_hq_output(const int16_t *stereo, size_t frames, void *userdata) {
+static void server_audio_rx_hq_output_epoch(const int16_t *stereo, size_t frames, void *userdata) {
    rr_server_audio_host_t *host = userdata;
    if (!host || !host->engine || !stereo || frames != host->hq_rate / 50u) {
       return;
@@ -1258,9 +1318,16 @@ static void server_audio_rx_hq_output(const int16_t *stereo, size_t frames, void
       rr_audio_engine_push_pcm(host->tx_hq, "monitor.rx.hq", stereo, frames);
    }
 }
+/* A worker observes exactly one routing revision per output buffer. */
+static void server_audio_rx_hq_output(const int16_t *stereo, size_t frames, void *userdata) {
+   if (!server_pcm_output_begin()) return;
+   server_audio_rx_hq_output_epoch(stereo, frames, userdata);
+   server_pcm_output_end();
+}
+
 /* Only the shared HQ mixer writes the sound card. It produces native-clock
  * stereo PCM, exactly like the client Pulse/PipeWire playback device block. */
-static void server_audio_tx_hq_output(const int16_t *stereo, size_t frames, void *userdata) {
+static void server_audio_tx_hq_output_epoch(const int16_t *stereo, size_t frames, void *userdata) {
    rr_server_audio_host_t *host = userdata;
    if (!host || !stereo || frames != host->hq_rate / 50u) {
       return;
@@ -1311,6 +1378,13 @@ static void server_audio_tx_hq_output(const int16_t *stereo, size_t frames, void
     * native HQ mixer output even if the rig has no legacy speaker fd. */
    graph_sinks_submit(rr_server_rig_id(host->radio), host->hq_rate, stereo, frames);
 }
+/* A worker observes exactly one routing revision per output buffer. */
+static void server_audio_tx_hq_output(const int16_t *stereo, size_t frames, void *userdata) {
+   if (!server_pcm_output_begin()) return;
+   server_audio_tx_hq_output_epoch(stereo, frames, userdata);
+   server_pcm_output_end();
+}
+
 static void server_audio_host_free(rr_server_audio_host_t *host) {
    if (!host) {
       return;
