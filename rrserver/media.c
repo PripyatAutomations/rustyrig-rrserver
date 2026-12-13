@@ -743,6 +743,7 @@ static gpointer graph_sink_clock(gpointer data) {
       if (next < now - 20000) {
          next = now + 20000;
       }
+      const bool epoch_valid = server_pcm_output_begin();
       g_mutex_lock(&sink->lock);
       if (sink->native) {
          const bool ready = rr_audio_host_endpoint_ready(sink->native);
@@ -754,6 +755,7 @@ static gpointer graph_sink_clock(gpointer data) {
       }
       if (sink->stopping) {
          g_mutex_unlock(&sink->lock);
+         if (epoch_valid) server_pcm_output_end();
          break;
       }
       for (unsigned i = 0; i < sink->lane_count; i++) {
@@ -765,10 +767,17 @@ static gpointer graph_sink_clock(gpointer data) {
          edges[i] = (rr_audio_channel_edge_t){
             .pcm = lane->samples, .source_channels = 1, .source_channel = 0, .sink_channel = lane->sink_channel, .gain_percent = lane->gain_percent};
       }
-      const bool mixed = rr_audio_channels_mix_s16(output, sink->frames, sink->channels, edges, sink->lane_count);
+      /* Drop any buffered pre-publication lanes on a skipped clock tick.
+       * Still write a silent buffer so physical playback stays clocked. */
+      bool mixed = true;
+      if (epoch_valid)
+         mixed = rr_audio_channels_mix_s16(output, sink->frames, sink->channels, edges, sink->lane_count);
+      else
+         memset(output, 0, samples * sizeof(*output));
       g_mutex_unlock(&sink->lock);
       const bool submitted = mixed && (sink->native ? rr_audio_host_endpoint_submit(sink->native, output, sink->frames)
                                                     : (sink->fd >= 0 && fwdsp_pcm_write_fd(sink->fd, output, samples * sizeof(int16_t))));
+      if (epoch_valid) server_pcm_output_end();
       if (!submitted) {
          Log(LOG_WARN, "audio.device", "Graph playback worker stopped: %s (rate=%u Hz, channels=%u, native=%s, fd=%d)",
              mixed ? "PCM device write failed or disconnected" : "PCM channel mix failed",
