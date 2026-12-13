@@ -4,11 +4,17 @@
 #include <rrserver/mesh.enroll.h>
 #include <rrserver/module.optional.h>
 #include <stdio.h>
+#include <string.h>
 typedef bool (*enroll_execute_fn)(char *fields[8]);
 
 bool rr_mesh_enroll_run(char *fields[8]) {
-   enroll_execute_fn execute = (enroll_execute_fn)rrserver_optional_module_symbol(
+   /* POSIX module symbols represent code addresses; ISO C disallows a
+    * direct object-to-function-pointer cast. Copy the representation. */
+   void *symbol = rrserver_optional_module_symbol(
        "rrserver-mesh-enroll.so", "rr_mesh_enroll_execute");
+   enroll_execute_fn execute = NULL;
+   _Static_assert(sizeof(execute) == sizeof(symbol), "module symbol pointer size differs");
+   if (symbol) memcpy(&execute, &symbol, sizeof(execute));
    if (!execute) {
       fprintf(stderr, "Mesh enrollment helper is not installed; install rustyrig-server-mesh-enroll.\n");
       return false;
