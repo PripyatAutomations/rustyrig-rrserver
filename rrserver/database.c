@@ -21,6 +21,7 @@
 #include <librustyaxe/core.h>
 #include <librrprotocol/rrprotocol.h>
 #include <rrserver/database.h>
+#include <rrserver/password.policy.h>
 #include <rrserver/usage.h>
 #include <librustyrig/sql.trace.h>
 
@@ -160,7 +161,7 @@ static bool db_provision_admin(sqlite3 *db) {
 
 /* Explicit administrator credential reset, used only by the confirmed one-shot maintenance path. The caller owns the SQLite transaction. */
 bool db_reset_admin_password(sqlite3 *db, const char *password) {
-   if (!db || !password || strlen(password) < 8 || strlen(password) > 256) {
+   if (!db || !rrserver_password_acceptable(password, "admin")) {
       return false;
    }
    char *hash = auth_password_hash_argon2id(password);
@@ -170,7 +171,7 @@ bool db_reset_admin_password(sqlite3 *db, const char *password) {
    }
    sqlite3_stmt *stmt = NULL;
    bool ok = sqlite3_prepare_v2(db,
-                                "UPDATE users SET enabled=1,password=?1,password_change_required=0,"
+                                "UPDATE users SET enabled=1,password=?1,password_change_required=0,password_login_enabled=1,"
                                 "password_set=unixepoch() WHERE name='admin'",
                                 -1, &stmt, NULL) == SQLITE_OK;
 
