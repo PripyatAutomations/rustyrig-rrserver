@@ -23,6 +23,7 @@
 #include <librrprotocol/auth.h>
 #include <librrprotocol/objects.h>
 #include <librrprotocol/ws.mediachan.h>
+#include <rrserver/password.policy.h>
 #include <rrserver/database.h>
 #include <rrserver/backend.h>
 #include <rrserver/rig.properties.h>
@@ -631,7 +632,8 @@ static void rrserver_handle_user_cmd(const char *event, const char *data, rrconn
          return;
       }
       char *password_hash = auth_password_hash_argon2id(password);
-      bool ok = password_hash && db_user_update_password(masterdb, target->name, password_hash, true, now + 7 * 86400);
+      bool ok = password_hash && db_user_update_password(masterdb, target->name, password_hash, true, now + 7 * 86400) &&
+                 db_user_set_password_login(masterdb, target->name, true);
       free(password_hash);
 
       if (!ok) {
@@ -639,7 +641,7 @@ static void rrserver_handle_user_cmd(const char *event, const char *data, rrconn
 
          return;
       }
-      Log(LOG_AUDIT, "auth.users", "%s reset password for %s", cptr->chatname, target->name);
+      Log(LOG_AUDIT, "auth.users", "%s reset password and enabled temporary password login for %s", cptr->chatname, target->name);
       ws_send_notice(cptr, "USER: temporary password for %s: %s (password change required at next login)", target->name, password);
 
       rrserver_user_reload_database(cptr);
@@ -648,8 +650,8 @@ static void rrserver_handle_user_cmd(const char *event, const char *data, rrconn
    }
 
    if (strcasecmp(argv[0], "pass") == 0) {
-      if (argc != 3 || !argv[2] || strlen(argv[2]) < 8 || strlen(argv[2]) > 128) {
-         ws_send_notice(cptr, "Usage: /user pass <user> <password> (8-128 characters)");
+      if (argc != 3 || !argv[2] || !rrserver_password_acceptable(argv[2], target->name)) {
+         ws_send_notice(cptr, "Usage: /user pass <user> <password> (12-256 characters, 3 character classes, excluding username)");
 
          return;
       }

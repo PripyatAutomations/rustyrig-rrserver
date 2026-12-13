@@ -67,6 +67,13 @@ bool db_user_key_add(sqlite3 *db, const char *username, const char *key_id, cons
    sqlite3_bind_text(stmt, 4, label ? label : "", -1, SQLITE_TRANSIENT);
    bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;
    sqlite3_finalize(stmt);
+   if (!ok) {
+      /* An enrollment ACK may be lost after a successful INSERT. Retrying
+       * the identical, still-enabled identity is safe and idempotent. */
+      unsigned char existing[32];
+      ok = db_user_key_lookup(db, username, key_id, existing) &&
+           memcmp(existing, raw, sizeof(existing)) == 0;
+   }
 
    return ok;
 }
@@ -90,6 +97,20 @@ bool db_user_key_verify(sqlite3 *db, const char *username, const char *key_id, c
 bool db_user_key_revoke(sqlite3 *db, const char *username, const char *key_id) {
    if (!db || !username || !*username || !key_id || !*key_id) {
       return false;
+   }
+   /* Keep an independently verified key if password authentication is off. */
+   if (!db_user_password_login_enabled(db, username)) {
+      sqlite3_stmt *remaining = NULL;
+      int other = 0;
+      if (sqlite3_prepare_v2(db,
+            "SELECT count(*) FROM user_public_keys k JOIN users u ON u.uid=k.uid "
+            "WHERE u.name=?1 AND k.enabled=1 AND k.key_id<>?2 AND k.last_used_at IS NOT NULL",
+            -1, &remaining, NULL) != SQLITE_OK) return false;
+      sqlite3_bind_text(remaining, 1, username, -1, SQLITE_TRANSIENT);
+      sqlite3_bind_text(remaining, 2, key_id, -1, SQLITE_TRANSIENT);
+      if (sqlite3_step(remaining) == SQLITE_ROW) other = sqlite3_column_int(remaining, 0);
+      sqlite3_finalize(remaining);
+      if (other == 0) return false;
    }
    sqlite3_stmt *stmt = NULL;
 
@@ -299,7 +320,7 @@ bool db_user_create(sqlite3 *db, int uid, const char *name, bool enabled, const 
 
 /* Keep SQL and binding failures visible without logging account credentials. */
 bool db_user_edit(sqlite3 *db, const char *name, dict *fields) {
-   const char *columns[] = {"email", "real_name", "phone", "permissions", "enabled", "maxsessions", "password_change_required", "password_expires"};
+   const char *columns[] = {"email", "real_name", "phone", "permissions", "enabled", "maxsessions", "password_change_required", "password_expires", "password_login_enabled"};
    char sql[512] = "UPDATE users SET ";
    int count = 0;
 
@@ -578,6 +599,48 @@ int db_get_users(sqlite3 *db) {
    Log(LOG_INFO, "db", "Loaded %d users from database", user_count);
 
    return user_count;
+}
+
+/* This flag gates password authentication only; already authenticated and
+ * public-key sessions are independent of the password-login setting. */
+bool db_user_password_login_enabled(sqlite3 *db, const char *username) {
+    if (!db || !username || !*username) return false;
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db,
+            "SELECT password_login_enabled FROM users WHERE name=?1 AND enabled=1",
+            -1, &stmt, NULL) != SQLITE_OK) return false;
+    sqlite3_bind_text(stmt, 1, username, -1, SQLITE_TRANSIENT);
+    bool enabled = sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) == 1;
+    sqlite3_finalize(stmt);
+    return enabled;
+}
+
+bool db_user_has_enabled_key(sqlite3 *db, const char *username) {
+    if (!db || !username || !*username) return false;
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db,
+            "SELECT 1 FROM user_public_keys k JOIN users u ON u.uid=k.uid "
+            "WHERE u.name=?1 AND u.enabled=1 AND k.enabled=1 AND k.last_used_at IS NOT NULL LIMIT 1",
+            -1, &stmt, NULL) != SQLITE_OK) return false;
+    sqlite3_bind_text(stmt, 1, username, -1, SQLITE_TRANSIENT);
+    bool found = sqlite3_step(stmt) == SQLITE_ROW;
+    sqlite3_finalize(stmt);
+    return found;
+}
+
+bool db_user_set_password_login(sqlite3 *db, const char *username, bool enabled) {
+    if (!db || !username || !*username) return false;
+    /* Never turn off the only usable authentication mechanism. */
+    if (!enabled && !db_user_has_enabled_key(db, username)) return false;
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db,
+            "UPDATE users SET password_login_enabled=?2 WHERE name=?1 AND enabled=1",
+            -1, &stmt, NULL) != SQLITE_OK) return false;
+    sqlite3_bind_text(stmt, 1, username, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 2, enabled ? 1 : 0);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;
+    sqlite3_finalize(stmt);
+    return ok;
 }
 
 /* Verify the full encoded hash in SQLite, never the legacy 40-byte in-memory account field. For a proven legacy login, atomically replace SHA-1 with a new

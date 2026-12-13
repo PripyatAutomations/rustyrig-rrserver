@@ -270,6 +270,7 @@ defconfig_t defcfg[] = {
    {"path.record-dir", "/var/lib/rustyrig/recordings", "TX & RX recordings basedir", DEFCONFIG_PATH, NULL},
    {"recording.codec", "ogg", "Recording container/codec: flac or ogg", DEFCONFIG_ENUM, "ogg|flac"},
    {"recording.codec.modem", "flac", "Recording codec for modem recordings: flac or ogg", DEFCONFIG_ENUM, "ogg|flac"},
+   {"security.prefer-cert-auth", "false", "Prefer enrolled device-key authentication and retire password login after verified key use (experimental; default off)", DEFCONFIG_BOOL, NULL},
    {"security.max-pw-age", "90", "Report passwords older than this many days with /user oldpw (0 disables)", DEFCONFIG_UINT, NULL},
    {"record.rx", "false", "Record received audio", DEFCONFIG_BOOL, NULL},
    {"record.tx", "true", "Record transmitted audio", DEFCONFIG_BOOL, NULL},

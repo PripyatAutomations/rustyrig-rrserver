@@ -125,6 +125,7 @@ CREATE TABLE users (
    password_set INTEGER NOT NULL DEFAULT (unixepoch()),
    password_expires INTEGER DEFAULT NULL,
    password_change_required BOOLEAN NOT NULL DEFAULT 0,
+   password_login_enabled BOOLEAN NOT NULL DEFAULT 1,
    email TEXT,                      -- optional email
    maxsessions INTEGER DEFAULT 1,   -- max allowed simultaneous sessions
    permissions TEXT                 -- comma-separated or JSON if complex
