@@ -1,0 +1,29 @@
+name: Common server smoke (no packages)
+on:
+  push:
+    branches: [main]
+    paths: ['rrserver/**', 'inc/**', 'tools/**', 'tests/**', 'packaging/**', 'debian/**', 'GNUmakefile', '.github/workflows/common-smoke.yml']
+  pull_request:
+    paths: ['rrserver/**', 'inc/**', 'tools/**', 'tests/**', 'packaging/**', 'debian/**', 'GNUmakefile', '.github/workflows/common-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: server-smoke-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Password policy and recovery input validation
+        run: bash rrserver/tests/test_password_policy.sh
+      - name: Local support-bundle regressions
+        run: |
+          python3 -m py_compile tools/rrserver-support-bundle.py
+          sh -n packaging/rrserver-session-setup.sh
+          sh -n debian/rustyrig-server.postinst
+          python3 -m unittest discover -s tests/selftest -p test_support_bundle.py -v
