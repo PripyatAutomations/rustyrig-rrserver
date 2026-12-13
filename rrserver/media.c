@@ -305,6 +305,7 @@ typedef struct {
     * holds server_pcm_output_gate as reader while consuming this state. */
    rr_audio_route_matrix_t execution_matrix;
    rrserver_audio_route_t execution_route;
+   rr_ag_rate_transition_t *execution_graph; /* Retained prepared DSP epoch. */
    gint execution_generation;
    bool execution_bound;
    unsigned hq_rate;
@@ -362,20 +363,65 @@ static void server_audio_sync_rx_gains(rr_server_audio_host_t *);
  * publication (or before first host exposure during initial creation).
  * No mixer callback reads route_doc; old generations finish before these
  * value copies are made, and no DSP is freed on the audio thread. */
+/* Two fixed graph processors already have real FIR DSP in these mixers.
+ * Bind them by source identity and exact native clocks. Never accept an
+ * unrecognized prepared processor as if a running effect exists. */
+static bool server_audio_bind_fixed_dsp(rr_server_audio_host_t *host,
+                                        const rr_ag_rate_transition_t *graph,
+                                        const char *uuid) {
+   rr_audio_stream_status_t capture = {0}, playback = {0};
+   if (!host || !rr_audio_engine_stream_status(host->engine, "rig.rx.hq", &capture) ||
+       !rr_audio_engine_stream_status(host->tx_hq, "rig.tx.16", &playback) ||
+       capture.source.sample_rate_hz != host->hq_rate ||
+       capture.mixer_rate_hz != 16000 || !capture.resampling ||
+       playback.source.sample_rate_hz != 16000 ||
+       playback.mixer_rate_hz != host->hq_rate || !playback.resampling)
+      return false;
+   if (!graph) return true; /* Legacy large-inventory fallback. */
+   const rr_audio_graph_snapshot_t *snapshot =
+      rr_audio_graph_rate_transition_graph(graph);
+   if (!snapshot || snapshot->node_count > RR_AUDIO_GRAPH_MAX_NODES)
+      return false;
+   char prefix[96];
+   g_snprintf(prefix, sizeof(prefix), "%s.", uuid);
+   for (guint i = 0; i < snapshot->node_count; i++) {
+      const rr_ag_view_node_t *node = &snapshot->nodes[i];
+      if (node->type != RR_AG_PROCESSOR ||
+          !g_str_has_prefix(node->id, prefix)) continue;
+      const char *suffix = node->id + strlen(prefix);
+      if (!strcmp(suffix, "capture.src.16") ||
+          !strcmp(suffix, "playback.src.hq")) continue; /* Bound to live engine FIRs. */
+      /* Other executable processors need an explicit prepare, process and
+       * retire adapter before publication; don't invent a live binding. */
+      return false;
+   }
+   return true;
+}
 static bool server_audio_bind_host_locked(rr_server_audio_host_t *host,
                                            gint generation) {
    if (!host || !host->radio) return false;
    const char *uuid = rr_server_rig_id(host->radio);
    rr_audio_route_matrix_t matrix = {0};
    if (!uuid || !rrserver_audio_routing_plan_rig(uuid, &matrix)) {
-      host->execution_bound = false; /* Fail silent rather than use a stale revision. */
+      host->execution_bound = false;
+      return false;
+   }
+   rr_ag_rate_transition_t *graph =
+      rrserver_audio_routing_active_rate_transition_ref();
+   if (!server_audio_bind_fixed_dsp(host, graph, uuid)) {
+      rr_audio_graph_rate_transition_free(graph);
+      host->execution_bound = false;
       return false;
    }
    rrserver_audio_route_t route = rrserver_audio_routing_current_rig(uuid);
+   rr_ag_rate_transition_t *old = host->execution_graph;
    host->execution_matrix = matrix;
    host->execution_route = route;
+   host->execution_graph = graph;
    host->execution_generation = generation;
    host->execution_bound = true;
+   /* The publication writer gate has already drained all old callbacks. */
+   rr_audio_graph_rate_transition_free(old);
    return true;
 }
 static void server_audio_rebind_hosts_locked(gint generation) {
@@ -1457,6 +1503,7 @@ static void server_audio_host_free(rr_server_audio_host_t *host) {
    }
    rr_audio_host_endpoint_close(host->native_rx);
    rr_audio_host_endpoint_close(host->native_tx);
+   rr_audio_graph_rate_transition_free(host->execution_graph);
    g_mutex_clear(&host->sink_lock);
    g_free(host);
 }
