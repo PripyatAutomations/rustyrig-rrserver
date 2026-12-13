@@ -1460,6 +1460,22 @@ static void server_audio_modem_source(const char *name, const char *rig_alias, c
 void rrserver_media_audio_source_16k(const char *name, const char *rig_alias, const void *pcm, size_t bytes) {
    server_audio_modem_source(name, rig_alias, pcm, bytes, NULL);
 }
+/* Same-bus producer clock changes should never drop a script's PCM
+ * indefinitely. The shared engine stages new FIR coefficients and swaps
+ * source format under its PCM lock, preserving route and input gains. */
+static bool server_audio_stream_format_ready(rr_audio_engine_t *engine,
+                                               const char *id,
+                                               const rr_pcm_stream_format_t *format) {
+   if (!engine || !id || !format) return false;
+   rr_pcm_stream_format_t previous = {0};
+   if (!rr_audio_engine_stream_format(engine, id, &previous))
+      return rr_audio_engine_add_stream_format(engine, id, format);
+   if (previous.sample_rate_hz == format->sample_rate_hz &&
+       previous.channels == format->channels &&
+       previous.format == format->format)
+      return true;
+   return rr_audio_engine_replace_stream_format(engine, id, format);
+}
 /* Native-rate script producer. No script can invent a route: it must have
  * an explicit per-rig, non-inherited, administrator-saved cable. Each actual
  * mixer owns its producer-side SRC, so high-rate files are not first forced
@@ -1488,10 +1504,10 @@ void rrserver_media_audio_script_source(const char *id, const char *rig_alias, c
    g_mutex_lock(&server_audio_lock);
    rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
    if (host) {
-      if (network && host->transport_mix && rr_audio_engine_add_stream_format(host->transport_mix, id, &format)) {
+      if (network && host->transport_mix && server_audio_stream_format_ready(host->transport_mix, id, &format)) {
          rr_audio_engine_push_pcm(host->transport_mix, id, pcm, frames);
       }
-      if (playback && host->tx_hq && host->tx_native && rr_audio_engine_add_stream_format(host->tx_hq, id, &format)) {
+      if (playback && host->tx_hq && host->tx_native && server_audio_stream_format_ready(host->tx_hq, id, &format)) {
          rr_audio_engine_push_pcm(host->tx_hq, id, pcm, frames);
       }
       legacy_sink = playback && !host->tx_native && rate == 16000 && !strcmp(host->playback_device, "legacy");
