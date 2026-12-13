@@ -6,6 +6,26 @@
 #include <librustyaxe/core.h>
 #include <glib.h>
 #include <string.h>
+#include "build_config.h"
+/* Keep the public SDR client identity identical across Kiwi and
+ * directory HTTP requests; identify the build target, not user details. */
+#if defined(__x86_64__) || defined(_M_X64)
+#define RR_SDR_CPU "x86_64"
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#define RR_SDR_CPU "aarch64"
+#elif defined(__i386__) || defined(_M_IX86)
+#define RR_SDR_CPU "i386"
+#elif defined(__arm__) || defined(_M_ARM)
+#define RR_SDR_CPU "arm"
+#elif defined(__riscv) && (__riscv_xlen == 64)
+#define RR_SDR_CPU "riscv64"
+#elif defined(__powerpc64__)
+#define RR_SDR_CPU "ppc64"
+#else
+#define RR_SDR_CPU "unknown-cpu"
+#endif
+#define RR_SDR_USER_AGENT "Rustyrig Remote " VERSION " on " RR_SDR_CPU ". https://github.com/PripyatAutomations/rustyrig-fw"
+
 
 int rr_receiver_http_module_fetch(const char *url, const char *etag, const char *modified,
                                   gint *cancelled, char **body, size_t *length, long *status) {
@@ -16,7 +36,7 @@ int rr_receiver_http_module_fetch(const char *url, const char *etag, const char 
    *status = 0;
    rr_http_request_t req = {
       .url = url,
-      .user_agent = "RustyRig Server SDR Catalog",
+      .user_agent = RR_SDR_USER_AGENT,
       .if_none_match = etag && *etag ? etag : NULL,
       .if_modified_since = (!etag || !*etag) ? modified : NULL,
       .proxy = "", /* Public catalog fetches must not inherit process proxy. */
