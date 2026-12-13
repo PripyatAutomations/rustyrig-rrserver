@@ -632,7 +632,8 @@ static void rrserver_handle_user_cmd(const char *event, const char *data, rrconn
          return;
       }
       char *password_hash = auth_password_hash_argon2id(password);
-      bool ok = password_hash && db_user_update_password(masterdb, target->name, password_hash, true, now + 7 * 86400);
+      bool ok = password_hash && db_user_update_password(masterdb, target->name, password_hash, true, now + 7 * 86400) &&
+                 db_user_set_password_login(masterdb, target->name, true);
       free(password_hash);
 
       if (!ok) {
@@ -640,7 +641,7 @@ static void rrserver_handle_user_cmd(const char *event, const char *data, rrconn
 
          return;
       }
-      Log(LOG_AUDIT, "auth.users", "%s reset password for %s", cptr->chatname, target->name);
+      Log(LOG_AUDIT, "auth.users", "%s reset password and enabled temporary password login for %s", cptr->chatname, target->name);
       ws_send_notice(cptr, "USER: temporary password for %s: %s (password change required at next login)", target->name, password);
 
       rrserver_user_reload_database(cptr);
