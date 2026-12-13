@@ -317,7 +317,7 @@ static gboolean rrserver_sigusr1(gpointer user) {
    gchar *archive = g_build_filename(directory, filename, NULL);
    gchar *pid_text = g_strdup_printf("%ld", (long)getpid());
    gchar *helper = g_build_filename(RR_LIBEXECDIR, "rrserver-support-bundle", NULL);
-   gchar *argv[] = {helper, (gchar *)source, archive, pid_text, VERSION, NULL};
+   gchar *argv[] = {helper, (gchar *)source, archive, pid_text, (gchar *)VERSION, NULL};
    GError *error = NULL;
    GPid child = 0;
    if (!g_spawn_async(NULL, argv, NULL, G_SPAWN_DO_NOT_REAP_CHILD,
