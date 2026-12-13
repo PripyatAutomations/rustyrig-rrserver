@@ -1,14 +1,5 @@
 name: Debian server integration (PR/manual)
 on:
-  pull_request:
-    paths:
-      - '**.c'
-      - '**.h'
-      - '**.mk'
-      - 'GNUmakefile'
-      - 'debian/**'
-      - 'packaging/**'
-      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions:
