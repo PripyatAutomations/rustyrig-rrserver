@@ -1284,33 +1284,6 @@ static void server_audio_aux_output(const int16_t *stereo, size_t frames, void *
    server_pcm_output_end();
 }
 
-static void server_audio_dispatch(rr_server_rig_t *radio, const void *samples, size_t len) {
-   if (!radio || !samples || !len) {
-      return;
-   }
-   rr_audio_route_matrix_t plan;
-   if (!rrserver_audio_routing_plan_rig(rr_server_rig_id(radio), &plan)) {
-      return;
-   }
-   if (rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_TRANSPORT)) {
-      const void *rx = rrserver_audio_routing_process(samples, len, plan.gain[RR_AUDIO_ROUTE_SINK_TRANSPORT]);
-      if (rx) {
-         rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(radio), RR_AUDIO_TONE_NETWORK_16,
-            16000, rx, len / sizeof(int16_t), 1, g_get_monotonic_time());
-         server_codec_tx_pcm(radio, rx, len, false);
-      }
-   }
-   if (rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_AUX_PCM)) {
-      const void *serial = rrserver_audio_routing_process(samples, len, plan.gain[RR_AUDIO_ROUTE_SINK_AUX_PCM]);
-      if (serial) {
-         if (rrserver_audio_routing_current_rig(rr_server_rig_id(radio)).modem_input_enabled) {
-            rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(radio), RR_AUDIO_TONE_AUX_16,
-               16000, serial, len / sizeof(int16_t), 1, g_get_monotonic_time());
-         }
-         rrserver_serial_rx_pcm(radio, serial, len);
-      }
-   }
-}
 /* Run one detector tap at the shared 16 kHz RX clock before per-branch
  * listening/network gains. Never run once per subscriber or codec. */
 static void server_audio_tone_tap_epoch(const int16_t *stereo, size_t frames, void *userdata) {
@@ -1771,10 +1744,9 @@ void rrserver_media_rx_pcm(rr_server_rig_t *radio, const void *samples, size_t l
       (void)queued;
       return;
    }
-   /* Compatibility for mixer construction failure or explicitly disabled
-    * engine mode: still apply the shared graph's RX branch policy. */
-   rrserver_audio_routing_tone_feed(rr_server_rig_id(radio), samples, len / sizeof(int16_t), 1, g_get_monotonic_time());
-   server_audio_dispatch(radio, samples, len);
+   /* No non-graph RX fallback: device/graph failure must not silently
+    * dispatch PCM directly into network codecs or serial modem inputs.
+    * Host recovery owns restarting the executable buses. */
 }
 void rrserver_media_audio_attach_rig(rr_server_rig_t *radio) {
    if (!radio) {
