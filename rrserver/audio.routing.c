@@ -79,6 +79,17 @@ static rr_ag_rate_transition_t *server_rate_prepare(const rr_audio_route_documen
    return next;
 }
 
+/* An executor must retain its own prepared DSP generation reference.
+ * Server publication can retire the control-side reference immediately
+ * after mixer output callbacks have left the older read-side epoch. */
+rr_ag_rate_transition_t *rrserver_audio_routing_active_rate_transition_ref(void) {
+   g_mutex_lock(&route_lock);
+   rr_ag_rate_transition_t *ref =
+      rr_audio_graph_rate_transition_ref(active_rate_transition);
+   g_mutex_unlock(&route_lock);
+   return ref;
+}
+
 /* Detector DSP state has its own lock; an analysis window must never hold
  * the routing document lock. Instances are allocated/configured only when
  * an administrator applies the graph. Unchanged rows retain their state. */
