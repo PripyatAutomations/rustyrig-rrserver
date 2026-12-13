@@ -2,17 +2,23 @@
 /* Stable core-facing interface to the optional shared HTTPS fetch worker. */
 #include <rrserver/receiver.http.h>
 #include <rrserver/module.optional.h>
+#include <string.h>
 static rr_receiver_http_fetch_fn worker_fetch;
 static rr_receiver_http_error_fn worker_error;
 static gsize loaded;
 
 bool rr_receiver_http_available(void) {
    if (g_once_init_enter(&loaded)) {
-      worker_fetch = (rr_receiver_http_fetch_fn)rrserver_optional_module_symbol(
+      void *fetch_symbol = rrserver_optional_module_symbol(
           "rrserver-directory-http.so", "rr_receiver_http_module_fetch");
-      if (worker_fetch)
-         worker_error = (rr_receiver_http_error_fn)rrserver_optional_module_symbol(
+      _Static_assert(sizeof(worker_fetch) == sizeof(fetch_symbol), "module function pointer size differs");
+      if (fetch_symbol) memcpy(&worker_fetch, &fetch_symbol, sizeof(worker_fetch));
+      if (worker_fetch) {
+         void *error_symbol = rrserver_optional_module_symbol(
              "rrserver-directory-http.so", "rr_receiver_http_module_error");
+         _Static_assert(sizeof(worker_error) == sizeof(error_symbol), "module function pointer size differs");
+         if (error_symbol) memcpy(&worker_error, &error_symbol, sizeof(worker_error));
+      }
       g_once_init_leave(&loaded, 1);
    }
    return worker_fetch != NULL;
