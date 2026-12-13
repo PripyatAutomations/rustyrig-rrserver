@@ -588,27 +588,35 @@ static void db_ensure_user_columns(sqlite3 *db) {
    if (!db) {
       return;
    }
-   const char *columns[] = {"ALTER TABLE users ADD COLUMN password_set INTEGER NOT NULL DEFAULT 0;",
-                            "ALTER TABLE users ADD COLUMN password_expires INTEGER DEFAULT NULL;",
-                            "ALTER TABLE users ADD COLUMN password_change_required INTEGER NOT NULL DEFAULT 0;",
-                             "ALTER TABLE users ADD COLUMN password_login_enabled INTEGER NOT NULL DEFAULT 1;",
-                            "ALTER TABLE users ADD COLUMN real_name TEXT NOT NULL DEFAULT '';", "ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT '';"};
-   const char *updates[] = {"UPDATE users SET password_set=unixepoch() WHERE password_set IS NULL OR password_set=0;", NULL, NULL, NULL, NULL};
+   /* Pair every schema addition with its optional data migration.
+    * Parallel arrays can drift and read beyond the shorter array. */
+   static const struct {
+      const char *column_sql;
+      const char *update_sql;
+   } migrations[] = {
+      {"ALTER TABLE users ADD COLUMN password_set INTEGER NOT NULL DEFAULT 0;",
+       "UPDATE users SET password_set=unixepoch() WHERE password_set IS NULL OR password_set=0;"},
+      {"ALTER TABLE users ADD COLUMN password_expires INTEGER DEFAULT NULL;", NULL},
+      {"ALTER TABLE users ADD COLUMN password_change_required INTEGER NOT NULL DEFAULT 0;", NULL},
+      {"ALTER TABLE users ADD COLUMN password_login_enabled INTEGER NOT NULL DEFAULT 1;", NULL},
+      {"ALTER TABLE users ADD COLUMN real_name TEXT NOT NULL DEFAULT '';", NULL},
+      {"ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT '';", NULL}
+   };
 
-   for (size_t i = 0; i < sizeof(columns) / sizeof(columns[0]); i++) {
+   for (size_t i = 0; i < G_N_ELEMENTS(migrations); i++) {
       char *error = NULL;
 
-      if (sqlite3_exec(db, columns[i], NULL, NULL, &error) != SQLITE_OK) {
+      if (sqlite3_exec(db, migrations[i].column_sql, NULL, NULL, &error) != SQLITE_OK) {
          if (!error || strstr(error, "duplicate column name") == NULL) {
             Log(LOG_WARN, "db", "Unable to upgrade users table: %s", error ? error : sqlite3_errmsg(db));
          }
       }
       sqlite3_free(error);
 
-      if (updates[i]) {
+      if (migrations[i].update_sql) {
          error = NULL;
 
-         if (sqlite3_exec(db, updates[i], NULL, NULL, &error) != SQLITE_OK) {
+         if (sqlite3_exec(db, migrations[i].update_sql, NULL, NULL, &error) != SQLITE_OK) {
             Log(LOG_WARN, "db", "Unable to initialize users table: %s", error ? error : sqlite3_errmsg(db));
          }
          sqlite3_free(error);
