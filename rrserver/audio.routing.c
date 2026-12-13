@@ -24,6 +24,16 @@ extern struct GlobalState rig;
 #include <rrserver/cfg.rig.h>
 #endif
 
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+/* Ingress workers take server_audio_lock before inspecting routing state.
+ * Acquire that same lock BEFORE route_lock when publishing a new document,
+ * so no producer can observe a half-committed host/routing generation.
+ * Mixer output callbacks remain independently active and must use their
+ * existing routing snapshot/host lifetime guards. */
+extern void rrserver_media_audio_route_epoch_begin(void);
+extern void rrserver_media_audio_route_epoch_end(bool committed);
+#endif
+
 /* The admin thread swaps a validated document under one lock. PCM threads
  * borrow only a small value snapshot, never a pointer into the document.
  * No graph allocations, SQL or GTK in a PCM callback. */
@@ -601,10 +611,16 @@ bool rrserver_audio_routing_apply(const char *text) {
       g_free(next);
       return false;
    }
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+   rrserver_media_audio_route_epoch_begin();
+#endif
    g_mutex_lock(&route_lock);
    if (prepared && !rr_audio_graph_rate_transition_publish(prepared,
                                       server_rate_publish_check, NULL)) {
       g_mutex_unlock(&route_lock);
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+      rrserver_media_audio_route_epoch_end(false);
+#endif
       for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES; i++) g_free(next_tones[i]);
       rr_audio_graph_rate_transition_free(prepared);
       g_free(next);
@@ -617,6 +633,9 @@ bool rrserver_audio_routing_apply(const char *text) {
    ++key_graph_generation;
    tone_commit(next_tones);
    g_mutex_unlock(&route_lock);
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+   rrserver_media_audio_route_epoch_end(true);
+#endif
    g_free(old);
    rr_audio_graph_rate_transition_free(old_rate);
    return true;
