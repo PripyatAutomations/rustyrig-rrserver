@@ -77,3 +77,9 @@ clients (at least `rustyrig-fw 1.0.2-11`), and deploy the updated
 `rustyrig-www` together. Existing SHA-1 wire clients will be rejected.
 Back up the account database before upgrading and confirm the new client
 works over WSS before disconnecting an existing administrator session.
+
+## Experimental device-key preference (opt-in)
+
+`security.prefer-cert-auth = false` is the default. With this setting **off**, rrserver retains the existing TLS password login and rejects experimental Ed25519 enrollment, key proofs and key-confirmation messages. Stored `password_login_enabled` flags do not block legacy login while the feature is off. This is a rollout gate, not a requirement for server TLS identity certificates.
+
+When ready to test, set `security.prefer-cert-auth = true` in **both** rrserver and the native rrclient. A first password session may enroll an Ed25519 device key; only a verified confirmation can turn off that account's password login. Administrators can explicitly re-enable password login for recovery. Windows native client secure key storage is not yet implemented, so leave this setting disabled for Windows deployments. Do not enable in production until end-to-end TLS/key enrollment and recovery regression testing succeeds.
