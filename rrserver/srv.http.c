@@ -249,7 +249,9 @@ static bool ws_handle_pong(rrconn_t *cptr, dict *d) {
       last_ping_rtt_ms = rtt;
       cptr->ping_rtt_ms = rtt;
       rr_media_rtt_sample(cptr, rtt_us);
-      Log(LOG_INFO, "ping", "RTT to user %s: %lld ms (%lld us) (global last_ping_rtt_ms=%lld)", cptr->chatname, rtt, rtt_us, last_ping_rtt_ms);
+      /* Routine RTT samples already populate the connection/media health
+       * state. Keep the diagnostic record available without flooding Normal. */
+      Log(LOG_DEBUG, "ping", "RTT to user %s: %lld ms (%lld us) (global last_ping_rtt_ms=%lld)", cptr->chatname, rtt, rtt_us, last_ping_rtt_ms);
 
       // Let higher layers (audio/etc) track latency
       dict *lat = dict_new();
