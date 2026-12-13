@@ -3,6 +3,10 @@
 #define RRSERVER_AUDIO_ROUTING_H
 #include <rrclient/audio.route.model.h>
 #include "cw.edges.h"
+#include <librustyrig/audio.graph.h>
+/* Borrow a new owning reference to the prepared runtime graph epoch.
+ * Must be released after all PCM callbacks that use it have drained. */
+rr_ag_rate_transition_t *rrserver_audio_routing_active_rate_transition_ref(void);
 /* Compatibility aliases for the existing server-facing event/PCM handlers.
  * Descriptor data and validation belong to the shared client/server model. */
 typedef rr_audio_route_state_t rrserver_audio_route_t;
