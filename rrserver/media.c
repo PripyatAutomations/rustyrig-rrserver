@@ -177,6 +177,7 @@ static void server_pcm_output_end(void) {
    g_rw_lock_reader_unlock(&server_pcm_output_gate);
 }
 static volatile gint server_audio_route_epoch;
+static void server_audio_rebind_hosts_locked(gint generation);
 void rrserver_media_audio_route_epoch_begin(void) {
    server_pcm_output_gate_init();
    /* Output workers may call into routing and media. Drain their read-side
@@ -185,7 +186,10 @@ void rrserver_media_audio_route_epoch_begin(void) {
    g_mutex_lock(&server_audio_lock);
 }
 void rrserver_media_audio_route_epoch_end(bool committed) {
-   if (committed) g_atomic_int_inc(&server_audio_route_epoch);
+   if (committed) {
+      const gint generation = g_atomic_int_add(&server_audio_route_epoch, 1) + 1;
+      server_audio_rebind_hosts_locked(generation);
+   }
    g_mutex_unlock(&server_audio_lock);
    g_rw_lock_writer_unlock(&server_pcm_output_gate);
 }
@@ -296,6 +300,13 @@ typedef struct {
    rr_audio_engine_t *rx_hq;         /* Native-rate RX sound-card mixer */
    volatile gint graph_capture_mask; /* Active graph microphone destination L/R */
    rr_audio_engine_t *tx_hq;         /* 16k TX sources -> native sound-card rate */
+   /* Control-thread publication binds a complete immutable-by-epoch
+    * matrix and route to the actual running PCM host. Every output clock
+    * holds server_pcm_output_gate as reader while consuming this state. */
+   rr_audio_route_matrix_t execution_matrix;
+   rrserver_audio_route_t execution_route;
+   gint execution_generation;
+   bool execution_bound;
    unsigned hq_rate;
    unsigned playback_channels; /* Native device output width, 2/4/6/8 */
    unsigned playback_left_channel, playback_right_channel;
@@ -345,6 +356,41 @@ typedef struct {
 static GPtrArray *graph_captures;
 static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *);
 static void server_audio_sync_rx_gains(rr_server_audio_host_t *);
+
+/* Bind a newly validated route to an already running per-rig PCM host.
+ * Called under server_audio_lock and the output gate's writer lock on
+ * publication (or before first host exposure during initial creation).
+ * No mixer callback reads route_doc; old generations finish before these
+ * value copies are made, and no DSP is freed on the audio thread. */
+static bool server_audio_bind_host_locked(rr_server_audio_host_t *host,
+                                           gint generation) {
+   if (!host || !host->radio) return false;
+   const char *uuid = rr_server_rig_id(host->radio);
+   rr_audio_route_matrix_t matrix = {0};
+   if (!uuid || !rrserver_audio_routing_plan_rig(uuid, &matrix)) {
+      host->execution_bound = false; /* Fail silent rather than use a stale revision. */
+      return false;
+   }
+   rrserver_audio_route_t route = rrserver_audio_routing_current_rig(uuid);
+   host->execution_matrix = matrix;
+   host->execution_route = route;
+   host->execution_generation = generation;
+   host->execution_bound = true;
+   return true;
+}
+static void server_audio_rebind_hosts_locked(gint generation) {
+   if (!server_audio_hosts) return;
+   GHashTableIter iter;
+   gpointer key, value;
+   g_hash_table_iter_init(&iter, server_audio_hosts);
+   while (g_hash_table_iter_next(&iter, &key, &value)) {
+      rr_server_audio_host_t *host = value;
+      if (!server_audio_bind_host_locked(host, generation)) {
+         Log(LOG_WARN, "audio.graph", "Rig host failed to bind PCM routing generation %d", generation);
+      }
+   }
+}
+
 static bool graph_capture_connected(const char *uuid);
 static int shared_rx_side(rr_server_rig_t *radio) {
    int graph = rrserver_audio_routing_capture_channel(rr_server_rig_id(radio));
@@ -1174,7 +1220,7 @@ static void server_audio_aux_output_epoch(const int16_t *stereo, size_t frames, 
    }
    /* The modem is a normal PCM consumer: its final input cable is
     * independently editable, even when the upstream RX/talker mixer runs. */
-   if (!rrserver_audio_routing_current_rig(rr_server_rig_id(host->radio)).modem_input_enabled) {
+   if (!host->execution_bound || !host->execution_route.modem_input_enabled) {
       return;
    }
    int16_t mono[320];
@@ -1230,7 +1276,7 @@ static void server_audio_tone_tap_epoch(const int16_t *stereo, size_t frames, vo
    if (!rrserver_audio_routing_tone_demand(uuid)) {
       return;
    }
-   if (!rrserver_audio_routing_current_rig(uuid).capture_to_rx) {
+   if (!host->execution_bound && host->execution_route.capture_to_rx) {
       return;
    }
    rrserver_audio_routing_tone_feed(uuid, stereo, frames, 2, g_get_monotonic_time());
@@ -1248,12 +1294,10 @@ static void server_audio_render_epoch(const int16_t *stereo, size_t frames, void
    if (!host || !host->radio || !stereo || frames != 320) {
       return;
    }
-   rr_audio_route_matrix_t plan;
-   if (!rrserver_audio_routing_plan_rig(rr_server_rig_id(host->radio), &plan)) {
-      return;
-   }
-   const bool to_transport = rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_TRANSPORT);
-   const bool to_serial = rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_AUX_PCM);
+   if (!host->execution_bound) return;
+   const rr_audio_route_matrix_t *plan = &host->execution_matrix;
+   const bool to_transport = rr_audio_route_matrix_connected(plan, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_TRANSPORT);
+   const bool to_serial = rr_audio_route_matrix_connected(plan, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_AUX_PCM);
    if (!to_transport && !to_serial) {
       return;
    }
@@ -1287,6 +1331,7 @@ static void server_audio_rx_hq_output_epoch(const int16_t *stereo, size_t frames
    if (!host || !host->engine || !stereo || frames != host->hq_rate / 50u) {
       return;
    }
+   if (!host->execution_bound) return;
    /* Physical capture may be stereo, but both narrowband consumers must
     * receive the same mono RX stream, not one channel each. Downmix at
     * native clock, then the 16k bus performs its single SRC. */
@@ -1300,20 +1345,20 @@ static void server_audio_rx_hq_output_epoch(const int16_t *stereo, size_t frames
        * two graph input lanes are wired, average their stereo sum. */
       mono[i] = (int16_t)(graph_mask == 1 ? stereo[2 * i] : graph_mask == 2 ? stereo[2 * i + 1] : ((int32_t)stereo[2 * i] + stereo[2 * i + 1]) / 2);
    }
-   if (rrserver_audio_routing_current_rig(rr_server_rig_id(host->radio)).capture_to_rx) {
+   if (host->execution_route.capture_to_rx) {
       rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(host->radio), RR_AUDIO_TONE_RX_HQ,
          host->hq_rate, mono, frames, 1, g_get_monotonic_time());
    }
    rr_audio_engine_push_pcm(host->engine, "rig.rx.hq", mono, frames);
    /* High-rate modem inputs (APRS9600 or multimon-ng) consume genuine
     * hardware-rate samples before the 16k decimator, never invented HQ. */
-   const rrserver_audio_route_t modem_route = rrserver_audio_routing_current_rig(rr_server_rig_id(host->radio));
+   const rrserver_audio_route_t modem_route = host->execution_route;
    if (modem_route.capture_to_rx && modem_route.modem_input_enabled) {
       rrserver_serial_rx_pcm_hq(host->radio, mono, frames * sizeof(mono[0]), host->hq_rate);
    }
    /* Native monitor stays entirely on the HQ device clock. Routing it
     * through the 16k bus and back would violate the single-SRC rule. */
-   rrserver_audio_route_t route = rrserver_audio_routing_current_rig(rr_server_rig_id(host->radio));
+   rrserver_audio_route_t route = host->execution_route;
    if (route.capture_to_rx && route.capture_monitor && host->tx_hq) {
       rr_audio_engine_push_pcm(host->tx_hq, "monitor.rx.hq", stereo, frames);
    }
@@ -1337,7 +1382,7 @@ static void server_audio_tx_hq_output_epoch(const int16_t *stereo, size_t frames
    /* Device output is an explicit audio-graph cable. This gates both the
     * rig-local fwdsp playback fd and graph-owned physical speaker lanes.
     * It does not gate network TX arbitration or change physical PTT. */
-   if (!rrserver_audio_routing_current_rig(rr_server_rig_id(host->radio)).playback_to_device) {
+   if (!host->execution_bound && host->execution_route.playback_to_device) {
       return;
    }
    /* Physical channels are individual graph lanes. Keep the stereo
@@ -1455,6 +1500,7 @@ static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *rad
          server_audio_host_free(host);
          host = NULL;
       } else {
+         server_audio_bind_host_locked(host, g_atomic_int_get(&server_audio_route_epoch));
          g_hash_table_insert(server_audio_hosts, radio, host);
       }
    }
