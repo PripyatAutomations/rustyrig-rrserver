@@ -256,9 +256,19 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
       return false;
    }
    const char *cmd = dict_get(d, "auth.cmd", NULL);
+   const bool prefer_cert_auth = cfg_get_bool("security.prefer-cert-auth", false);
    const char *pass = dict_get(d, "auth.pass", NULL);
    const char *token = dict_get(d, "auth.token", NULL);
    const char *user = dict_get(d, "auth.user", NULL);
+
+   /* Experimental signed-key enrollment and login are strictly opt-in.
+    * Preserve the established TLS password protocol when disabled. */
+   if (!prefer_cert_auth && cmd &&
+       (!strcasecmp(cmd, "key-login") || !strcasecmp(cmd, "key-proof") ||
+        !strcasecmp(cmd, "enroll-key") || !strcasecmp(cmd, "confirm-key"))) {
+      ws_send_error(cptr, "Device key authentication is not enabled on this server");
+      return false;
+   }
 
    // Must always send a command and username during auth
    if (!cmd || (!user && !token)) {
@@ -326,7 +336,7 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
          return false;
       }
 
-      if (!strcasecmp(cmd, "login") && !db_user_password_login_enabled(masterdb, cptr->user->name)) {
+      if (prefer_cert_auth && !strcasecmp(cmd, "login") && !db_user_password_login_enabled(masterdb, cptr->user->name)) {
          ws_kick_client(cptr, "Password login is disabled for this account");
          return false;
       }
@@ -564,7 +574,7 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
             g_free(signature);
          }
       } else {
-         verified = db_user_password_login_enabled(masterdb, up->name) &&
+         verified = (!prefer_cert_auth || db_user_password_login_enabled(masterdb, up->name)) &&
                     db_user_password_authenticate(masterdb, up->name, pass, &upgraded);
       }
       cptr->nonce[0] = '\0'; /* Single use, including failed attempts. */
