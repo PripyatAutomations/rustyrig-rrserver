@@ -30,6 +30,44 @@ extern struct GlobalState rig;
 static GMutex route_lock;
 static rr_audio_route_document_t *route_doc;
 static uint64_t key_graph_generation;
+/* Prepared, rate-checked PCM topology accompanies the currently published
+ * routing document. Readers still copy routes under route_lock; no worker
+ * receives mutable pointers or allocates anything from PCM callbacks. */
+static rr_ag_rate_transition_t *active_rate_transition;
+static bool server_rate_publish_check(const rr_audio_graph_snapshot_t *compiled,
+                                      const rr_ag_rate_transition_t *transition,
+                                      gpointer unused) {
+   (void)unused;
+   /* The server mixer already performs its fixed 16/HQ conversion. Never
+    * publish a newly inferred SRC unless its DSP is actually connected. */
+   const rr_audio_graph_snapshot_t *prepared =
+      rr_audio_graph_rate_transition_graph(transition);
+   return compiled && prepared == compiled && compiled->node_count &&
+          compiled->node_count <= RR_AUDIO_GRAPH_MAX_NODES;
+}
+static rr_ag_rate_transition_t *server_rate_prepare(const rr_audio_route_document_t *doc) {
+   rr_audio_graph_t *graph = rr_audio_route_document_pcm_graph(doc, 48000);
+   if (!graph) return NULL;
+   rr_audio_graph_snapshot_t *snapshot = g_new0(rr_audio_graph_snapshot_t, 1);
+   const bool observed = rr_audio_graph_snapshot(graph, snapshot);
+   rr_audio_graph_free(graph);
+   rr_ag_rate_transition_t *next = NULL;
+   if (observed) {
+      const guint8 supported[RR_AUDIO_GRAPH_MAX_NODES] = {0};
+      next = rr_audio_graph_rate_transition_prepare(snapshot, supported, NULL, NULL, NULL);
+      const rr_audio_graph_snapshot_t *compiled =
+          rr_audio_graph_rate_transition_graph(next);
+      /* Do not advertise or silently run inferred SRC until the server
+       * executable PCM scheduler has an explicit input/output binding. */
+      if (!compiled || compiled->node_count != snapshot->node_count ||
+          compiled->link_count != snapshot->link_count) {
+         rr_audio_graph_rate_transition_free(next);
+         next = NULL;
+      }
+   }
+   g_free(snapshot);
+   return next;
+}
 
 /* Detector DSP state has its own lock; an analysis window must never hold
  * the routing document lock. Instances are allocated/configured only when
@@ -546,18 +584,41 @@ bool rrserver_audio_routing_apply(const char *text) {
       g_free(next);
       return false;
    }
+   /* Prepare both native detector DSP and a fully checked PCM graph
+    * before publication. Large inventories retain the older per-rig
+    * routing validation until the bounded graph can represent them. */
+   const bool bounded = next->rig_count <= RR_AUDIO_GRAPH_MAX_NODES / 10u;
+   rr_ag_rate_transition_t *prepared = bounded ? server_rate_prepare(next) : NULL;
+   if (bounded && !prepared) {
+      Log(LOG_WARN, "audio.graph.rate",
+          "Rejected server graph: PCM rate preparation failed; active graph preserved");
+      g_free(next);
+      return false;
+   }
    tone_runtime_t *next_tones[RR_AUDIO_ROUTE_MAX_TONES] = {0};
    if (!tone_stage(next, next_tones)) {
+      rr_audio_graph_rate_transition_free(prepared);
       g_free(next);
       return false;
    }
    g_mutex_lock(&route_lock);
+   if (prepared && !rr_audio_graph_rate_transition_publish(prepared,
+                                      server_rate_publish_check, NULL)) {
+      g_mutex_unlock(&route_lock);
+      for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES; i++) g_free(next_tones[i]);
+      rr_audio_graph_rate_transition_free(prepared);
+      g_free(next);
+      return false;
+   }
    rr_audio_route_document_t *old = route_doc;
+   rr_ag_rate_transition_t *old_rate = active_rate_transition;
    route_doc = next;
+   active_rate_transition = prepared;
    ++key_graph_generation;
    tone_commit(next_tones);
    g_mutex_unlock(&route_lock);
    g_free(old);
+   rr_audio_graph_rate_transition_free(old_rate);
    return true;
 }
 rrserver_audio_route_t rrserver_audio_routing_current_rig(const char *uuid) {
