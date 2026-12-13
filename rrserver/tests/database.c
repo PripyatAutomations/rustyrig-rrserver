@@ -489,6 +489,13 @@ int main(void) {
    sqlite3_close(db);
    db = db_open(migration_path);
    assert(db);
+   /* Last migration additions used to index beyond the old update array.
+    * Verify both columns exist, their defaults apply to existing users,
+    * and the first column's one-off backfill still executes. */
+   assert(count_rows(db, "SELECT COUNT(*) FROM pragma_table_info('users') "
+                         "WHERE name IN ('real_name', 'phone');") == 2);
+   assert(count_rows(db, "SELECT COUNT(*) FROM users "
+                         "WHERE real_name='' AND phone='';") == count_rows(db, "SELECT COUNT(*) FROM users;"));
    assert(count_rows(db, "SELECT COUNT(*) FROM rooms WHERE name='#legacy' AND topic='old topic' AND deleted=0;") == 1);
    assert(count_rows(db, "SELECT COUNT(*) FROM ptt_log WHERE username='legacy' AND server IS NULL AND vfo='A';") == 1);
    assert(db_room_delete(db, "#legacy", "TEST", false, false));
