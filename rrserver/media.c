@@ -1276,7 +1276,7 @@ static void server_audio_tone_tap_epoch(const int16_t *stereo, size_t frames, vo
    if (!rrserver_audio_routing_tone_demand(uuid)) {
       return;
    }
-   if (!host->execution_bound && host->execution_route.capture_to_rx) {
+   if (!host->execution_bound || !host->execution_route.capture_to_rx) {
       return;
    }
    rrserver_audio_routing_tone_feed(uuid, stereo, frames, 2, g_get_monotonic_time());
@@ -1382,7 +1382,7 @@ static void server_audio_tx_hq_output_epoch(const int16_t *stereo, size_t frames
    /* Device output is an explicit audio-graph cable. This gates both the
     * rig-local fwdsp playback fd and graph-owned physical speaker lanes.
     * It does not gate network TX arbitration or change physical PTT. */
-   if (!host->execution_bound && host->execution_route.playback_to_device) {
+   if (!host->execution_bound || !host->execution_route.playback_to_device) {
       return;
    }
    /* Physical channels are individual graph lanes. Keep the stereo
