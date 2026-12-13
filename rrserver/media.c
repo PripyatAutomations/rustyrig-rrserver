@@ -155,6 +155,17 @@ static const char *rig_endpoint(rr_server_rig_t *radio, bool tx, char *buf, size
 /* Registry tombstones are guarded before any hot-plug capture callback
  * dereferences the rig identity, including legacy 16k callbacks. */
 static GMutex server_audio_lock;
+/* Producer-facing routing publication epoch. Hold the host lock before
+ * taking the routing document lock; the opposite order deadlocks ingress
+ * callbacks that query routing while submitting to a per-rig mixer. */
+static volatile gint server_audio_route_epoch;
+void rrserver_media_audio_route_epoch_begin(void) {
+   g_mutex_lock(&server_audio_lock);
+}
+void rrserver_media_audio_route_epoch_end(bool committed) {
+   if (committed) g_atomic_int_inc(&server_audio_route_epoch);
+   g_mutex_unlock(&server_audio_lock);
+}
 /* Reuse for graph-owned capture lanes and script PCM sources. */
 static bool server_audio_stream_format_ready(rr_audio_engine_t *engine,
                                               const char *id,
