@@ -155,6 +155,10 @@ static const char *rig_endpoint(rr_server_rig_t *radio, bool tx, char *buf, size
 /* Registry tombstones are guarded before any hot-plug capture callback
  * dereferences the rig identity, including legacy 16k callbacks. */
 static GMutex server_audio_lock;
+/* Reuse for graph-owned capture lanes and script PCM sources. */
+static bool server_audio_stream_format_ready(rr_audio_engine_t *engine,
+                                              const char *id,
+                                              const rr_pcm_stream_format_t *format);
 static GHashTable *server_audio_hosts;
 static GHashTable *server_audio_detached;
 static gint server_audio_stopping;
@@ -586,7 +590,7 @@ static bool graph_capture_start(void) {
          g_mutex_lock(&server_audio_lock);
          rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
          const bool disabled = !rr_server_rig_backend(radio);
-         const bool wired = disabled || (host && host->rx_hq && rr_audio_engine_add_stream_format(host->rx_hq, edge->stream_id, &fmt) &&
+         const bool wired = disabled || (host && host->rx_hq && server_audio_stream_format_ready(host->rx_hq, edge->stream_id, &fmt) &&
                             rr_audio_engine_route(host->rx_hq, edge->stream_id, edge->target_channel ? 'R' : 'L'));
          if (wired && host) {
             g_atomic_int_or(&host->graph_capture_mask, (gint)(1u << edge->target_channel));
@@ -1917,7 +1921,7 @@ bool rrserver_media_audio_start_rig(rr_server_rig_t *radio) {
             if (g_ascii_strcasecmp(edge->rig_uuid,rr_server_rig_id(radio))) continue;
             rr_server_audio_host_t *host=server_audio_host_get_locked(radio);
             const rr_pcm_stream_format_t fmt={.sample_rate_hz=card->rate,.channels=1,.format=RR_PCM_S16LE};
-            if (!host || !host->rx_hq || !rr_audio_engine_add_stream_format(host->rx_hq,edge->stream_id,&fmt) ||
+            if (!host || !host->rx_hq || !server_audio_stream_format_ready(host->rx_hq,edge->stream_id,&fmt) ||
                 !rr_audio_engine_route(host->rx_hq,edge->stream_id,edge->target_channel?'R':'L')) { ok=false; continue; }
             g_atomic_int_or(&host->graph_capture_mask,(gint)(1u<<edge->target_channel));
          }
