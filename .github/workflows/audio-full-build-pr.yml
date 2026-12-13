@@ -1,0 +1,51 @@
+name: One-off server DSP generation integration build
+on:
+  pull_request:
+    paths:
+      - 'rrserver/media.c'
+      - 'rrserver/audio.routing.c'
+      - 'rrserver/audio.routing.h'
+      - '.github/workflows/audio-full-build-pr.yml'
+permissions:
+  contents: read
+concurrency:
+  group: audio-full-server-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compile-server-and-linked-dsp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container: debian:trixie
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      DEB_BUILD_OPTIONS: parallel=2
+      RRPK_SOURCES_UPDATED: '1'
+      WITH_SSTV: 'no'
+    steps:
+      - name: Bootstrap build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git bash make coreutils udev debconf
+          printf 'APT::Get::Assume-Yes "true";\nAPT::Get::AllowUnauthenticated "false";\n' > /etc/apt/apt.conf.d/99rrpk-ci
+      - uses: actions/checkout@v5
+        with:
+          path: server-under-test
+          persist-credentials: false
+      - name: Fetch rrpk and dependencies
+        run: |
+          git clone --depth 1 --branch master https://github.com/PripyatAutomations/rrpk.git rrpk
+          cd rrpk
+          ./scripts/fetch-all.sh --with-server -j2
+          rm -rf src/rustyrig-rrserver
+          cp -a ../server-under-test src/rustyrig-rrserver
+          git -C src/rustyrig-rrserver rev-parse HEAD
+      - name: Install native build deps
+        run: cd rrpk && bash toolkit install-deps --with-server -j2
+      - name: Prepare disposable CI
+        run: cd rrpk && RRPK_CI_EPHEMERAL=1 bash scripts/ci-debian-install-env.sh
+      - name: Compile server and bound DSP execution generations
+        run: cd rrpk && ./packaging/build-debs.sh --with-server -j2
+      - name: Verify server binary
+        run: |
+          find rrpk/deb -maxdepth 1 -name 'rustyrig-server_*.deb' -print -quit | grep -q .
+          echo "PASS: server DSP executor and full native build"
