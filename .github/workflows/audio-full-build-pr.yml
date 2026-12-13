@@ -25,7 +25,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates git bash make coreutils udev debconf
-          printf 'APT::Get::Assume-Yes "true";\nAPT::Get::Allow::Unauthenticated "false";\n' > /etc/apt/apt.conf.d/99rrpk-ci
+          printf 'APT::Get::Assume-Yes "true";\nAPT::Get::AllowUnauthenticated "false";\n' > /etc/apt/apt.conf.d/99rrpk-ci
       - uses: actions/checkout@v5
         with:
           path: server-under-test
