@@ -42,7 +42,7 @@ static bool server_rate_publish_check(const rr_audio_graph_snapshot_t *compiled,
     * publish a newly inferred SRC unless its DSP is actually connected. */
    const rr_audio_graph_snapshot_t *prepared =
       rr_audio_graph_rate_transition_graph(transition);
-   return compiled && prepared == compiled && compiled->node_count &&
+   return compiled && prepared == compiled &&
           compiled->node_count <= RR_AUDIO_GRAPH_MAX_NODES;
 }
 static rr_ag_rate_transition_t *server_rate_prepare(const rr_audio_route_document_t *doc) {
