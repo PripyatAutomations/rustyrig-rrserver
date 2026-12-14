@@ -1022,3 +1022,19 @@ Normal client background panning is bounded to the occupied graph plus
 margin as well. Releasing the mouse restores the server canvas's normal
 occupied-content size. This prevents accidental drags hundreds of screens
 away while leaving room to arrange new blocks next to the graph.
+
+
+### Graph-only physical devices (December 2026 beta)
+
+The server no longer opens hardware from the legacy per-rig
+`audio.source`, `audio.sink`, `audio.capture-device`, or
+`audio.playback-device` defaults. First-boot import of these settings
+into automatically created sound-card blocks is retired. Existing saved
+SrvRouting graph device nodes and edges remain authoritative; add any
+new ALSA/Pulse physical source/sink as explicit graph devices.
+
+The non-hardware `src.pink`, `src.tone`, and `src.tone660`
+test generators remain available. Rig and network transports retain their
+codec/PTT permission checks independently of physical playback.
+Disconnecting all physical sink graph cables cannot open an implicit
+default speaker pipeline.
