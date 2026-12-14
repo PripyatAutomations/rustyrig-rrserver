@@ -110,46 +110,20 @@ bool rrserver_media_rx_requested(rr_server_rig_t *radio) {
    return false;
 }
 
-/* A saved physical sound-card graph supersedes implicit rig-owned
- * default sources and sinks. Legacy explicitly named pipelines are still
- * honored for operators who intentionally use custom fwdsp recipes. */
-static bool graph_owns_physical_audio(void) {
-   return rrserver_audio_routing_has_physical_cards();
-}
+/* Physical capture and playback belong solely to graph device blocks.
+ * Rig-local endpoint names survive only for synthetic, non-hardware PCM. */
 static const char *rig_endpoint(rr_server_rig_t *radio, bool tx, char *buf, size_t len) {
-   const char *alias = rr_rig_registry_alias(rig.rigs, radio);
+   if (!radio || tx || !buf || !len) return NULL;
+   const char *alias=rr_rig_registry_alias(rig.rigs,radio);
+   const char *source=rr_rig_config_get(alias,"audio.source");
    char graph_endpoint[256];
-   const bool imported = rrserver_audio_routing_endpoint_for_rig(rr_server_rig_id(radio),tx,graph_endpoint,sizeof(graph_endpoint));
-   const char *configured = imported ? graph_endpoint : rr_rig_config_get(alias, tx ? "audio.sink" : "audio.source");
-   char selected[256];
-   /* The patchbay's explicit device choice owns a distinct rig-local
-    * worker name. Never overwrite a shared legacy source such as src.pink. */
-   if (rrserver_audio_routing_device_for_rig(rr_server_rig_id(radio), !tx, selected, sizeof(selected))) {
-      snprintf(buf, len, "%s.%s", tx ? "sink" : "src", alias);
-      return buf;
-   }
-   if (configured && !g_ascii_strcasecmp(configured, "none")) {
+   if (rrserver_audio_routing_endpoint_for_rig(rr_server_rig_id(radio),
+                                               false,graph_endpoint,sizeof(graph_endpoint)))
+      source=graph_endpoint;
+   if (!source || (strcmp(source,"src.pink") && strcmp(source,"src.tone") &&
+                   strcmp(source,"src.tone660")))
       return NULL;
-   }
-   if (configured && *configured) {
-      /* Graph lookups use a stack buffer; never return its address.
-       * Copy either graph-owned or legacy endpoint into caller storage. */
-      if (!buf || !len || g_strlcpy(buf, configured, len) >= len) {
-         Log(LOG_WARN, "routing", "Rig %s: endpoint name exceeds destination buffer", alias ? alias : "(unknown)");
-         return NULL;
-      }
-      return buf;
-   }
-   /* Only implicit/generated endpoints are retired. An explicitly
-    * configured legacy fwdsp pipeline mode must remain usable while the
-    * operator migrates, even when other rigs use graph-owned cards. */
-   const char *mode = rr_rig_config_get(alias, "audio.pipeline-mode");
-   if (!mode || !*mode)
-      mode = cfg_get("audio.pipeline-mode");
-   if (graph_owns_physical_audio() && (!mode || g_ascii_strcasecmp(mode, "configured")))
-      return NULL;
-   snprintf(buf, len, "%s.%s", tx ? "sink" : "src", alias);
-   return buf;
+   return g_strlcpy(buf,source,len)<len ? buf : NULL;
 }
 
 /* Registry tombstones are guarded before any hot-plug capture callback
@@ -2176,288 +2150,8 @@ bool rrserver_media_audio_reload_devices(void) {
        captures_ok ? "ready" : "failed", graph_caps_ok ? "ready" : "failed", sinks_ok ? "ready" : "failed");
    return virtual_ok && rigs_ok && captures_ok && graph_caps_ok && sinks_ok;
 }
-/* First-boot import: each configured rig gets its own page and graph
- * endpoint references. Generated physical selections become standalone
- * sound-card nodes; named fwdsp recipes stay shared. A validated, activated
- * document is persisted once without overwriting any saved graph. */
-typedef struct {
-   rr_audio_route_document_t *doc;
-   unsigned migrated, failed, pages, imported;
-} physical_migration_t;
-/* Import each configured rig into its own page before attaching resources. */
-static bool provision_config_rig(rr_server_rig_t *radio, void *opaque) {
-   physical_migration_t *ctx=opaque;
-   if (!radio || !ctx || !ctx->doc) return false;
-   const char *alias=rr_rig_registry_alias(rig.rigs,radio);
-   const char *uuid=rr_server_rig_id(radio);
-   if (!alias || !uuid) {ctx->failed++; return false;}
-   unsigned page=1;
-   if (!rr_audio_route_document_provision_rig(ctx->doc,uuid,alias,&page)) {
-      ctx->failed++;
-      return false;
-   }
-   ctx->pages++;
-   rr_audio_route_rig_t *entry=rr_audio_route_document_ensure(ctx->doc,uuid);
-   if (!entry) {ctx->failed++; return false;}
-   const char *source=rr_rig_config_get(alias,"audio.source");
-   const char *sink=rr_rig_config_get(alias,"audio.sink");
-   if (source && *source) {
-      if (strlen(source)>=sizeof(entry->source_endpoint)) ctx->failed++;
-      else {
-         g_strlcpy(entry->source_endpoint,source,sizeof(entry->source_endpoint));
-         ctx->imported++;
-         if (g_str_has_prefix(source,"src.")) {
-            char block[128];
-            g_snprintf(block,sizeof(block),"%s.%s",alias,source);
-            if (!rr_audio_route_page_move(ctx->doc,block,page)) ctx->failed++;
-         }
-      }
-   }
-   if (sink && *sink) {
-      if (strlen(sink)>=sizeof(entry->sink_endpoint)) ctx->failed++;
-      else {
-         g_strlcpy(entry->sink_endpoint,sink,sizeof(entry->sink_endpoint));
-         ctx->imported++;
-         if (g_str_has_prefix(sink,"sink.")) {
-            char block[128];
-            g_snprintf(block,sizeof(block),"%s.%s",alias,sink);
-            if (!rr_audio_route_page_move(ctx->doc,block,page)) ctx->failed++;
-         }
-      }
-   }
-   return false;
-}
-static bool warn_imported_config_rig(rr_server_rig_t *radio, void *unused) {
-   (void)unused;
-   const char *alias=rr_rig_registry_alias(rig.rigs,radio);
-   const char *uuid=rr_server_rig_id(radio);
-   if (!alias || !uuid) return false;
-   for (unsigned direction=0;direction<2;++direction) {
-      const bool sink=direction!=0;
-      const char *key=sink ? "audio.sink" : "audio.source";
-      const char *configured=rr_rig_config_get(alias,key);
-      char endpoint[256];
-      if (configured && *configured && rrserver_audio_routing_endpoint_for_rig(uuid,sink,endpoint,sizeof(endpoint)))
-         Log(LOG_WARN,"routing","Rig %s: ignoring imported %s=%s from config; graph endpoint %s is authoritative",alias,key,configured,endpoint);
-   }
-   for (unsigned direction=0;direction<2;++direction) {
-      const bool capture=direction==0;
-      const bool wired=capture ? graph_capture_connected(uuid) : graph_playback_connected(uuid);
-      const char *key=capture ? "audio.capture-device" : "audio.playback-device";
-      const char *configured=rr_rig_config_get(alias,key);
-      if (wired && configured && *configured)
-         Log(LOG_WARN,"routing","Rig %s: ignoring imported %s=%s; graph sound-card wiring is authoritative",alias,key,configured);
-   }
-   return false;
-}
-static bool migrate_physical_rig(rr_server_rig_t *radio, void *opaque) {
-   physical_migration_t *ctx = opaque;
-   if (!radio || !ctx || !ctx->doc || !rr_server_rig_backend(radio) || !strcmp(rr_server_rig_backend(radio)->type->name, "bridge")) {
-      return false;
-   }
-   const char *alias = rr_rig_registry_alias(rig.rigs, radio);
-   const char *uuid = rr_server_rig_id(radio);
-   const char *mode = rr_rig_config_get(alias, "audio.pipeline-mode");
-   if (!mode || !*mode) {
-      mode = cfg_get("audio.pipeline-mode");
-   }
-   if (mode && g_ascii_strcasecmp(mode, "generated")) {
-      return false;
-   }
-   const char *backend = rr_rig_config_get(alias, "audio.device-backend");
-   if (!backend || !*backend) {
-      backend = cfg_get("audio.device-backend");
-   }
-   const gboolean alsa = backend && !g_ascii_strcasecmp(backend, "alsa");
-   const rrserver_audio_route_t state = rrserver_audio_routing_current_rig(uuid);
-   const unsigned rate = server_audio_rate(radio);
-   for (unsigned direction = 0; direction < 2; direction++) {
-      const gboolean capture = direction == 0;
-      char endpoint[128];
-      const char *configured = rig_endpoint(radio, !capture, endpoint, sizeof(endpoint));
-      if (!configured || (capture && !state.capture_to_rx) || (!capture && !state.tx_playback)) {
-         continue;
-      }
-      if (capture && (!strcmp(configured, "src.pink") || !strcmp(configured, "src.tone") || !strcmp(configured, "src.tone660"))) {
-         continue;
-      }
-      char chosen[256];
-      const char *device = rrserver_audio_routing_device_for_rig(uuid, capture, chosen, sizeof(chosen))
-                              ? chosen
-                              : rr_rig_config_get(alias, capture ? "audio.capture-device" : "audio.playback-device");
-      if (!device || !*device) {
-         device = "default";
-      }
-      if (!g_ascii_strcasecmp(device, "none")) {
-         continue;
-      }
-      char id[256];
-      if (alsa && !g_str_has_prefix(device, "alsa:") && !g_str_has_prefix(device, "alsa://")) {
-         g_snprintf(id, sizeof(id), "alsa:%s", device);
-      } else {
-         g_strlcpy(id, device, sizeof(id));
-      }
-      unsigned card = ctx->doc->capture_count;
-      if (capture) {
-         for (unsigned i = 0; i < ctx->doc->capture_count; i++) {
-            if (!strcmp(ctx->doc->captures[i].name, id) && ctx->doc->captures[i].channels) {
-               card = i;
-               break;
-            }
-         }
-      } else {
-         for (unsigned i = 0; i < ctx->doc->capture_count; i++) {
-            const rr_audio_route_capture_node_t *node = &ctx->doc->captures[i];
-            if (node->sink_ref && !strcmp(ctx->doc->sinks[node->sink_ref - 1].name, id)) {
-               card = i;
-               break;
-            }
-            if (node->name[0] && !strcmp(node->name, id) && !node->sink_ref) {
-               card = i;
-               break;
-            }
-         }
-      }
-      if (card == ctx->doc->capture_count) {
-         if (card >= RR_AUDIO_ROUTE_MAX_CAPTURES) {
-            ctx->failed++;
-            continue;
-         }
-         rr_audio_route_capture_node_t *node = &ctx->doc->captures[ctx->doc->capture_count++];
-         memset(node, 0, sizeof(*node));
-         node->x = capture ? 60. : 1230.;
-         node->y = 120. + card * 140.;
-      }
-      rr_audio_route_capture_node_t *node = &ctx->doc->captures[card];
-      if (capture) {
-         if (ctx->doc->capture_edge_count + 2 > RR_AUDIO_ROUTE_MAX_CAPTURE_EDGES) {
-            ctx->failed++;
-            continue;
-         }
-         g_strlcpy(node->name, id, sizeof(node->name));
-         if (!node->channels) {
-            node->channels = 2;
-            node->sample_rate_hz = rate;
-         }
-         const int side = rrserver_audio_routing_capture_channel(uuid);
-         for (unsigned j = 0; j < 2; j++) {
-            rr_audio_route_capture_edge_t *e = &ctx->doc->capture_edges[ctx->doc->capture_edge_count++];
-            memset(e, 0, sizeof(*e));
-            e->capture_index = card;
-            e->source_channel = side >= 0 ? (unsigned)side : j;
-            e->target_channel = j;
-            e->gain_percent = 100;
-            g_strlcpy(e->rig_uuid, uuid, sizeof(e->rig_uuid));
-         }
-      } else {
-         if (ctx->doc->sink_edge_count + 2 > RR_AUDIO_ROUTE_MAX_SINK_EDGES || (!node->sink_ref && ctx->doc->sink_count >= RR_AUDIO_ROUTE_MAX_SINKS)) {
-            ctx->failed++;
-            continue;
-         }
-         unsigned width = (unsigned)rr_rig_config_get_int(alias, "audio.playback-channels", 2);
-         unsigned left = (unsigned)rr_rig_config_get_int(alias, "audio.playback-left-channel", 0);
-         unsigned right = (unsigned)rr_rig_config_get_int(alias, "audio.playback-right-channel", 1);
-         if (width != 2 && width != 4 && width != 6 && width != 8) {
-            width = 2;
-         }
-         if (left >= width || right >= width) {
-            left = 0;
-            right = 1;
-         }
-         if (!node->sink_ref) {
-            unsigned si = ctx->doc->sink_count++;
-            rr_audio_route_sink_node_t *sink = &ctx->doc->sinks[si];
-            memset(sink, 0, sizeof(*sink));
-            g_strlcpy(sink->name, id, sizeof(sink->name));
-            sink->sample_rate_hz = rate;
-            sink->channels = width;
-            sink->x = node->x;
-            sink->y = node->y;
-            node->sink_ref = si + 1;
-         }
-         const unsigned si = node->sink_ref - 1;
-         if (ctx->doc->sinks[si].sample_rate_hz != rate || left >= ctx->doc->sinks[si].channels || right >= ctx->doc->sinks[si].channels) {
-            ctx->failed++;
-            continue;
-         }
-         for (unsigned j = 0; j < 2; j++) {
-            rr_audio_route_sink_edge_t *e = &ctx->doc->sink_edges[ctx->doc->sink_edge_count++];
-            memset(e, 0, sizeof(*e));
-            e->sink_index = si;
-            e->source_channel = j;
-            e->sink_channel = j ? right : left;
-            e->gain_percent = 100;
-            g_strlcpy(e->rig_uuid, uuid, sizeof(e->rig_uuid));
-         }
-      }
-      /* A shared card has one owner page; use the first connected rig.
-       * Later rigs reach it through the graph, not duplicated hardware. */
-      const rr_audio_route_capture_node_t *placed=&ctx->doc->captures[card];
-      const char *name=placed->name[0] ? placed->name :
-          placed->sink_ref ? ctx->doc->sinks[placed->sink_ref-1].name : NULL;
-      if (name) {
-         char block[320], backend_id[128];
-         g_snprintf(block,sizeof(block),"soundcard:%s",name);
-         g_snprintf(backend_id,sizeof(backend_id),"%s.backend",alias);
-         const unsigned page=rr_audio_route_page_of(ctx->doc,backend_id);
-         if (rr_audio_route_page_of(ctx->doc,block)==1 &&
-             !rr_audio_route_page_move(ctx->doc,block,page)) ctx->failed++;
-      }
-      ctx->migrated++;
-   }
-   return false;
-}
-static void migrate_physical_devices(rrserver_audio_load_result_t result) {
-   /* A legacy manual graph may have explicitly enabled physical rig
-    * routing too. Preserve those intentional routes; the migration only
-    * operates when there are no authoritative graph-owned sound cards. */
-   if (result==RR_SRV_AUDIO_ROUTE_SAVED) {
-      if (rig.rigs) rr_rig_registry_foreach(rig.rigs,warn_imported_config_rig,NULL);
-      return;
-   }
-   if (result!=RR_SRV_AUDIO_ROUTE_DEFAULT || !server_audio_use_engine || !rig.rigs) return;
-   if (!cfg_get_bool("core.dynamic-config",true)) {
-      Log(LOG_WARN,"routing","Config-to-graph import needs persistent core.dynamic-config=true; legacy file endpoints remain authoritative");
-      return;
-   }
-   /* An explicit file graph is authoritative. Never silently create a
-    * competing SQLite revision or rewrite an operator's manual layout. */
-   const char *file=cfg_get("audio.routing.file");
-   if (file && *file) return;
-   char *snapshot = rrserver_audio_routing_snapshot();
-   rr_audio_route_document_t *doc = g_new0(rr_audio_route_document_t, 1);
-   const bool valid = snapshot && rr_audio_route_document_parse(snapshot, doc, NULL, 0);
-   if (!valid || doc->capture_count || doc->sink_count) {
-      g_free(snapshot);
-      g_free(doc);
-      return;
-   }
-   physical_migration_t ctx = {.doc = doc};
-   rr_rig_registry_foreach(rig.rigs,provision_config_rig,&ctx);
-   if (!ctx.failed) rr_rig_registry_foreach(rig.rigs,migrate_physical_rig,&ctx);
-   if (!ctx.failed && ctx.pages) {
-      char error[256]={0};
-      char *text=rr_audio_route_document_format(doc);
-      bool accepted=text && rrserver_audio_routing_document_validate(text,error,sizeof(error));
-      /* Activate the already validated draft before making it permanent. */
-      if (accepted) accepted=rrserver_audio_routing_apply(text);
-      if (accepted) accepted=rrserver_audio_routing_import_save(text);
-      if (!accepted) {
-         (void)rrserver_audio_routing_apply(snapshot);
-         Log(LOG_WARN,"routing","Config graph import failed (%s); preserving original routing and legacy configuration",
-             error[0] ? error : "validation, persistence or activation");
-      } else {
-         Log(LOG_INFO,"routing","Imported %u rig pages, %u explicit fwdsp endpoints and %u physical routes; saved graph is authoritative",
-             ctx.pages,ctx.imported,ctx.migrated);
-         rr_rig_registry_foreach(rig.rigs,warn_imported_config_rig,NULL);
-      }
-      g_free(text);
-   } else if (ctx.failed) {
-      Log(LOG_WARN,"routing","Config graph import incomplete (%u failed); original graph and legacy settings preserved",ctx.failed);
-   }
-   g_free(snapshot);
-   g_free(doc);
-}
+/* Legacy config-to-graph import has been retired. New physical devices
+ * are created explicitly in SrvRouting; saved graph documents are retained. */
 void rrserver_media_audio_routing_init(void) {
    /* Beta graph-only routing: there is no supported direct-to-device
     * compatibility executor. All producers and sinks use published topology. */
@@ -2481,7 +2175,6 @@ void rrserver_media_audio_routing_init(void) {
           : automatic                        ? "automatic first-boot RX routing"
                                              : "manual first-boot RX routing");
    }
-   migrate_physical_devices(result);
 }
 
 bool rrserver_media_audio_init(void) {
