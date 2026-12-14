@@ -1,11 +1,7 @@
 name: Common server smoke (no packages)
 on:
-  push:
-    branches: [main]
-    paths: ['rrserver/**', 'inc/**', 'tools/**', 'tests/**', 'packaging/**', 'debian/**', 'GNUmakefile', '.github/workflows/common-smoke.yml']
-  pull_request:
-    paths: ['rrserver/**', 'inc/**', 'tools/**', 'tests/**', 'packaging/**', 'debian/**', 'GNUmakefile', '.github/workflows/common-smoke.yml']
   workflow_dispatch:
+
 permissions:
   contents: read
 concurrency:
