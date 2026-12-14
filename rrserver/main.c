@@ -104,6 +104,30 @@ bool restarting = 0;    // Are we restarting?
 time_t now = -1;        // time() at 1hz timer
 time_t started = -1;    // time() when started
 int auto_block_ptt = 0; // Auto block PTT at boot?
+/* The fwdsp reaper runs in the server main loop. A dead TX codec must
+ * inhibit new key-down and release any existing grant, but never call PTT
+ * or start another worker reentrantly from within the reaper callback. */
+static bool fwdsp_tx_failure_pending;
+static void rrserver_fwdsp_worker_failed(const char *identity, int status, void *unused) {
+   (void)unused;
+   if (!identity || dying) return;
+   /* Only a named four-character TX codec worker, never an RX decoder or
+    * unrelated DSP chain, can activate the global TX safety interlock. */
+   if (strlen(identity) == 7 && identity[4] == '.' && !strcmp(identity + 5, "tx")) {
+      fwdsp_tx_failure_pending = true;
+      Log(LOG_CRIT, "fwdsp", "TX codec worker %.7s exited unexpectedly (status=%d); hardware PTT release queued", identity, status);
+   } else {
+      Log(LOG_WARN, "fwdsp", "Isolated worker %s exited unexpectedly (status=%d)", identity, status);
+   }
+}
+static void rrserver_fwdsp_tx_fail_closed(void) {
+   if (!fwdsp_tx_failure_pending) return;
+   fwdsp_tx_failure_pending = false;
+   rr_ptt_set_blocked(true);
+   if (rr_ptt_set_all_off_reason("fwdsp-tx-worker-failure"))
+      Log(LOG_CRIT, "ptt", "TX worker failed; hardware PTT release pending or rejected; TX remains inhibited");
+}
+
 char *rig_name = NULL;
 
 // How often we will poll the backend in ms (default:1000)
@@ -1193,6 +1217,8 @@ int main(int argc, char **argv) {
    //   dds_init();
    Log(LOG_INFO, "core", "Initializing DSP worker manager");
    bool fwdsp_ready = !fwdsp_init();
+   if (fwdsp_ready)
+      fwdsp_set_worker_failure_callback(rrserver_fwdsp_worker_failed, NULL);
 
    if (!fwdsp_ready) {
       Log(LOG_CRIT, "fwdsp", "fwdsp manager failed to initialize; audio will be unavailable");
@@ -1350,6 +1376,7 @@ int main(int argc, char **argv) {
       bool serial_active = rrserver_serial_poll();
       (void)serial_active;
       fwdsp_reap_children();
+      rrserver_fwdsp_tx_fail_closed();
 #ifdef USE_MONGOOSE
       /* The legacy socket manager provides a bounded 10 ms wait. */
       mg_mgr_poll(&mg_mgr, 10);

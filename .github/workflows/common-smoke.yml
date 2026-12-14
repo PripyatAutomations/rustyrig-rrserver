@@ -21,6 +21,8 @@ jobs:
           persist-credentials: false
       - name: RTT logging severity and client-latency state
         run: sh rrserver/tests/test_ping_rtt_logging.sh
+      - name: Isolated TX codec worker failure releases and inhibits PTT
+        run: sh rrserver/tests/test_fwdsp_tx_failure.sh
       - name: Password policy and recovery input validation
         run: bash rrserver/tests/test_password_policy.sh
       - name: Local support-bundle regressions
