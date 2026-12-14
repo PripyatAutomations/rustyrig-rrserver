@@ -2458,7 +2458,9 @@ static void migrate_physical_devices(rrserver_audio_load_result_t result) {
    g_free(doc);
 }
 void rrserver_media_audio_routing_init(void) {
-   server_audio_use_engine = cfg_get_bool("audio.routing.use-engine", true);
+   /* Beta graph-only routing: there is no supported direct-to-device
+    * compatibility executor. All producers and sinks use published topology. */
+   server_audio_use_engine = true;
    rrserver_serial_modem_pcm_set_output(server_audio_modem_source, NULL);
    int selected = cfg_get_int("audio.device-rate", 48000);
    server_audio_default_rate = (selected == 44100 || selected == 48000) ? (unsigned)selected : 48000u;
