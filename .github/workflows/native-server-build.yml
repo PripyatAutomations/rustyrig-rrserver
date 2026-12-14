@@ -1,6 +1,11 @@
 name: Debian server integration (PR/manual)
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'rrserver/main.c'
+      - 'rrserver/ptt.c'
+      - '.github/workflows/native-server-build.yml'
 
 permissions:
   contents: read
