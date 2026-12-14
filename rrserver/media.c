@@ -1582,7 +1582,7 @@ static void server_audio_modem_source(const char *name, const char *rig_alias, c
    bool native_sink = false;
    g_mutex_lock(&server_audio_lock);
    rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
-   if (host) {
+   if (host && host->execution_bound) {
       char source[96];
       g_snprintf(source, sizeof(source), "modem.%s", name);
       if (to_network && host->transport_mix && rr_audio_engine_add_stream(host->transport_mix, source)) {
@@ -1646,7 +1646,7 @@ void rrserver_media_audio_script_source(const char *id, const char *rig_alias, c
    const rr_pcm_stream_format_t format = {rate, 1, RR_PCM_S16LE};
    g_mutex_lock(&server_audio_lock);
    rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
-   if (host) {
+   if (host && host->execution_bound) {
       if (network && host->transport_mix && server_audio_stream_format_ready(host->transport_mix, id, &format)) {
          rr_audio_engine_push_pcm(host->transport_mix, id, pcm, frames);
       }
