@@ -1350,7 +1350,7 @@ static void server_audio_rx_hq_output_epoch(const int16_t *stereo, size_t frames
    if (!host || !host->engine || !stereo || frames != host->hq_rate / 50u) {
       return;
    }
-   if (!host->execution_bound) return;
+   if (!host->execution_bound || !host->execution_route.capture_to_rx) return;
    /* Physical capture may be stereo, but both narrowband consumers must
     * receive the same mono RX stream, not one channel each. Downmix at
     * native clock, then the 16k bus performs its single SRC. */
@@ -1530,7 +1530,8 @@ static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *rad
  * this core tick. Holding the host lock also guards rig hot-removal. */
 static void server_native_host_pcm(const int16_t *pcm, size_t frames, void *userdata) {
    rr_server_audio_host_t *host = userdata;
-   if (!host || !host->radio || !host->rx_hq || !pcm || !frames || !rrserver_audio_routing_current_rig(rr_server_rig_id(host->radio)).capture_to_rx) {
+   if (!host || !host->radio || !host->rx_hq || !pcm || !frames ||
+       !host->execution_bound || !host->execution_route.capture_to_rx) {
       return;
    }
    server_audio_sync_rx_gains(host);
