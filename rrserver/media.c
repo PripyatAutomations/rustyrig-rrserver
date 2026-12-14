@@ -1806,7 +1806,6 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
        port.rate_hz != 16000) {
       return;
    }
-   char endpoint[128];
    /* Talker eligibility was verified before entering the transport
     * decoder's PCM output. The graph decides destinations, not PTT rights.
     * Codec processes are still started lazily by media_feed_rx. */
@@ -1817,7 +1816,6 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
    const bool play = rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_TRANSPORT, RR_AUDIO_ROUTE_SINK_PLAYBACK);
    const bool serial = rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_TRANSPORT, RR_AUDIO_ROUTE_SINK_AUX_PCM);
    const bool codec = rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_TRANSPORT, RR_AUDIO_ROUTE_SINK_TRANSPORT);
-   const char *sink = play ? rig_endpoint(radio, true, endpoint, sizeof(endpoint)) : NULL;
    size_t slot = channel - media_channels;
    const time_t now = time(NULL);
    if (!rig_tx_pcm_seen[slot] || now < rig_tx_pcm_seen[slot] || now - rig_tx_pcm_seen[slot] >= 60) {
@@ -1828,34 +1826,21 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
           codec ? "wired" : "disconnected");
    }
    bool sent = false;
-   bool native = false;
-   bool graph_output = false;
    if (play && server_audio_use_engine) {
       g_mutex_lock(&server_audio_lock);
       rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
-      if (host && host->tx_native) {
-         native = true;
-         graph_output = host->graph_playback;
-         bool ready = graph_output;
-         if (!graph_output) {
-            g_mutex_lock(&host->sink_lock);
-            if (host->sink_fd < 0 && !host->native_tx) {
-               host->sink_fd = fwdsp_processor_dup_input(host->tx_endpoint);
-            }
-            ready = host->native_tx != NULL || host->sink_fd >= 0;
-            g_mutex_unlock(&host->sink_lock);
-         }
-         if (ready) {
-            sent = rr_audio_engine_push(host->tx_hq, "rig.tx.16", samples, len / sizeof(int16_t));
-         }
+      if (host && host->execution_bound && host->tx_native &&
+          host->execution_route.playback_to_device && host->tx_hq) {
+         sent = rr_audio_engine_push(host->tx_hq, "rig.tx.16",
+                                     samples, len / sizeof(int16_t));
       }
       g_mutex_unlock(&server_audio_lock);
    }
-   if ((sink || graph_output) && !(native ? sent : fwdsp_processor_write(sink, samples, len)) &&
+   if (play && !sent &&
        (rig_tx_write_warned[slot] == 0 || now < rig_tx_write_warned[slot] || now - rig_tx_write_warned[slot] >= 5)) {
       rig_tx_write_warned[slot] = now;
       char description[512];
-      Log(LOG_WARN, "pcm.hub", "Unable to feed decoded talker PCM to %s (%s)", graph_output ? "graph playback" : sink,
+      Log(LOG_WARN, "pcm.hub", "Unable to feed decoded talker PCM to graph playback (%s)",
           media_chan_description(channel, cfg_get("station.name"), description, sizeof(description)));
    }
    if (serial) {
@@ -1869,9 +1854,9 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
          }
          g_mutex_unlock(&server_audio_lock);
       }
-      if (source && !mixed) {
-         rrserver_serial_rx_pcm(radio, source, len);
-      }
+      /* No direct serial dispatch fallback: only the committed auxiliary
+       * mixer may deliver the transport's PCM to serial/modem consumers. */
+      (void)mixed;
    }
    /* A single transport block exposes the same encoder/decoder workers.
     * The existing subscribed/recorded channel fan-out is authoritative. */
