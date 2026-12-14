@@ -555,14 +555,12 @@ bool rrserver_audio_routing_document_validate(const char *text, char *error, siz
       }
    }
    if (valid) {
-      /* Validate the real shared host topology when it fits the bounded
-       * graph snapshot. A large historical rig inventory retains per-rig
-       * validation until the executable host graph grows its capacity. */
-      if (doc->rig_count && doc->rig_count <= RR_AUDIO_GRAPH_MAX_NODES / 10u) {
-         rr_audio_graph_t *combined = rr_audio_route_document_pcm_graph(doc, 48000);
-         valid = combined != NULL;
-         rr_audio_graph_free(combined);
-      }
+      /* Never accept topology that cannot execute as one committed graph. */
+      rr_audio_graph_t *combined = rr_audio_route_document_pcm_graph(doc, 48000);
+      valid = combined != NULL;
+      rr_audio_graph_free(combined);
+      if (!valid && error && error_size)
+         g_strlcpy(error, "PCM graph exceeds executable capacity or has invalid connections", error_size);
       for (unsigned i = 0; valid && i <= doc->rig_count; i++) {
          const rr_audio_route_state_t *state = i ? &doc->rigs[i - 1].state : &doc->defaults;
          rr_audio_graph_t *graph = rr_audio_route_fabric_create(state);
@@ -605,12 +603,9 @@ bool rrserver_audio_routing_apply(const char *text) {
       g_free(next);
       return false;
    }
-   /* Prepare both native detector DSP and a fully checked PCM graph
-    * before publication. Large inventories retain the older per-rig
-    * routing validation until the bounded graph can represent them. */
-   const bool bounded = next->rig_count <= RR_AUDIO_GRAPH_MAX_NODES / 10u;
-   rr_ag_rate_transition_t *prepared = bounded ? server_rate_prepare(next) : NULL;
-   if (bounded && !prepared) {
+   /* No beta compatibility route: reject a graph we cannot prepare. */
+   rr_ag_rate_transition_t *prepared = server_rate_prepare(next);
+   if (!prepared) {
       Log(LOG_WARN, "audio.graph.rate",
           "Rejected server graph: PCM rate preparation failed; active graph preserved");
       g_free(next);
@@ -626,7 +621,7 @@ bool rrserver_audio_routing_apply(const char *text) {
    rrserver_media_audio_route_epoch_begin();
 #endif
    g_mutex_lock(&route_lock);
-   if (prepared && !rr_audio_graph_rate_transition_publish(prepared,
+   if (!rr_audio_graph_rate_transition_publish(prepared,
                                       server_rate_publish_check, NULL)) {
       g_mutex_unlock(&route_lock);
 #ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
