@@ -1967,11 +1967,19 @@ static bool start_rig_audio(rr_server_rig_t *radio, void *user) {
    if (synthetic_rx && generated) {
       Log(LOG_INFO, "audio.device", "Rig %s: synthetic endpoint %s uses its own 16 kHz pipeline (no sound server required)", alias, rx);
    }
-   bool source_ok = !rx || graph_capture ||
-                    (synthetic_rx                    ? fwdsp_audio_capture_start(rx, NULL, rrserver_rig_rx_pcm, radio)
-                     : custom_pipeline || !generated ? fwdsp_audio_capture_start(rx, NULL, rrserver_rig_rx_pcm, radio)
-                                                     : true);
-   bool sink_ok = !tx || graph_playback || (custom_pipeline || !generated ? fwdsp_audio_playback_start(tx, NULL) : true);
+   /* Beta graph-only hardware: a rig's configured default RX/TX device is
+    * not permission to spawn a sound-card pipeline. Physical capture and
+    * playback are owned by explicit SrvRouting sound-device blocks.
+    * Synthetic generators remain ordinary named PCM producers. */
+   const bool source_ok = !synthetic_rx ||
+      fwdsp_audio_capture_start(rx, NULL, rrserver_rig_rx_pcm, radio);
+   const bool sink_ok = true;
+   if (rx && !synthetic_rx && !graph_capture)
+      Log(LOG_DEBUG, "audio.device",
+          "Rig %s default capture %s ignored: add a graph sound-device block", alias, rx);
+   if (tx && !graph_playback)
+      Log(LOG_DEBUG, "audio.device",
+          "Rig %s default playback %s ignored: add a graph sound-device block", alias, tx);
    if (graph_playback && sink_ok && generated && server_audio_use_engine) {
       g_mutex_lock(&server_audio_lock);
       rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
@@ -1983,7 +1991,7 @@ static bool start_rig_audio(rr_server_rig_t *radio, void *user) {
          host->playback_left_channel = (unsigned)requested_left;
          host->playback_right_channel = (unsigned)requested_right;
          g_mutex_unlock(&host->sink_lock);
-         g_strlcpy(host->tx_endpoint, (tx && !graph_playback) ? tx : "", sizeof(host->tx_endpoint));
+         host->tx_endpoint[0] = 0;
          /* A graph card owns the physical clock and external fwdsp worker. */
          rr_audio_engine_set_idle_output(host->tx_hq, !graph_playback);
          if (!graph_playback && !host->native_tx) {
@@ -2000,8 +2008,8 @@ static bool start_rig_audio(rr_server_rig_t *radio, void *user) {
       g_mutex_lock(&server_audio_lock);
       rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
       if (host) {
-         g_strlcpy(host->rx_endpoint, (rx && (custom_pipeline || synthetic_rx)) ? rx : "", sizeof(host->rx_endpoint));
-         g_strlcpy(host->tx_endpoint, (tx && custom_pipeline && !graph_playback) ? tx : "", sizeof(host->tx_endpoint));
+         g_strlcpy(host->rx_endpoint, synthetic_rx ? rx : "", sizeof(host->rx_endpoint));
+         host->tx_endpoint[0] = 0;
          host->capture_side = capture_side;
          g_strlcpy(host->capture_device, generated ? (capture_device && *capture_device ? capture_device : "default") : "legacy", sizeof(host->capture_device));
          g_strlcpy(host->playback_device, generated ? (playback_device && *playback_device ? playback_device : "default") : "legacy",
