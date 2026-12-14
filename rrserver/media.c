@@ -1579,7 +1579,7 @@ static void server_audio_modem_source(const char *name, const char *rig_alias, c
    if (whos_talking() && rig.ptt_rig == radio) {
       return;
    }
-   bool native_sink = false, legacy_sink = false;
+   bool native_sink = false;
    g_mutex_lock(&server_audio_lock);
    rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
    if (host) {
@@ -1589,8 +1589,7 @@ static void server_audio_modem_source(const char *name, const char *rig_alias, c
          rr_audio_engine_push(host->transport_mix, source, pcm, bytes / sizeof(int16_t));
       }
       native_sink = to_playback && host->tx_native;
-      legacy_sink = to_playback && !host->tx_native && !strcmp(host->playback_device, "legacy");
-      /* Normal 16k PCM producer -> HQ playback engine. Its existing
+       /* Normal 16k PCM producer -> HQ playback engine. Its existing
        * per-producer FIR converts once and its HQ device is the only sink.
        * Never write unconverted 16k samples to a native-rate fwdsp input. */
       if (native_sink && host->tx_hq &&
@@ -1599,17 +1598,7 @@ static void server_audio_modem_source(const char *name, const char *rig_alias, c
       }
    }
    g_mutex_unlock(&server_audio_lock);
-   /* Legacy playback workers accept the same 16k mono PCM as talkback.
-    * Route to the existing fwdsp sink instead of mixing into an unattached
-    * HQ engine. The endpoint never asserts PTT. */
-   if (legacy_sink) {
-      char endpoint[128];
-      const char *sink = rig_endpoint(radio, true, endpoint, sizeof(endpoint));
-      if (sink) {
-         fwdsp_processor_write(sink, pcm, bytes);
-      }
-   }
-}
+ }
 /* RX-only worker adapters use the same source graph as modem PCM.
  * This neither owns a transmitter nor attempts a CAT/PTT operation. */
 void rrserver_media_audio_source_16k(const char *name, const char *rig_alias, const void *pcm, size_t bytes) {
@@ -1655,7 +1644,6 @@ void rrserver_media_audio_script_source(const char *id, const char *rig_alias, c
       return;
    }
    const rr_pcm_stream_format_t format = {rate, 1, RR_PCM_S16LE};
-   bool legacy_sink = false;
    g_mutex_lock(&server_audio_lock);
    rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
    if (host) {
@@ -1665,17 +1653,9 @@ void rrserver_media_audio_script_source(const char *id, const char *rig_alias, c
       if (playback && host->tx_hq && host->tx_native && server_audio_stream_format_ready(host->tx_hq, id, &format)) {
          rr_audio_engine_push_pcm(host->tx_hq, id, pcm, frames);
       }
-      legacy_sink = playback && !host->tx_native && rate == 16000 && !strcmp(host->playback_device, "legacy");
-   }
+    }
    g_mutex_unlock(&server_audio_lock);
-   if (legacy_sink) {
-      char endpoint[128];
-      const char *sink = rig_endpoint(radio, true, endpoint, sizeof(endpoint));
-      if (sink) {
-         fwdsp_processor_write(sink, pcm, frames * sizeof(int16_t));
-      }
-   }
-}
+ }
 /* Keep the branch gains coherent for both native HQ capture and the
  * legacy 16 kHz RX callback. Both sources converge on the 16 kHz mixer. */
 static void server_audio_sync_rx_gains(rr_server_audio_host_t *host) {
