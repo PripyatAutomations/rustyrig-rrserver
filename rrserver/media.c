@@ -1921,12 +1921,6 @@ static bool start_rig_audio(rr_server_rig_t *radio, void *user) {
    const bool generated = (requested_generated || alsa_backend || device_override || layout_override || graph_playback ||
                            graph_capture_connected(rr_server_rig_id(radio)) || rrserver_audio_routing_capture_channel(rr_server_rig_id(radio)) >= 0) &&
                           server_audio_use_engine;
-   if (requested_generated && !server_audio_use_engine) {
-      Log(LOG_WARN, "routing",
-          "Rig %s: generated HQ Pulse/PipeWire pipeline "
-          "requires audio.routing.use-engine=true; using legacy endpoints",
-          alias);
-   }
    const unsigned rate = server_audio_rate(radio);
    char captured_device[256], played_device[256];
    const char *capture_device = rrserver_audio_routing_device_for_rig(rr_server_rig_id(radio), true, captured_device, sizeof(captured_device))
@@ -1959,7 +1953,6 @@ static bool start_rig_audio(rr_server_rig_t *radio, void *user) {
     * capture recipe or send their PCM to the HQ callback. This is
     * independent of generated playback and the server audio engine. */
    const bool graph_capture = generated && graph_capture_connected(rr_server_rig_id(radio));
-   const bool custom_pipeline = mode && !g_ascii_strcasecmp(mode, "configured");
    /* Generated hardware is graph-owned; only sound-card blocks call
     * rr_audio_host_endpoint_new(). A rig is a PCM consumer/producer, never
     * the proprietor of an ALSA or PipeWire device. */
@@ -2018,12 +2011,12 @@ static bool start_rig_audio(rr_server_rig_t *radio, void *user) {
       g_mutex_unlock(&server_audio_lock);
    }
 
-   Log(source_ok && sink_ok ? LOG_INFO : LOG_WARN, "audio.device",
-       "Rig %s PCM endpoints: RX=%s (%s), TX=%s (%s)", alias,
-       graph_capture ? "SrvRouting" : rx ? rx : "none",
-       graph_capture ? "graph-wired" : !rx ? "unwired" : source_ok ? "ready" : "unavailable",
-       graph_playback ? "SrvRouting" : tx ? tx : "none",
-       graph_playback ? "graph-wired" : !tx ? "unwired" : sink_ok ? "ready" : "unavailable");
+   Log(source_ok ? LOG_INFO : LOG_WARN, "audio.device",
+       "Rig %s PCM: RX=%s (%s), TX=%s (%s)", alias,
+       graph_capture ? "SrvRouting" : synthetic_rx ? rx : "none",
+       graph_capture ? "graph-wired" : synthetic_rx ? (source_ok ? "ready" : "failed") : "unwired",
+       graph_playback ? "SrvRouting" : "none",
+       graph_playback ? "graph-wired" : "unwired");
 
    return !source_ok || !sink_ok;
 }
