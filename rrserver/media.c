@@ -377,7 +377,7 @@ static bool server_audio_bind_fixed_dsp(rr_server_audio_host_t *host,
        playback.source.sample_rate_hz != 16000 ||
        playback.mixer_rate_hz != host->hq_rate || !playback.resampling)
       return false;
-   if (!graph) return true; /* Legacy large-inventory fallback. */
+   if (!graph) return false; /* No executable graph, no PCM binding. */
    const rr_audio_graph_snapshot_t *snapshot =
       rr_audio_graph_rate_transition_graph(graph);
    if (!snapshot || snapshot->node_count > RR_AUDIO_GRAPH_MAX_NODES)
