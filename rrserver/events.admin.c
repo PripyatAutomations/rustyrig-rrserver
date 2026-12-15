@@ -3643,7 +3643,7 @@ static bool rr_server_audio_rig_live_status(rr_server_rig_t *radio, void *userda
    const char *playback = !playback_present ? "unwired" : playback_ready ? "ready" : playback_failed ? "failed" : "opening";
    char state[40];
    rr_backend_t *backend = rr_server_rig_backend(radio);
-   const char *connection = !backend || !rr_rig_config_get_bool(rr_server_rig_alias(radio), "enabled", true) ?
+   const char *connection = !backend || !rr_rig_config_get_bool(rr_rig_registry_alias(rig.rigs, radio), "enabled", true) ?
        "disconnected" : backend->worker ? rr_backend_worker_connection_state(backend) : "connected";
    g_snprintf(state, sizeof(state), "%s/%s/%s", capture, playback, connection);
    if (!g_strcmp0(g_hash_table_lookup(ctx->viewer->last_rigs, id), state))
