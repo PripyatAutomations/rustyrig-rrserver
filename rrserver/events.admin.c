@@ -1459,7 +1459,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
          case 7: ok = !strcmp(v, "alsa") || !strcmp(v, "pulse"); break;
          case 8: ok = !strcmp(v, "44100") || !strcmp(v, "48000"); break;
          case 9: ok = !strcmp(v, "generated") || !strcmp(v, "configured"); break;
-         case 10: ok = strlen(v) <= 128 && !strpbrk(v, " \\t\\r\\n"); break;
+         case 10: ok = strlen(v) <= 128 && !strpbrk(v, " \t\r\n"); break;
          default: ok = false; break;
          }
          if (!ok) break;
