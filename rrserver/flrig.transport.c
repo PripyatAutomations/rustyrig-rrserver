@@ -24,6 +24,9 @@ bool rr_flrig_transport_call(rr_flrig_transport_t *t, const char *method,
       return false;
    }
    GSocketClient *client = g_socket_client_new();
+   /* CAT must connect to the configured rig endpoint directly, never
+    * inherit a desktop SOCKS/HTTP proxy environment. */
+   g_socket_client_set_enable_proxy(client, FALSE);
    g_socket_client_set_timeout(client, MAX(1u, (t->timeout_ms + 999u) / 1000u));
    GError *gerr = NULL;
    GSocketConnection *conn = g_socket_client_connect_to_host(client, t->host, t->port,
