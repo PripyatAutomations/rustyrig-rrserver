@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Compile/run codec tests without rrserver or a radio attached.
+# Compile/run XML parser and shared request-writer tests without a radio.
 set -eu
 cd "$(dirname "$0")/../.."
 cc="${CC:-cc}"
