@@ -641,6 +641,11 @@ static void route_request(const char *event, const void *data, size_t length, rr
          return;
       }
       /* Route toward any reachable target. Only the destination may apply remote-admin.next-hop-only to the authenticated origin. */
+      if (!strcmp(dict_get(io->message, "talk.action", ""), "audio-routing-get")) {
+         Log(LOG_INFO, "relay.admin",
+             "SrvRouting request forwarding: destination=%s via=%s user=%s",
+             dest, rrserver_links_route(dest), client->user->name);
+      }
       struct relay_client *origin = rr_relay_client_for(client, true);
       dict *request = origin ? dict_clone(io->message) : NULL;
 
