@@ -72,7 +72,6 @@ def set_vfo(which, hz):
 for which in ("A", "B"):
     register("rig.set_vfo" + which, lambda hz, which=which: set_vfo(which, hz))
     register("rig.set_verify_vfo" + which, lambda hz, which=which: set_vfo(which, hz))
-    register("rig.set_mode" + which, lambda name, which=which: set_mode(which, name) if False else 0)
 
 def set_mode(which, name):
     if name not in modes:
@@ -93,8 +92,11 @@ register("rig.set_split", lambda on: radio.__setitem__("split", int(on)) or 0)
 register("rig.set_verify_split", lambda on: radio.__setitem__("split", int(on)) or 0)
 register("rig.set_verify_power", lambda watts: radio.__setitem__("power", int(watts)) or 0)
 register("rig.set_verify_volume", lambda volume: radio.__setitem__("volume", int(volume)) or 0)
-register("rig.swap", lambda: (radio.__setitem__("vfoA", radio["vfoB"]),
-                              radio.__setitem__("vfoB", radio["vfoA"])) or 0)
+def swap():
+    radio["vfoA"], radio["vfoB"] = radio["vfoB"], radio["vfoA"]
+    radio["modeA"], radio["modeB"] = radio["modeB"], radio["modeA"]
+    return 0
+register("rig.swap", swap)
 
 # Non-production fault injection is deliberately under test.* only.
 server.register_function(lambda enabled: radio.__setitem__("disable_b", int(enabled)) or 0,
