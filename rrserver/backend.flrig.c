@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Native flrig XML-RPC CAT backend: flrig owns the serial rig, not rigctld.
+ * All I/O is serialized by rrserver's existing per-rig backend worker.
+ * TX is separately opt-in; failed reads latch a TX inhibit. */
+#include <rrserver/backend.h>
+#include <rrserver/rig.properties.h>
+#include <rrserver/backend.worker.h>
+#include <librrprotocol/rrprotocol.h>
+#include <librustyaxe/core.h>
+#include "flrig.transport.h"
+#include <glib.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <math.h>
+#include <errno.h>
+
+typedef struct {
+   rr_flrig_transport_t http;
+   rr_vfo_data_t state[MAX_VFOS];
+   bool known[MAX_VFOS], supported[MAX_VFOS];
+   bool ptt_known, ptt, tx_inhibit, connected;
+   char *model;
+   guint failed_polls;
+} flrig_t;
+
+static flrig_t *fl(rr_backend_t *b) { return rr_backend_instance_data(b); }
+static bool idx(rr_server_vfo_t *v, rr_vfo_t *n) {
+   return v && rr_server_vfo_native_index(v, n) &&
+          (*n == VFO_A || *n == VFO_B);
+}
+static const char *suffix(rr_vfo_t n) { return n == VFO_A ? "A" : "B"; }
+
+static bool rpc(rr_backend_t *b, const char *method,
+                const rr_flrig_xml_value_t *args, size_t count,
+                rr_flrig_xml_value_t *result) {
+   flrig_t *s = fl(b);
+   if (!s) return false;
+   char *error = NULL;
+   bool ok = rr_flrig_transport_call(&s->http, method, args, count, result, &error);
+   if (!ok) {
+      if (s->connected || !s->failed_polls)
+         rr_backend_log(b, LOG_WARN, "backend.flrig", "%s: %s: %s",
+                         rr_backend_instance_alias(b), method,
+                         error ? error : "XML-RPC failed");
+      s->connected = false;
+      s->ptt_known = false;
+      s->tx_inhibit = true;
+   } else {
+      s->connected = true;
+   }
+   g_free(error);
+   return ok;
+}
+static bool call_text(rr_backend_t *b, const char *method, char **output) {
+   rr_flrig_xml_value_t result = {0};
+   if (!rpc(b, method, NULL, 0, &result)) return false;
+   bool ok = false;
+   if (result.type == RR_FLRIG_XML_STRING && result.text) {
+      *output = g_strdup(result.text);
+      ok = true;
+   }
+   rr_flrig_xml_value_clear(&result);
+   return ok;
+}
+static bool call_int(rr_backend_t *b, const char *method, long long *n) {
+   rr_flrig_xml_value_t result = {0};
+   if (!rpc(b, method, NULL, 0, &result)) return false;
+   bool ok = result.type == RR_FLRIG_XML_INT;
+   if (ok) *n = result.integer;
+   rr_flrig_xml_value_clear(&result);
+   return ok;
+}
+static bool set_value(rr_backend_t *b, const char *method,
+                      rr_flrig_xml_value_t arg) {
+   rr_flrig_xml_value_t response = {0};
+   bool ok = rpc(b, method, &arg, 1, &response);
+   rr_flrig_xml_value_clear(&response);
+   return ok;
+}
+static rr_mode_t decode_mode(const char *name) {
+   if (!name) return MODE_NONE;
+   if (!strcasecmp(name, "CW") || !strcasecmp(name, "CWR")) return MODE_CW;
+   if (!strcasecmp(name, "LSB")) return MODE_LSB;
+   if (!strcasecmp(name, "USB")) return MODE_USB;
+   if (!strcasecmp(name, "AM")) return MODE_AM;
+   if (!strcasecmp(name, "FM") || !strcasecmp(name, "FMN")) return MODE_FM;
+   if (!strcasecmp(name, "USB-D") || !strcasecmp(name, "DATA-U") ||
+       !strcasecmp(name, "PKTUSB") || !strcasecmp(name, "DIGU"))
+      return MODE_DU;
+   if (!strcasecmp(name, "LSB-D") || !strcasecmp(name, "DATA-L") ||
+       !strcasecmp(name, "PKTLSB") || !strcasecmp(name, "DIGL"))
+      return MODE_DL;
+   return MODE_NONE;
+}
+static const char *encode_mode(rr_mode_t mode) {
+   switch (mode) {
+      case MODE_CW: return "CW";
+      case MODE_LSB: case MODE_ML: return "LSB";
+      case MODE_USB: case MODE_MU: return "USB";
+      case MODE_AM: return "AM";
+      case MODE_FM: case MODE_MFM: case MODE_DFM: return "FM";
+      case MODE_DU: return "USB-D";
+      case MODE_DL: return "LSB-D";
+      default: return NULL;
+   }
+}
+static bool create(rr_backend_t *b) {
+   flrig_t *s = g_new0(flrig_t, 1);
+   const char *host = rr_backend_config_get(b, "flrig.host");
+   s->http.host = g_strdup(host && *host ? host : "127.0.0.1");
+   int port = rr_backend_config_get_int(b, "flrig.port", 12345);
+   int timeout = rr_backend_config_get_int(b, "flrig.timeout-ms", 2000);
+   if (port < 1 || port > 65535 || timeout < 100 || timeout > 30000 ||
+       strchr(s->http.host, '/') || strchr(s->http.host, '@')) {
+      g_free(s->http.host);
+      g_free(s);
+      return true;
+   }
+   s->http.port = (uint16_t)port;
+   s->http.timeout_ms = (unsigned)timeout;
+   s->http.codec = rr_flrig_xml_codec();
+   s->supported[VFO_A] = s->supported[VFO_B] = true;
+   s->tx_inhibit = true;
+   rr_backend_instance_set_data(b, s);
+   rr_backend_log(b, LOG_INFO, "backend.flrig",
+                  "%s: flrig XML-RPC %s:%u (%s XML), TX initially inhibited",
+                  rr_backend_instance_alias(b), s->http.host, s->http.port,
+                  s->http.codec->name);
+   return false;
+}
+static void destroy(rr_backend_t *b) {
+   flrig_t *s = fl(b);
+   if (!s) return;
+   /* On orderly shutdown, only request OFF; never allow shutdown to key up. */
+   rr_flrig_xml_value_t response = {0};
+   rr_flrig_xml_value_t arg = {.type = RR_FLRIG_XML_INT, .integer = 0};
+   if (!rr_flrig_transport_call(&s->http, "rig.set_ptt", &arg, 1, &response, NULL))
+      rr_backend_log(b, LOG_WARN, "backend.flrig",
+                     "%s: PTT release unconfirmed at shutdown",
+                     rr_backend_instance_alias(b));
+   rr_flrig_xml_value_clear(&response);
+   g_free(s->http.host);
+   g_free(s->model);
+   g_free(s);
+   rr_backend_instance_set_data(b, NULL);
+}
+static bool supported(rr_backend_t *b, rr_server_vfo_t *v) {
+   rr_vfo_t n;
+   flrig_t *s = fl(b);
+   return s && idx(v, &n) && s->supported[n];
+}
+static rr_vfo_data_t *poll_state(rr_backend_t *b, rr_server_vfo_t *v) {
+   flrig_t *s = fl(b);
+   rr_vfo_t n;
+   if (!s || !idx(v, &n) || !s->supported[n]) return NULL;
+   char method[40], *frequency = NULL, *mode_name = NULL;
+   g_snprintf(method, sizeof(method), "rig.get_vfo%s", suffix(n));
+   bool ok = call_text(b, method, &frequency);
+   if (!ok) goto failed;
+   g_snprintf(method, sizeof(method), "rig.get_mode%s", suffix(n));
+   ok = call_text(b, method, &mode_name);
+   if (!ok) goto failed;
+   char *end = NULL;
+   errno = 0;
+   long long hz = g_ascii_strtoll(frequency, &end, 10);
+   rr_mode_t mode = decode_mode(mode_name);
+   if (end == frequency || *end || errno || hz <= 0 || hz > INT32_MAX ||
+       mode == MODE_NONE) goto failed;
+   rr_vfo_data_t *state = g_new0(rr_vfo_data_t, 1);
+   state->id = n;
+   state->freq = (int)hz;
+   state->mode = mode;
+   state->width = s->state[n].width;
+   s->known[n] = true;
+   s->state[n] = *state;
+   s->failed_polls = 0;
+   dict_value_t freq_obs = {.l = (long)hz};
+   rr_backend_property_observe(b, v, RR_PROP_VFO_FREQUENCY, VAL_LONG, &freq_obs);
+   dict_value_t mode_obs = {.s = (char *)vfo_mode_name(mode)};
+   rr_backend_property_observe(b, v, RR_PROP_VFO_MODE, VAL_STR, &mode_obs);
+   g_free(frequency);
+   g_free(mode_name);
+   return state;
+failed:
+   s->failed_polls++;
+   s->known[n] = false;
+   s->tx_inhibit = true;
+   rr_backend_property_unavailable(b, v, RR_PROP_VFO_FREQUENCY);
+   rr_backend_property_unavailable(b, v, RR_PROP_VFO_MODE);
+   g_free(frequency);
+   g_free(mode_name);
+   return NULL;
+}
+static bool ptt_read(rr_backend_t *b, bool *on) {
+   flrig_t *s = fl(b);
+   long long n = -1;
+   if (!s || !call_int(b, "rig.get_ptt", &n) || (n != 0 && n != 1)) {
+      if (s) { s->ptt_known = false; s->tx_inhibit = true; }
+      return false;
+   }
+   s->ptt_known = true;
+   s->ptt = n != 0;
+   *on = s->ptt;
+   return true;
+}
+static bool ptt_get(rr_backend_t *b, rr_server_vfo_t *v) {
+   (void)v;
+   flrig_t *s = fl(b);
+   bool state = true;
+   return !s || !ptt_read(b, &state) || state;
+}
+static bool ptt_set(rr_backend_t *b, rr_server_vfo_t *v, bool on) {
+   flrig_t *s = fl(b);
+   rr_vfo_t n;
+   if (!s || !idx(v, &n)) return true;
+   if (on) {
+      bool currently_on = true;
+      if (!rr_backend_config_get_bool(b, "flrig.tx-enabled", false) ||
+          s->tx_inhibit || !ptt_read(b, &currently_on) || currently_on)
+         return true;
+   }
+   rr_flrig_xml_value_t arg = {.type = RR_FLRIG_XML_INT, .integer = on ? 1 : 0};
+   if (!set_value(b, "rig.set_ptt", arg)) return true;
+   bool observed = true;
+   if (!ptt_read(b, &observed) || observed != on) {
+      s->tx_inhibit = true;
+      return true;
+   }
+   if (!on) s->tx_inhibit = false; /* Verified OFF releases the latch. */
+   return false;
+}
+static int cw_check(rr_backend_t *b, rr_server_vfo_t *v, bool starting) {
+   flrig_t *s = fl(b);
+   rr_vfo_t n;
+   if (!s || !idx(v, &n) || !s->known[n] || s->tx_inhibit ||
+       !rr_backend_config_get_bool(b, "flrig.tx-enabled", false))
+      return -1;
+   return s->state[n].mode == MODE_CW ? 1 : 0;
+}
+static bool frequency_set(rr_backend_t *b, rr_server_vfo_t *v, int hz) {
+   flrig_t *s = fl(b);
+   rr_vfo_t n;
+   if (!s || !idx(v, &n) || hz <= 0) return true;
+   char method[40];
+   g_snprintf(method, sizeof(method), "rig.set_vfo%s", suffix(n));
+   rr_flrig_xml_value_t arg = {.type = RR_FLRIG_XML_DOUBLE, .real = hz};
+   if (!set_value(b, method, arg)) return true;
+   s->state[n].freq = hz;
+   return false;
+}
+static float frequency_get(rr_backend_t *b, rr_server_vfo_t *v) {
+   flrig_t *s = fl(b);
+   rr_vfo_t n;
+   return s && idx(v, &n) && s->known[n] ? s->state[n].freq : 0;
+}
+static rr_mode_t mode_get(rr_backend_t *b, rr_server_vfo_t *v) {
+   flrig_t *s = fl(b);
+   rr_vfo_t n;
+   return s && idx(v, &n) && s->known[n] ? s->state[n].mode : MODE_NONE;
+}
+static const char *mode_str(rr_backend_t *b, rr_server_vfo_t *v) {
+   return vfo_mode_name(mode_get(b, v));
+}
+static bool mode_set(rr_backend_t *b, rr_server_vfo_t *v, rr_mode_t mode) {
+   flrig_t *s = fl(b);
+   rr_vfo_t n;
+   const char *name = encode_mode(mode);
+   if (!s || !idx(v, &n) || !name) return true;
+   char method[40];
+   g_snprintf(method, sizeof(method), "rig.set_mode%s", suffix(n));
+   rr_flrig_xml_value_t arg = {.type = RR_FLRIG_XML_STRING, .text = name};
+   if (!set_value(b, method, arg)) return true;
+   s->state[n].mode = mode;
+   return false;
+}
+static const char *model_name(rr_backend_t *b) {
+   flrig_t *s = fl(b);
+   return s && s->model ? s->model : "flrig-controlled transceiver";
+}
+static const rr_backend_funcs_t api = {
+   .create = create, .destroy = destroy, .poll_state = poll_state,
+   .vfo_supported = supported, .ptt_set = ptt_set, .ptt_get = ptt_get,
+   .cw_tx_check = cw_check, .freq_set = frequency_set, .freq_get = frequency_get,
+   .mode_get = mode_get, .mode_set = mode_set, .mode_get_str = mode_str,
+   .model_name = model_name
+};
+static const rr_backend_type_t type = {
+   .name = "flrig", .description = "Native flrig XML-RPC CAT",
+   .uses_property_state = true, .api = &api
+};
+void rr_backend_flrig_register(void) { rr_backend_type_register(&type); }
