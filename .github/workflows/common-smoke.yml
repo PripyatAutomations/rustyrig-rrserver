@@ -15,6 +15,12 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - name: flrig XML-RPC parser parity and fault-injection mock
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libglib2.0-dev libxml2-dev
+          sh rrserver/tests/test_flrig_xml.sh
+          sh rrserver/tests/test_flrig_transport.sh
       - name: RTT logging severity and client-latency state
         run: sh rrserver/tests/test_ping_rtt_logging.sh
       - name: Isolated TX codec worker failure releases and inhibits PTT
