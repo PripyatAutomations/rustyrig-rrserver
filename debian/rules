@@ -13,6 +13,7 @@ DEB_HOST_AUDIO_FLAGS := RRSERVER_HOST_AUDIO=$(if $(filter yes,$(DEB_HEADLESS_AUD
 DEB_TRANSPORT_FLAGS := USE_MONGOOSE=false
 DEB_HTTP_HELPERS := $(if $(filter pkg.rustyrig.no-http-helpers,$(DEB_BUILD_PROFILES)),false,true)
 DEB_HTTP_FLAGS := USE_DIRECTORY_HTTP=$(DEB_HTTP_HELPERS) USE_MESH_ENROLL=$(DEB_HTTP_HELPERS)
+DEB_FLRIG_XML := $(if $(filter pkg.rustyrig.flrig-libxml2,$(DEB_BUILD_PROFILES)),libxml2,glib)
 HTTP_DH_EXCLUDE := $(if $(filter true,$(DEB_HTTP_HELPERS)),,-Nrustyrig-server-directory-http -Nrustyrig-server-mesh-enroll)
 PKG_CONFIG ?= pkg-config
 # GPIO uses the v2 SDK; an absent or older SDK must not block packaging.
@@ -101,7 +102,7 @@ override_dh_auto_build:
 	rm -f bin/rrhashpass bin/rrserver bin/rrserver-gps-nmea.so bin/rrserver-gpsd.so bin/rrserver-udev.so bin/rrserver-hamlib.so bin/rrhamlib bin/rr-dds-si5351 bin/rustyrig-server-gpiod.so bin/rrserver-directory-http.so bin/rrserver-mesh-enroll.so
 	# FWDSP is packaged by librustyrig. Do not build it from rrserver,
 	# regardless of the local profile's historical components.fwdsp value.
-	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) BUILD_FWDSP=false $(DEB_TRANSPORT_FLAGS) $(DEB_GPIO_FLAGS) $(DEB_GPSD_FLAGS) $(DEB_RTL_FLAGS) $(DEB_HOST_AUDIO_FLAGS) $(DEB_UDEV_FLAGS) $(DEB_HTTP_FLAGS) $(OPTIONAL_MAKE_FLAGS)
+	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) BUILD_FWDSP=false $(DEB_TRANSPORT_FLAGS) $(DEB_GPIO_FLAGS) $(DEB_GPSD_FLAGS) $(DEB_RTL_FLAGS) $(DEB_HOST_AUDIO_FLAGS) $(DEB_UDEV_FLAGS) $(DEB_HTTP_FLAGS) FLRIG_XML=$(DEB_FLRIG_XML) $(OPTIONAL_MAKE_FLAGS)
 override_dh_auto_install: $(OPTIONAL_INSTALL_TARGETS)
 ifeq ($(RR_BUILD_SERVER),yes)
 	install -Dm755 packaging/seed-remote-admin.py debian/rustyrig-server/usr/lib/rustyrig/seed-remote-admin
