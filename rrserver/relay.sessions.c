@@ -911,6 +911,19 @@ void rr_relay_execute(const char *origin, const char *id, const char *username, 
                      radio ? "rig.use" : "room.join", username, host ? host : "unknown", radio ? "rig" : "room", uuid ? uuid : "unknown");
             dict_add(error, "error.msg", reason);
             free(room_uuid);
+         } else if (administration) {
+            const char *host = r ? rrserver_relay_client_server(&r->client) : NULL;
+            const char *next = origin ? rrserver_links_route(origin) : NULL;
+            const bool direct_only = cfg_get_bool("remote-admin.next-hop-only", true);
+            char reason[384];
+            snprintf(reason, sizeof(reason),
+                     "Remote administration denied for %.64s@%.96s: destination requires explicit site grants "
+                     "remote-admin AND (admin OR owner)%s",
+                     username ? username : "", host && *host ? host : "unknown",
+                     direct_only && (!next || strcmp(next, origin)) ? "; this server also requires a direct mesh hop" : "");
+            Log(LOG_WARN, "relay.admin", "%s (destination=%s action=%s)",
+                reason, rrserver_links_node(), dict_get(d, "talk.action", ""));
+            dict_add(error, "error.msg", reason);
          } else {
             dict_add(error, "error.msg", "Remote operation denied by resource authorization or routing");
          }
