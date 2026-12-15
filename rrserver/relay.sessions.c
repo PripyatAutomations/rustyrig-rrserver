@@ -1038,6 +1038,13 @@ void rr_relay_execute(const char *origin, const char *id, const char *username, 
 
       return;
    }
+   /* A connected graph editor must receive a revisioned reply even for an
+    * unpopulated graph. Trace dispatch separately from snapshot generation. */
+   if (administration && !strcmp(dict_get(d, "talk.action", ""), "audio-routing-get")) {
+      Log(LOG_INFO, "relay.admin",
+          "SrvRouting request admitted: source=%s user=%s destination=%s",
+          origin, username, rrserver_links_node());
+   }
    /* File requests are roomless. The owner-side handler applies remote share grants, never a synthetic local uid. */
    char *wire = rr_wire_encode(d);
 
