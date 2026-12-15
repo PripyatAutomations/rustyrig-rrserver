@@ -27,8 +27,8 @@
 #include <librustyaxe/event-bus.h>
 #include <rrbridge/spectrum.wire.h>
 #include "audio.routing.h"
-#include <rrclient/audio.engine.h>
-#include <rrclient/audio.pulse-profiles.h>
+#include <librustyrig/audio.engine.h>
+#include <librustyrig/audio.pulse-profiles.h>
 #include <libfwdspmgr/pipeline.recipe.h>
 #include <unistd.h>
 #include <rrserver/connection.state.h>
