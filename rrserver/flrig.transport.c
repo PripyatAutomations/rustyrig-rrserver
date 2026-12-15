@@ -13,11 +13,11 @@ bool rr_flrig_transport_call(rr_flrig_transport_t *t, const char *method,
                              rr_flrig_xml_value_t *result, char **error) {
    if (error) *error = NULL;
    if (result) *result = (rr_flrig_xml_value_t){0};
-   if (!t || !t->host || !*t->host || !t->port || !t->codec ||
-       !t->codec->encode || !t->codec->decode || !result) return false;
+   if (!t || !t->host || !*t->host || !t->port || !t->parser ||
+       !t->parser->parse || !result) return false;
 
    size_t body_length = 0;
-   char *body = t->codec->encode(method, args, count, &body_length);
+   char *body = rr_flrig_xml_request_encode(method, args, count, &body_length);
    if (!body || body_length > FLRIG_HTTP_MAX) {
       g_free(body);
       if (error) *error = g_strdup("Cannot encode XML-RPC request");
@@ -92,7 +92,7 @@ bool rr_flrig_transport_call(rr_flrig_transport_t *t, const char *method,
    if (have_header && reply->len > header_size &&
        (!expected || reply->len - header_size >= expected)) {
       size_t xml_length = expected ? expected : reply->len - header_size;
-      ok = t->codec->decode(reply->str + header_size, xml_length, result, error);
+      ok = t->parser->parse(reply->str + header_size, xml_length, result, error);
    }
    if (!ok && error && !*error)
       *error = g_strdup("Invalid or incomplete flrig XML-RPC HTTP response");
