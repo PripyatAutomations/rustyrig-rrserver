@@ -10,9 +10,7 @@
 #include <string.h>
 #include "audio.routing.h"
 
-extern struct GlobalState rig;
-#include "script.graph.inc"
-#include "script.gpio.inc"
+#include "script.bindings.h"
 /* Scalar observation only: no implicit PTT or GPIO write. Stale or
  * disconnected signals are null rather than a retained HIGH. */
 static rrs_value_t *rrserver_script_tone_detect(rrs_vm_t *vm, int argc,
