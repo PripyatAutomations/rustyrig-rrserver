@@ -107,6 +107,8 @@ extern bool rr_backend_config_get_bool(const rr_backend_t *backend, const char *
 extern void rr_backend_register_builtin_types(void);
 extern void rr_backend_yaesu_register(void);
 extern void rr_backend_flrig_register(void);
+/* True if flrig's independent TX safety latch is asserted. */
+extern bool rr_backend_flrig_tx_inhibited(const rr_backend_t *backend);
 
 extern bool rr_backend_init(void);
 extern bool rr_backend_fini(void);
