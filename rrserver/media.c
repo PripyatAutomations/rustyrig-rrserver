@@ -898,9 +898,17 @@ typedef struct {
    uint32_t module[3];
 } rr_server_virtual_device_t;
 static rr_server_virtual_device_t server_virtual_devices[RR_AUDIO_ROUTE_MAX_VIRTUAL_DEVICES];
+static bool server_virtual_devices_initialized;
+static void server_virtual_devices_init(void) {
+   if (server_virtual_devices_initialized) return;
+   for (unsigned slot = 0; slot < RR_AUDIO_ROUTE_MAX_VIRTUAL_DEVICES; slot++)
+      for (unsigned i = 0; i < 3; i++)
+         server_virtual_devices[slot].module[i] = UINT32_MAX;
+   server_virtual_devices_initialized = true;
+}
 static bool server_virtual_device_stop(unsigned slot) {
-   if (slot >= RR_AUDIO_ROUTE_MAX_VIRTUAL_DEVICES || !server_virtual_devices[slot].active)
-      return true;
+   if (slot >= RR_AUDIO_ROUTE_MAX_VIRTUAL_DEVICES) return false;
+   server_virtual_devices_init();
    rr_server_virtual_device_t *v = &server_virtual_devices[slot];
    for (int i = 2; i >= 0; i--) {
       if (v->module[i] != UINT32_MAX) {
@@ -917,6 +925,7 @@ static bool server_virtual_device_stop(unsigned slot) {
 static bool server_virtual_device_start(unsigned slot) {
    if (slot >= RR_AUDIO_ROUTE_MAX_VIRTUAL_DEVICES)
       return false;
+   server_virtual_devices_init();
    rr_server_virtual_device_t *v = &server_virtual_devices[slot];
    if (v->active)
       return true;
@@ -928,8 +937,6 @@ static bool server_virtual_device_start(unsigned slot) {
    g_snprintf(tx, sizeof(tx), "rrserver-dsp%u-tx", slot);
    g_snprintf(rx, sizeof(rx), "rrserver-dsp%u-rx-internal", slot);
    g_snprintf(public_rx, sizeof(public_rx), "rrserver-dsp%u-rx", slot);
-   for (unsigned i = 0; i < 3; i++)
-      v->module[i] = UINT32_MAX;
    for (unsigned i = 0; i < 3; i++) {
       const char *module = i == 2 ? "module-remap-source" : "module-null-sink";
       if (i == 2)
@@ -940,9 +947,9 @@ static bool server_virtual_device_start(unsigned slot) {
                     i ? rx : tx, i ? rx : tx);
       if (!rr_audio_host_load_virtual("pulse", module, args, &v->module[i])) {
          Log(LOG_WARN, "audio.virtual", "rrserver-dsp%u: could not create %s; rolling back partial export", slot, module);
-         for (int j = (int)i - 1; j >= 0; j--)
-            if (v->module[j] != UINT32_MAX)
-               (void)rr_audio_host_unload_virtual("pulse", v->module[j]);
+         /* Preserve failed unload IDs so the next reconciliation/shutdown
+          * can retry; never discard ownership of a live Pulse module. */
+         (void)server_virtual_device_stop(slot);
          return false;
       }
    }
