@@ -24,7 +24,9 @@ typedef struct {
    bool ptt_known, ptt, connected;
    _Atomic bool tx_inhibit;
    bool startup_verified, fault_seen;
-   char *model;
+   char *model, *version;
+   GPtrArray *modes;               /* Native flrig names for supported modes. */
+   bool capabilities_probed;
    GMutex model_mutex; /* main-thread identity reads vs worker discovery */
    guint failed_polls;
 } flrig_t;
@@ -64,6 +66,15 @@ static bool rpc(rr_backend_t *b, const char *method,
    g_free(error);
    return ok;
 }
+/* Optional XML-RPC methods may not exist on every flrig model/version.
+ * Failure of discovery alone must not latch TX or declare CAT disconnected. */
+static bool rpc_optional(rr_backend_t *b, const char *method,
+                         rr_flrig_xml_value_t *result) {
+   flrig_t *s = fl(b);
+   if (!s) return false;
+   return rr_flrig_transport_call(&s->http, method, NULL, 0,
+                                   result, NULL);
+}
 static bool call_text(rr_backend_t *b, const char *method, char **output) {
    rr_flrig_xml_value_t result = {0};
    if (!rpc(b, method, NULL, 0, &result)) return false;
@@ -78,7 +89,8 @@ static bool call_text(rr_backend_t *b, const char *method, char **output) {
 static bool call_int(rr_backend_t *b, const char *method, long long *n) {
    rr_flrig_xml_value_t result = {0};
    if (!rpc(b, method, NULL, 0, &result)) return false;
-   bool ok = result.type == RR_FLRIG_XML_INT;
+   bool ok = result.type == RR_FLRIG_XML_INT ||
+             result.type == RR_FLRIG_XML_BOOL;
    if (ok) *n = result.integer;
    rr_flrig_xml_value_clear(&result);
    return ok;
@@ -117,6 +129,51 @@ static const char *encode_mode(rr_mode_t mode) {
       default: return NULL;
    }
 }
+/* Feature tables are gathered at low frequency, once per live session.
+ * This is independent of CAT frequency/mode polling. */
+static void discover_capabilities(rr_backend_t *b) {
+   flrig_t *s = fl(b);
+   if (!s || s->capabilities_probed) return;
+   s->capabilities_probed = true;
+   rr_flrig_xml_value_t r = {0};
+   if (rpc_optional(b, "rig.get_modes", &r) && r.type == RR_FLRIG_XML_ARRAY) {
+      g_ptr_array_set_size(s->modes, 0);
+      for (size_t i = 0; i < r.item_count && i < 128; i++) {
+         if (r.items[i].type == RR_FLRIG_XML_STRING && r.items[i].text &&
+             *r.items[i].text)
+            g_ptr_array_add(s->modes, g_strdup(r.items[i].text));
+      }
+      rr_backend_log(b, LOG_INFO, "backend.flrig",
+                     "%s: discovered %u native flrig mode names",
+                     rr_backend_instance_alias(b), s->modes->len);
+   }
+   rr_flrig_xml_value_clear(&r);
+   if (rpc_optional(b, "main.get_version", &r) &&
+       r.type == RR_FLRIG_XML_STRING && r.text) {
+      s->version = g_strdup(r.text);
+      rr_backend_log(b, LOG_INFO, "backend.flrig",
+                     "%s: flrig version %s", rr_backend_instance_alias(b), s->version);
+   }
+   rr_flrig_xml_value_clear(&r);
+   if (rpc_optional(b, "rig.get_xcvr", &r) &&
+       r.type == RR_FLRIG_XML_STRING && r.text) {
+      g_mutex_lock(&s->model_mutex);
+      if (!s->model) s->model = g_strdup(r.text);
+      g_mutex_unlock(&s->model_mutex);
+   }
+   rr_flrig_xml_value_clear(&r);
+}
+static const char *supported_mode_name(flrig_t *s, rr_mode_t mode) {
+   if (s && s->modes && s->modes->len) {
+      for (guint i = 0; i < s->modes->len; i++) {
+         const char *native = g_ptr_array_index(s->modes, i);
+         if (decode_mode(native) == mode) return native;
+      }
+      return NULL; /* The radio did not advertise this mode. */
+   }
+   return encode_mode(mode);
+}
+
 static bool create(rr_backend_t *b) {
    flrig_t *s = g_new0(flrig_t, 1);
    const char *host = rr_backend_config_get(b, "flrig.host");
@@ -130,6 +187,7 @@ static bool create(rr_backend_t *b) {
       return true;
    }
    g_mutex_init(&s->model_mutex);
+   s->modes = g_ptr_array_new_with_free_func(g_free);
    s->http.port = (uint16_t)port;
    s->http.timeout_ms = (unsigned)timeout;
    s->http.codec = rr_flrig_xml_codec();
@@ -155,6 +213,8 @@ static void destroy(rr_backend_t *b) {
    rr_flrig_xml_value_clear(&response);
    g_free(s->http.host);
    g_free(s->model);
+   g_free(s->version);
+   g_ptr_array_unref(s->modes);
    g_mutex_clear(&s->model_mutex);
    g_free(s);
    rr_backend_instance_set_data(b, NULL);
@@ -211,15 +271,7 @@ static rr_vfo_data_t *poll_state(rr_backend_t *b, rr_server_vfo_t *v) {
          if (!on) s->tx_inhibit = false;
       }
    }
-   if (!s->model) {
-      char *name = NULL;
-      if (call_text(b, "rig.get_xcvr", &name)) {
-         g_mutex_lock(&s->model_mutex);
-         if (!s->model) s->model = name;
-         else g_free(name);
-         g_mutex_unlock(&s->model_mutex);
-      } else g_free(name);
-   }
+   discover_capabilities(b);
    dict_value_t freq_obs = {.l = (long)hz};
    rr_backend_property_observe(b, v, RR_PROP_VFO_FREQUENCY, VAL_LONG, &freq_obs);
    dict_value_t mode_obs = {.s = (char *)vfo_mode_name(mode)};
@@ -322,7 +374,7 @@ static const char *mode_str(rr_backend_t *b, rr_server_vfo_t *v) {
 static bool mode_set(rr_backend_t *b, rr_server_vfo_t *v, rr_mode_t mode) {
    flrig_t *s = fl(b);
    rr_vfo_t n;
-   const char *name = encode_mode(mode);
+   const char *name = supported_mode_name(s, mode);
    if (!s || !idx(v, &n) || !name) return true;
    char method[40];
    g_snprintf(method, sizeof(method), "rig.set_mode%s", suffix(n));
