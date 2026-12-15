@@ -1424,7 +1424,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       /* The editor's endpoint field is the flrig host, and its numeric field
        * is the TCP port (not a serial baud rate). Refuse URL/path tricks. */
       ok = backend_stage_string(device, 200) && *device &&
-           !strpbrk(device, " /?#@\\\\\\t\\r\\n") &&
+           !strpbrk(device, " /?#@") && !strchr(device, 92) &&
            backend_stage_number(baud, 1, 65535) &&
            backend_stage_string(model, 32);
    }
