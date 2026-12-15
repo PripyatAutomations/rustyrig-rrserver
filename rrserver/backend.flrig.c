@@ -102,6 +102,23 @@ static bool call_int(rr_backend_t *b, const char *method, long long *n) {
    rr_flrig_xml_value_clear(&result);
    return ok;
 }
+static bool optional_number(rr_backend_t *b, const char *method, double *out) {
+   rr_flrig_xml_value_t v = {0};
+   if (!rpc_optional(b, method, &v)) return false;
+   double n = NAN;
+   if (v.type == RR_FLRIG_XML_INT || v.type == RR_FLRIG_XML_BOOL) n = v.integer;
+   else if (v.type == RR_FLRIG_XML_DOUBLE) n = v.real;
+   else if (v.type == RR_FLRIG_XML_STRING && v.text) {
+      char *end = NULL;
+      errno = 0;
+      n = g_ascii_strtod(v.text, &end);
+      if (end == v.text || !end || *end || errno) n = NAN;
+   }
+   rr_flrig_xml_value_clear(&v);
+   if (!isfinite(n)) return false;
+   *out = n;
+   return true;
+}
 static bool set_value(rr_backend_t *b, const char *method,
                       rr_flrig_xml_value_t arg) {
    rr_flrig_xml_value_t response = {0};
@@ -230,6 +247,16 @@ static bool create(rr_backend_t *b) {
    s->supported[VFO_A] = s->supported[VFO_B] = true;
    s->tx_inhibit = true;
    rr_backend_instance_set_data(b, s);
+   /* The generic rig property surface is shared by all backends. Only
+    * describe values this flrig adapter can actually observe. */
+   rr_property_descriptor_t meter = {.name = RR_PROP_SIGNAL, .type = VAL_STR,
+                                     .readable = true, .writable = false};
+   (void)rr_rig_property_define(b->owner, &meter);
+   meter.name = "meter.swr";
+   (void)rr_rig_property_define(b->owner, &meter);
+   meter.name = "meter.power-watts";
+   meter.unit = "W";
+   (void)rr_rig_property_define(b->owner, &meter);
    rr_backend_log(b, LOG_INFO, "backend.flrig",
                   "%s: flrig XML-RPC %s:%u (%s XML), TX initially inhibited",
                   rr_backend_instance_alias(b), s->http.host, s->http.port,
@@ -319,6 +346,34 @@ static rr_vfo_data_t *poll_state(rr_backend_t *b, rr_server_vfo_t *v) {
       }
    }
    discover_capabilities(b);
+   /* Meter refresh is intentionally slower than frequency/mode/PTT
+    * polling and only uses optional RPCs, so unsupported meters never
+    * cause a spurious CAT link failure. */
+   gint64 now = g_get_monotonic_time();
+   if (n == VFO_A && now - s->last_meter_us >= 2500000) {
+      s->last_meter_us = now;
+      static const struct {const char *method, *property;} metrics[] = {
+         {"rig.get_smeter", RR_PROP_SIGNAL},
+         {"rig.get_SWR", "meter.swr"},
+         {"rig.get_pwrmeter", "meter.power-watts"}
+      };
+      for (guint i = 0; i < G_N_ELEMENTS(metrics); i++) {
+         rr_flrig_xml_value_t m = {0};
+         if (rpc_optional(b, metrics[i].method, &m) &&
+             m.type == RR_FLRIG_XML_STRING && m.text) {
+            dict_value_t observation = {.s = (char *)m.text};
+            rr_backend_property_observe(b, NULL, metrics[i].property,
+                                        VAL_STR, &observation);
+         }
+         rr_flrig_xml_value_clear(&m);
+      }
+      double watts = 0;
+      if (optional_number(b, "rig.get_power", &watts) && watts >= 0 &&
+          watts <= 1500) {
+         s->power = (float)watts;
+         s->power_known = true;
+      }
+   }
    dict_value_t freq_obs = {.l = (long)hz};
    rr_backend_property_observe(b, v, RR_PROP_VFO_FREQUENCY, VAL_LONG, &freq_obs);
    if (mode != MODE_NONE) {
@@ -494,6 +549,78 @@ static bool mode_set(rr_backend_t *b, rr_server_vfo_t *v, rr_mode_t mode) {
    s->state[n].mode = mode;
    return false;
 }
+static bool split_mode(rr_backend_t *b, rr_server_vfo_t *v, const char *args) {
+   flrig_t *s = fl(b);
+   rr_vfo_t n;
+   if (!s || !idx(v, &n) || !args || (strcmp(args, "1") && strcmp(args, "0")))
+      return true;
+   const int desired = *args == '1';
+   rr_flrig_xml_value_t arg = {.type = RR_FLRIG_XML_INT, .integer = desired};
+   if (!set_value(b, "rig.set_verify_split", arg)) return true;
+   long long observed = -1;
+   if (!call_int(b, "rig.get_split", &observed) || observed != desired)
+      return true;
+   dict_value_t value = {.i = desired};
+   rr_backend_property_observe(b, v, "split", VAL_INT, &value);
+   return false;
+}
+static bool vfo_swap(rr_backend_t *b, rr_server_vfo_t *v) {
+   flrig_t *s = fl(b);
+   if (!s || !v) return true;
+   rr_flrig_xml_value_t response = {0};
+   bool ok = rpc(b, "rig.swap", NULL, 0, &response);
+   rr_flrig_xml_value_clear(&response);
+   if (ok) {
+      s->known[VFO_A] = s->known[VFO_B] = false;
+   }
+   return !ok;
+}
+static bool power_set(rr_backend_t *b, rr_server_vfo_t *v, float watts) {
+   flrig_t *s = fl(b);
+   if (!s || !v || !isfinite(watts) || watts < 0 ||
+       (s->power_max > 0 && watts > s->power_max)) return true;
+   int target = (int)lroundf(watts);
+   rr_flrig_xml_value_t arg = {.type = RR_FLRIG_XML_INT, .integer = target};
+   if (!set_value(b, "rig.set_verify_power", arg)) return true;
+   double actual;
+   if (!optional_number(b, "rig.get_power", &actual) ||
+       fabs(actual - target) > 1.) return true;
+   s->power = (float)actual;
+   s->power_known = true;
+   return false;
+}
+static float power_get(rr_backend_t *b, rr_server_vfo_t *v) {
+   (void)v;
+   flrig_t *s = fl(b);
+   return s && s->power_known ? s->power : 0.f;
+}
+static float power_max(rr_backend_t *b, rr_server_vfo_t *v) {
+   (void)v;
+   flrig_t *s = fl(b);
+   return s ? s->power_max : 0.f;
+}
+static int widths_get(rr_backend_t *b, rr_server_vfo_t *v, int *out, int max) {
+   flrig_t *s = fl(b);
+   if (!s || !v || !out || max <= 0) return 0;
+   int count = 0;
+   for (guint i = 0; i < s->bandwidths->len && count < max; i++) {
+      int hz = g_array_index(s->bandwidths, int, i);
+      bool duplicate = false;
+      for (int j = 0; j < count; j++) if (out[j] == hz) duplicate = true;
+      if (!duplicate) out[count++] = hz;
+   }
+   return count;
+}
+static bool speaker_control(rr_backend_t *b, const char *name, int percent) {
+   if (!name || strcmp(name, RR_PROP_SPEAKER_VOLUME) ||
+       percent < 0 || percent > 100) return true;
+   rr_flrig_xml_value_t arg = {.type = RR_FLRIG_XML_INT, .integer = percent};
+   if (!set_value(b, "rig.set_verify_volume", arg)) return true;
+   double observed;
+   return !optional_number(b, "rig.get_volume", &observed) ||
+          fabs(observed - percent) > 1.;
+}
+
 static const char *model_name(rr_backend_t *b) {
    flrig_t *s = fl(b);
    if (!s) return "flrig-controlled transceiver";
@@ -507,6 +634,9 @@ static const rr_backend_funcs_t api = {
    .vfo_supported = supported, .ptt_set = ptt_set, .ptt_get = ptt_get,
    .cw_tx_check = cw_check, .freq_set = frequency_set, .freq_get = frequency_get,
    .mode_get = mode_get, .mode_set = mode_set, .mode_get_str = mode_str,
+   .split_mode = split_mode, .vfo_swap = vfo_swap,
+   .power_set = power_set, .power_get = power_get, .power_max = power_max,
+   .widths_get = widths_get, .rig_control_set = speaker_control,
    .model_name = model_name
 };
 static const rr_backend_type_t type = {
