@@ -8,7 +8,7 @@ typedef struct {
    char *host;
    uint16_t port;
    unsigned timeout_ms;
-   const rr_flrig_xml_codec_t *codec;
+   const rr_flrig_xml_parser_t *parser;
 } rr_flrig_transport_t;
 
 /* Caller owns returned result; false indicates a transport/RPC fault.
