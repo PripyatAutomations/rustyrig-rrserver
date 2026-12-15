@@ -4,7 +4,7 @@
 #include <string.h>
 #include <math.h>
 
-static const rr_flrig_xml_codec_t *codec;
+static const rr_flrig_xml_parser_t *parser;
 
 static void scalar_roundtrip(void) {
    rr_flrig_xml_value_t args[] = {
@@ -13,7 +13,7 @@ static void scalar_roundtrip(void) {
       {.type = RR_FLRIG_XML_INT, .integer = 1}
    };
    size_t len = 0;
-   char *request = codec->encode("rig.set_vfoA", args, G_N_ELEMENTS(args), &len);
+   char *request = rr_flrig_xml_request_encode("rig.set_vfoA", args, G_N_ELEMENTS(args), &len);
    g_assert_nonnull(request);
    g_assert_cmpuint(strlen(request), ==, len);
    g_assert_nonnull(strstr(request, "<methodName>rig.set_vfoA</methodName>"));
@@ -29,20 +29,20 @@ static void decoding(void) {
       "<methodResponse><params><param><value><string>USB &amp; DATA</string></value></param></params></methodResponse>"
    };
    rr_flrig_xml_value_t v = {0};
-   g_assert_true(codec->decode(replies[0], strlen(replies[0]), &v, NULL));
+   g_assert_true(parser->parse(replies[0], strlen(replies[0]), &v, NULL));
    g_assert_cmpstr(v.text, ==, "14074000");
    rr_flrig_xml_value_clear(&v);
-   g_assert_true(codec->decode(replies[1], strlen(replies[1]), &v, NULL));
+   g_assert_true(parser->parse(replies[1], strlen(replies[1]), &v, NULL));
    g_assert_cmpint(v.integer, ==, 1);
    rr_flrig_xml_value_clear(&v);
-   g_assert_true(codec->decode(replies[2], strlen(replies[2]), &v, NULL));
+   g_assert_true(parser->parse(replies[2], strlen(replies[2]), &v, NULL));
    g_assert_true(fabs(v.real - 14074000.25) < .001);
    rr_flrig_xml_value_clear(&v);
-   g_assert_true(codec->decode(replies[3], strlen(replies[3]), &v, NULL));
+   g_assert_true(parser->parse(replies[3], strlen(replies[3]), &v, NULL));
    g_assert_cmpstr(v.text, ==, "USB & DATA");
    rr_flrig_xml_value_clear(&v);
    const char *void_reply = "<methodResponse><params/></methodResponse>";
-   g_assert_true(codec->decode(void_reply, strlen(void_reply), &v, NULL));
+   g_assert_true(parser->parse(void_reply, strlen(void_reply), &v, NULL));
    g_assert_cmpint(v.type, ==, RR_FLRIG_XML_NONE);
 }
 
@@ -57,7 +57,7 @@ static void nested_arrays_and_structs(void) {
       "</data></array></value></param></params></methodResponse>";
    rr_flrig_xml_value_t v = {0};
    char *error = NULL;
-   g_assert_true(codec->decode(xml, strlen(xml), &v, &error));
+   g_assert_true(parser->parse(xml, strlen(xml), &v, &error));
    g_assert_null(error);
    g_assert_cmpint(v.type, ==, RR_FLRIG_XML_ARRAY);
    g_assert_cmpuint(v.item_count, ==, 4);
@@ -83,7 +83,7 @@ static void invalid_documents(void) {
    for (guint i = 0; i < G_N_ELEMENTS(inputs); i++) {
       rr_flrig_xml_value_t v = {0};
       char *error = NULL;
-      g_assert_false(codec->decode(inputs[i], strlen(inputs[i]), &v, &error));
+      g_assert_false(parser->parse(inputs[i], strlen(inputs[i]), &v, &error));
       g_assert_nonnull(error);
       g_free(error);
       rr_flrig_xml_value_clear(&v);
@@ -97,7 +97,7 @@ static void nested_encode(void) {
    rr_flrig_xml_value_t v = {
       .type = RR_FLRIG_XML_ARRAY, .items = children, .item_count = 2
    };
-   char *encoded = codec->encode("rig.some_method", &v, 1, NULL);
+   char *encoded = rr_flrig_xml_request_encode("rig.some_method", &v, 1, NULL);
    g_assert_nonnull(encoded);
    g_assert_nonnull(strstr(encoded, "<array><data>"));
    g_assert_nonnull(strstr(encoded, "<boolean>1</boolean>"));
@@ -110,19 +110,18 @@ static void failures(void) {
    const char *malformed = "<methodResponse><params><param><value><int>nope</int></value></param></params></methodResponse>";
    rr_flrig_xml_value_t v = {0};
    char *error = NULL;
-   g_assert_false(codec->decode(fault, strlen(fault), &v, &error));
+   g_assert_false(parser->parse(fault, strlen(fault), &v, &error));
    g_assert_nonnull(error);
    g_free(error);
    error = NULL;
-   g_assert_false(codec->decode(malformed, strlen(malformed), &v, &error));
+   g_assert_false(parser->parse(malformed, strlen(malformed), &v, &error));
    g_free(error);
 }
 
 int main(int argc, char **argv) {
    g_test_init(&argc, &argv, NULL);
-   codec = rr_flrig_xml_codec();
-   g_assert_nonnull(codec->encode);
-   g_assert_nonnull(codec->decode);
+   parser = rr_flrig_xml_parser();
+   g_assert_nonnull(parser->parse);
    g_test_add_func("/flrig/xml/encode", scalar_roundtrip);
    g_test_add_func("/flrig/xml/decode", decoding);
    g_test_add_func("/flrig/xml/faults", failures);
