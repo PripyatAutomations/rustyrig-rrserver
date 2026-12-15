@@ -18,7 +18,7 @@
 #include <librustyrig/directory.normalize.h>
 #include <librrprotocol/rrprotocol.h>
 #include <librrprotocol/server.events.h>
-#include <rrclient/directory.sources.edit.h>
+#include <librustyrig/directory.sources.h>
 #include <rrserver/receiver.public.h>
 
 #define MAX_BODY (8u * 1024u * 1024u)
