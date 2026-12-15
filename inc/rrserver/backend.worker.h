@@ -30,6 +30,8 @@ bool rr_backend_worker_start(rr_backend_t *, rr_backend_observation_fn);
 void rr_backend_worker_stop(rr_backend_t *);
 void rr_backend_worker_drain(rr_backend_t *);
 bool rr_backend_worker_busy(rr_backend_t *);
+/* Server-thread-only CAT link health: connecting/connected/reconnecting/disconnected. */
+const char *rr_backend_worker_connection_state(const rr_backend_t *);
 bool rr_backend_worker_yield(rr_backend_t *);
 bool rr_backend_worker_submit(rr_backend_t *, rr_server_vfo_t *, rr_backend_operation_t, dict_value_t, rr_backend_completion_fn, void *);
 rr_property_update_t rr_backend_property_observe(rr_backend_t *, rr_server_vfo_t *, const char *, val_type_t, const dict_value_t *);
