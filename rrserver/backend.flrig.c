@@ -29,6 +29,9 @@ typedef struct {
    bool capabilities_probed;
    GMutex model_mutex; /* main-thread identity reads vs worker discovery */
    guint failed_polls;
+   bool ptt_requested;
+   gint64 ptt_deadline_us, next_release_retry_us;
+   guint ptt_max_ms;
 } flrig_t;
 
 static flrig_t *fl(rr_backend_t *b) { return rr_backend_instance_data(b); }
@@ -188,6 +191,7 @@ static bool create(rr_backend_t *b) {
    }
    g_mutex_init(&s->model_mutex);
    s->modes = g_ptr_array_new_with_free_func(g_free);
+   s->ptt_max_ms = CLAMP(rr_backend_config_get_int(b, "flrig.ptt-max-ms", 30000), 1000, 180000);
    s->http.port = (uint16_t)port;
    s->http.timeout_ms = (unsigned)timeout;
    s->http.codec = rr_flrig_xml_codec();
@@ -360,6 +364,7 @@ static bool ptt_set(rr_backend_t *b, rr_server_vfo_t *v, bool on) {
          return true;
    }
    rr_flrig_xml_value_t arg = {.type = RR_FLRIG_XML_INT, .integer = on ? 1 : 0};
+   if (on) s->ptt_requested = true; /* Conservatively assume RF may have keyed. */
    if (!set_value(b, "rig.set_ptt", arg)) return true;
    bool observed = true;
    if (!ptt_read(b, &observed) || observed != on) {
@@ -374,11 +379,42 @@ static bool ptt_set(rr_backend_t *b, rr_server_vfo_t *v, bool on) {
       return true;
    }
    if (!on) {
+      s->ptt_requested = false;
+      s->ptt_deadline_us = 0;
+      s->next_release_retry_us = 0;
       s->tx_inhibit = false; /* Verified OFF releases the latch. */
       s->fault_seen = false;
       s->startup_verified = true;
+   } else {
+      s->ptt_deadline_us = g_get_monotonic_time() +
+                           (gint64)s->ptt_max_ms * 1000;
    }
    return false;
+}
+/* A best-effort CAT watchdog on the existing per-rig worker. Once rrserver
+ * has requested PTT ON, a link failure or exceeded TX window must not permit
+ * automatic re-key. This cannot replace a physical hardware watchdog. */
+static void flrig_idle(rr_backend_t *b) {
+   flrig_t *s = fl(b);
+   if (!s || !s->ptt_requested) return;
+   gint64 now = g_get_monotonic_time();
+   if (now < s->next_release_retry_us) return;
+   if (s->connected && s->ptt_deadline_us && now < s->ptt_deadline_us)
+      return;
+   s->next_release_retry_us = now + 2000000;
+   s->tx_inhibit = true;
+   rr_server_vfo_t *vfo = rr_server_vfo_find_alias(b->owner, "A");
+   if (!vfo) vfo = rr_server_vfo_find_alias(b->owner, "B");
+   if (!vfo || ptt_set(b, vfo, false)) {
+      rr_backend_log(b, LOG_WARN, "backend.flrig",
+                     "%s: PTT watchdog release still unconfirmed",
+                     rr_backend_instance_alias(b));
+   } else {
+      rr_backend_log(b, LOG_WARN, "backend.flrig",
+                     "%s: PTT watchdog verified OFF; TX remains inhibited until explicitly reauthorized",
+                     rr_backend_instance_alias(b));
+      s->tx_inhibit = true;
+   }
 }
 static int cw_check(rr_backend_t *b, rr_server_vfo_t *v, bool starting) {
    (void)starting;
@@ -434,7 +470,7 @@ static const char *model_name(rr_backend_t *b) {
    return name; /* Immutable until the worker has stopped at teardown. */
 }
 static const rr_backend_funcs_t api = {
-   .create = create, .destroy = destroy, .poll_state = poll_state,
+   .create = create, .destroy = destroy, .idle = flrig_idle, .poll_state = poll_state,
    .vfo_supported = supported, .ptt_set = ptt_set, .ptt_get = ptt_get,
    .cw_tx_check = cw_check, .freq_set = frequency_set, .freq_get = frequency_get,
    .mode_get = mode_get, .mode_set = mode_set, .mode_get_str = mode_str,
