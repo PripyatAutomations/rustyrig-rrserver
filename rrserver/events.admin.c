@@ -1426,7 +1426,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       ok = backend_stage_string(device, 200) && *device &&
            !strpbrk(device, " /?#@") && !strchr(device, 92) &&
            backend_stage_number(baud, 1, 65535) &&
-           backend_stage_string(model, 32);
+           (!model || strlen(model) <= 32);
    }
    if (ok && !is_internal && !is_flrig) {
       ok = backend_stage_string(device, 200) && backend_stage_string(model, 32) && backend_stage_number(baud, 4800, 115200);
