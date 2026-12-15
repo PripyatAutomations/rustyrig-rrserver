@@ -46,6 +46,8 @@ rrserver_objs += backend.yaesu.o	# Native FT-891 Yaesu CAT (no Hamlib dependency
 # Default needs no extra package; make FLRIG_XML=libxml2 selects full XML parser.
 FLRIG_XML ?= glib
 rrserver_objs += flrig.xml.glib.o
+rrserver_objs += flrig.transport.o
+rrserver_objs += backend.flrig.o
 ifeq ($(FLRIG_XML),libxml2)
 ifeq ($(shell pkg-config --exists libxml-2.0 && echo yes),)
 $(error FLRIG_XML=libxml2 requires libxml2 development files)
