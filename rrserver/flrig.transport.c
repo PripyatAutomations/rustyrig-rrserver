@@ -64,8 +64,11 @@ bool rr_flrig_transport_call(rr_flrig_transport_t *t, const char *method,
          if (marker) {
             header_size = (size_t)(marker - reply->str) + 4u;
             have_header = true;
-            if (strncmp(reply->str, "HTTP/1.", 7) ||
-                !strstr(reply->str, " 200 ")) break;
+            /* Check the status line, never an incidental "200" in headers
+             * or the XML body. */
+            const char *status_code = strchr(reply->str, ' ');
+            if (strncmp(reply->str, "HTTP/1.", 7) || !status_code ||
+                strncmp(status_code, " 200 ", 5)) break;
             const char *p = reply->str;
             while (p < reply->str + header_size) {
                const char *line_end = strstr(p, "\r\n");
