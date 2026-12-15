@@ -171,7 +171,8 @@ static rr_vfo_data_t *poll_state(rr_backend_t *b, rr_server_vfo_t *v) {
    rr_mode_t mode = decode_mode(mode_name);
    if (end == frequency || *end || errno || hz <= 0 || hz > INT32_MAX ||
        mode == MODE_NONE) goto failed;
-   rr_vfo_data_t *state = g_new0(rr_vfo_data_t, 1);
+   rr_vfo_data_t *state = calloc(1, sizeof(*state));
+   if (!state) goto failed;
    state->id = n;
    state->freq = (int)hz;
    state->mode = mode;
@@ -246,6 +247,13 @@ static bool ptt_set(rr_backend_t *b, rr_server_vfo_t *v, bool on) {
    bool observed = true;
    if (!ptt_read(b, &observed) || observed != on) {
       s->tx_inhibit = true;
+      if (on) {
+         /* The key-up command was accepted but its state could not be
+          * verified. Best-effort emergency OFF before reporting failure;
+          * TX remains inhibited even if that release also fails. */
+         rr_flrig_xml_value_t off = {.type = RR_FLRIG_XML_INT, .integer = 0};
+         (void)set_value(b, "rig.set_ptt", off);
+      }
       return true;
    }
    if (!on) {
