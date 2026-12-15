@@ -231,8 +231,9 @@ static rr_vfo_data_t *poll_state(rr_backend_t *b, rr_server_vfo_t *v) {
    char method[40], *frequency = NULL, *mode_name = NULL;
    g_snprintf(method, sizeof(method), "rig.get_vfo%s", suffix(n));
    rr_flrig_xml_value_t raw_frequency = {0};
-   bool ok = rpc(b, method, NULL, 0, &raw_frequency);
-   if (!ok) goto failed;
+   bool ok = n == VFO_B ? rpc_optional(b, method, &raw_frequency) :
+                            rpc(b, method, NULL, 0, &raw_frequency);
+   if (!ok) goto maybe_unsupported_b;
    if (raw_frequency.type == RR_FLRIG_XML_STRING)
       frequency = g_strdup(raw_frequency.text);
    else if (raw_frequency.type == RR_FLRIG_XML_INT)
@@ -244,8 +245,15 @@ static rr_vfo_data_t *poll_state(rr_backend_t *b, rr_server_vfo_t *v) {
    rr_flrig_xml_value_clear(&raw_frequency);
    if (!frequency) goto failed;
    g_snprintf(method, sizeof(method), "rig.get_mode%s", suffix(n));
-   ok = call_text(b, method, &mode_name);
-   if (!ok) goto failed;
+   if (n == VFO_B) {
+      rr_flrig_xml_value_t raw_mode = {0};
+      ok = rpc_optional(b, method, &raw_mode);
+      if (ok && raw_mode.type == RR_FLRIG_XML_STRING && raw_mode.text)
+         mode_name = g_strdup(raw_mode.text);
+      rr_flrig_xml_value_clear(&raw_mode);
+      ok = ok && mode_name != NULL;
+   } else ok = call_text(b, method, &mode_name);
+   if (!ok) goto maybe_unsupported_b;
    char *end = NULL;
    errno = 0;
    long long hz = g_ascii_strtoll(frequency, &end, 10);
@@ -279,6 +287,31 @@ static rr_vfo_data_t *poll_state(rr_backend_t *b, rr_server_vfo_t *v) {
    g_free(frequency);
    g_free(mode_name);
    return state;
+maybe_unsupported_b:
+   /* Some flrig configurations expose only A. Confirm that A still answers
+    * before classifying B as unsupported rather than a disconnected radio. */
+   if (n == VFO_B) {
+      rr_flrig_xml_value_t a = {0};
+      bool a_live = rpc_optional(b, "rig.get_vfoA", &a);
+      rr_flrig_xml_value_clear(&a);
+      if (a_live) {
+         s->supported[VFO_B] = false;
+         s->known[VFO_B] = false;
+         rr_backend_log(b, LOG_INFO, "backend.flrig",
+                        "%s: VFO B not independently readable; disabling B",
+                        rr_backend_instance_alias(b));
+         rr_backend_property_unavailable(b, v, RR_PROP_VFO_FREQUENCY);
+         rr_backend_property_unavailable(b, v, RR_PROP_VFO_MODE);
+         g_free(frequency);
+         g_free(mode_name);
+         return NULL;
+      }
+      /* Hardware no longer responds even on A: latch the same fail-safe
+       * TX inhibit as the primary VFO's authoritative poll. */
+      rr_flrig_xml_value_t latch = {0};
+      (void)rpc(b, "rig.get_vfoA", NULL, 0, &latch);
+      rr_flrig_xml_value_clear(&latch);
+   }
 failed:
    s->failed_polls++;
    s->known[n] = false;
