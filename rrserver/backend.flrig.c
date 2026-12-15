@@ -547,7 +547,25 @@ static bool frequency_set(rr_backend_t *b, rr_server_vfo_t *v, int hz) {
    g_snprintf(method, sizeof(method), "rig.set_vfo%s", suffix(n));
    rr_flrig_xml_value_t arg = {.type = RR_FLRIG_XML_DOUBLE, .real = hz};
    if (!set_value(b, method, arg)) return true;
-   s->state[n].freq = hz;
+   g_snprintf(method, sizeof(method), "rig.get_vfo%s", suffix(n));
+   rr_flrig_xml_value_t readback = {0};
+   if (!rpc(b, method, NULL, 0, &readback)) return true;
+   double observed = NAN;
+   if (readback.type == RR_FLRIG_XML_DOUBLE) observed = readback.real;
+   else if (readback.type == RR_FLRIG_XML_INT) observed = readback.integer;
+   else if (readback.type == RR_FLRIG_XML_STRING && readback.text) {
+      char *end = NULL;
+      observed = g_ascii_strtod(readback.text, &end);
+      if (end == readback.text || !end || *end) observed = NAN;
+   }
+   rr_flrig_xml_value_clear(&readback);
+   if (!isfinite(observed) || fabs(observed - hz) > 10.) {
+      rr_backend_log(b, LOG_WARN, "backend.flrig",
+                     "%s: frequency write was not confirmed by flrig",
+                     rr_backend_instance_alias(b));
+      return true;
+   }
+   s->state[n].freq = (int)lround(observed);
    return false;
 }
 static float frequency_get(rr_backend_t *b, rr_server_vfo_t *v) {
@@ -572,6 +590,15 @@ static bool mode_set(rr_backend_t *b, rr_server_vfo_t *v, rr_mode_t mode) {
    g_snprintf(method, sizeof(method), "rig.set_mode%s", suffix(n));
    rr_flrig_xml_value_t arg = {.type = RR_FLRIG_XML_STRING, .text = name};
    if (!set_value(b, method, arg)) return true;
+   g_snprintf(method, sizeof(method), "rig.get_mode%s", suffix(n));
+   char *observed = NULL;
+   bool confirmed = call_text(b, method, &observed) && decode_mode(observed) == mode;
+   if (!confirmed)
+      rr_backend_log(b, LOG_WARN, "backend.flrig",
+                     "%s: requested mode %s not confirmed by flrig",
+                     rr_backend_instance_alias(b), name);
+   g_free(observed);
+   if (!confirmed) return true;
    s->state[n].mode = mode;
    return false;
 }
