@@ -175,7 +175,11 @@ static void admin_audio_devices_list(rrconn_t *client, bool rescan) {
       dict_add_uint(end, "count", scan.count);
       /* Cached rows remain visible during a rescan, but are not fresh yet. */
        dict_add_bool(end, "complete", revision > 0 && !refreshing);
-      dict_add_uint(end, "revision", (unsigned)revision);
+      /* The host inventory generation is uint64_t. Keep it intact on the
+        * wire even on platforms where unsigned is only 32 bits. */
+       char revision_text[32];
+       g_snprintf(revision_text, sizeof(revision_text), "%" G_GUINT64_FORMAT, (guint64)revision);
+       dict_add(end, "revision", revision_text);
        dict_add(end, "source", "rrserver/global-audio-catalog");
       dict_add_bool(end, "pulse_loaded", pulse);
       dict_add_bool(end, "alsa_loaded", alsa);
@@ -3817,7 +3821,11 @@ static void admin_rig_delete(rrconn_t *client, dict *request) {
       if (row) {
          dict_add(row, "alias", alias);
          dict_add(row, "id", uuid);
-         dict_add_ulong(row, "revision", (unsigned long)(revision + 1));
+         /* SQLite graph revisions are signed 64-bit; unsigned long is only
+          * 32 bits on LLP64 Windows targets. */
+         char revision_text[32];
+         g_snprintf(revision_text, sizeof(revision_text), "%" G_GINT64_FORMAT, (gint64)(revision + 1));
+         dict_add(row, "revision", revision_text);
          dict_add_bool(row, "live", retired);
          dict_add_bool(row, "restart_required", !retired);
          rrserver_admin_send(client, "server-audio-routing", "rig-deleted", row);
