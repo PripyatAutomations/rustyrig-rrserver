@@ -2892,6 +2892,9 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    const char *link = !backend || !rr_rig_config_get_bool(alias, "enabled", true) ?
       "disconnected" : backend->worker ?
       rr_backend_worker_connection_state(backend) : "connected";
+   if (!strcmp(link, "connected") && !strcmp(backend_type, "flrig") &&
+       rr_rig_config_get_bool(alias, "flrig.tx-enabled", false) &&
+       rr_backend_flrig_tx_inhibited(backend)) link = "tx-inhibited";
    dict_add(item, "backend_connection", link);
    dict_add(item, "backend_id", alias);
    const bool native_yaesu = !strcmp(backend_type, "yaesu");
@@ -3645,6 +3648,10 @@ static bool rr_server_audio_rig_live_status(rr_server_rig_t *radio, void *userda
    rr_backend_t *backend = rr_server_rig_backend(radio);
    const char *connection = !backend || !rr_rig_config_get_bool(rr_rig_registry_alias(rig.rigs, radio), "enabled", true) ?
        "disconnected" : backend->worker ? rr_backend_worker_connection_state(backend) : "connected";
+   if (!strcmp(connection, "connected") && backend && backend->type &&
+       !strcmp(backend->type->name, "flrig") &&
+       rr_rig_config_get_bool(rr_rig_registry_alias(rig.rigs, radio), "flrig.tx-enabled", false) &&
+       rr_backend_flrig_tx_inhibited(backend)) connection = "tx-inhibited";
    g_snprintf(state, sizeof(state), "%s/%s/%s", capture, playback, connection);
    if (!g_strcmp0(g_hash_table_lookup(ctx->viewer->last_rigs, id), state))
       return false; /* No bandwidth spent on unchanged state. */
