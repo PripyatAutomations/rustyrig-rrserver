@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Standalone: cc -std=c11 -Wall -Wextra -pedantic -Iinc \
  * rrserver/tests/audio_test_generators.c -lm -o /tmp/audio-testgen && /tmp/audio-testgen */
-#include <rrclient/audio.test-generators.h>
+#include <librustyrig/audio.test-generators.h>
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
