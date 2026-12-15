@@ -109,6 +109,14 @@ extern void rr_backend_yaesu_register(void);
 extern void rr_backend_flrig_register(void);
 /* True if flrig's independent TX safety latch is asserted. */
 extern bool rr_backend_flrig_tx_inhibited(const rr_backend_t *backend);
+typedef struct rr_flrig_diagnostics {
+   char version[80];
+   char last_error[192];
+   long long last_reply_unix;
+   bool tx_inhibited;
+} rr_flrig_diagnostics_t;
+/* Safe from server thread while the per-rig worker is polling. */
+extern bool rr_backend_flrig_diagnostics(const rr_backend_t *, rr_flrig_diagnostics_t *);
 
 extern bool rr_backend_init(void);
 extern bool rr_backend_fini(void);
