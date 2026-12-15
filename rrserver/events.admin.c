@@ -3306,7 +3306,23 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
        * physical devices into card-owned PCM routes. Show that exact live
        * graph, not the pre-migration SQLite snapshot; Save persists it. */
       char *live_audio = audio ? rrserver_audio_routing_snapshot() : NULL;
-      dict_add(row, "data", live_audio ? live_audio : existing ? existing : initial);
+      const char *snapshot_text = live_audio ? live_audio : existing ? existing : initial;
+      dict_add(row, "data", snapshot_text);
+      if (audio) {
+         /* A graph with no blocks is a valid, editable snapshot, not a
+          * missing result. Send the same explicit state over direct and
+          * signed mesh-admin replies. Revision 0 is valid as well. */
+         rr_audio_route_document_t *graph = g_new0(rr_audio_route_document_t, 1);
+         char parse_error[256] = {0};
+         if (graph && rr_audio_route_document_parse(snapshot_text, graph, parse_error, sizeof(parse_error))) {
+            const bool empty = !graph->rig_count && !graph->sdr_count &&
+                               !graph->capture_count && !graph->sink_count &&
+                               !graph->tone_count && !graph->trunk_count &&
+                               !graph->modem_count && !graph->page_block_count;
+            dict_add_bool(row, "empty", empty);
+         }
+         g_free(graph);
+      }
       g_free(live_audio);
       dict_add(row, "writable", editable ? "true" : "false");
       dict_add(row, "persistent", dynamic_config ? "true" : "false");
