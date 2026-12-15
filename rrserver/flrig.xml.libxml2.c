@@ -69,13 +69,15 @@ static bool libxml2_decode(const char *xml, size_t bytes,
    xmlFreeDoc(doc);
    return ok;
 }
-static const rr_flrig_xml_codec_t codec = {
-   .name = "libxml2", .encode = NULL, .decode = libxml2_decode
-};
 const rr_flrig_xml_codec_t *rr_flrig_xml_codec_libxml2(void) {
-   /* Shared writer: XML-RPC output is identical between parser engines. */
-   static rr_flrig_xml_codec_t actual;
-   actual = codec;
-   actual.encode = rr_flrig_xml_codec_glib()->encode;
+   /* Initialize once: callbacks may be queried from more than one worker. */
+   static rr_flrig_xml_codec_t actual = {
+      .name = "libxml2", .decode = libxml2_decode
+   };
+   static gsize initialized;
+   if (g_once_init_enter(&initialized)) {
+      actual.encode = rr_flrig_xml_codec_glib()->encode;
+      g_once_init_leave(&initialized, 1);
+   }
    return &actual;
 }
