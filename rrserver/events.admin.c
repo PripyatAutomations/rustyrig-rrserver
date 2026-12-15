@@ -2889,6 +2889,10 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    const char *configured_backend = rr_rig_config_get(alias, "backend");
    const char *backend_type = backend && backend->type && backend->type->name ? backend->type->name : configured_backend ? configured_backend : "unknown";
    dict_add(item, "backend_type", backend_type);
+   const char *link = !backend || !rr_rig_config_get_bool(alias, "enabled", true) ?
+      "disconnected" : backend->worker ?
+      rr_backend_worker_connection_state(backend) : "connected";
+   dict_add(item, "backend_connection", link);
    dict_add(item, "backend_id", alias);
    const bool native_yaesu = !strcmp(backend_type, "yaesu");
    const bool backend_hamlib = !strcmp(backend_type, "hamlib") || !strcmp(backend_type, "hamlib-legacy");
@@ -3638,7 +3642,10 @@ static bool rr_server_audio_rig_live_status(rr_server_rig_t *radio, void *userda
    const char *capture = !capture_present ? "unwired" : capture_ready ? "ready" : capture_failed ? "failed" : "opening";
    const char *playback = !playback_present ? "unwired" : playback_ready ? "ready" : playback_failed ? "failed" : "opening";
    char state[40];
-   g_snprintf(state, sizeof(state), "%s/%s", capture, playback);
+   rr_backend_t *backend = rr_server_rig_backend(radio);
+   const char *connection = !backend || !rr_rig_config_get_bool(rr_server_rig_alias(radio), "enabled", true) ?
+       "disconnected" : backend->worker ? rr_backend_worker_connection_state(backend) : "connected";
+   g_snprintf(state, sizeof(state), "%s/%s/%s", capture, playback, connection);
    if (!g_strcmp0(g_hash_table_lookup(ctx->viewer->last_rigs, id), state))
       return false; /* No bandwidth spent on unchanged state. */
    dict *row = dict_new();
@@ -3649,6 +3656,7 @@ static bool rr_server_audio_rig_live_status(rr_server_rig_t *radio, void *userda
    dict_add(row, "id", id);
    dict_add(row, "capture_runtime", capture);
    dict_add(row, "playback_runtime", playback);
+   dict_add(row, "backend_connection", connection);
    const bool sent = rrserver_admin_send(ctx->client, "server-audio-routing", "status-rig", row);
    dict_free(row);
    if (!sent) {
