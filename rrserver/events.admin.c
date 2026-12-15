@@ -2327,6 +2327,7 @@ static void admin_access_requests(rrconn_t *client, dict *request) {
          return;
       }
       rr_server_vfo_t *vfo = rr_server_vfo_find_alias(radio, "A");
+      if (!vfo) vfo = rr_server_vfo_find_alias(radio, "B");
       bool queued = vfo && !rr_backend_poll_rig(radio, vfo);
       dict *reply = dict_new();
       if (reply) {
