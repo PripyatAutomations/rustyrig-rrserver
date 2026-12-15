@@ -42,8 +42,8 @@ rrserver_objs += backend.internal.o	# Internal backend for server-owned physical
 rrserver_objs += backend.register.o	# Build-selected backend type registration
 rrserver_objs += backend.worker.o       # Per-instance hardware workers and main-thread completions
 rrserver_objs += backend.yaesu.o	# Native FT-891 Yaesu CAT (no Hamlib dependency)
-# flrig XML-RPC wire codec is independent of the HTTP transport and backend.
-# Default needs no extra package; make FLRIG_XML=libxml2 selects full XML parser.
+# flrig XML-RPC response parser is independent of the shared request writer and GIO transport.
+# GLib GMarkup is the default; FLRIG_XML=libxml2 selects the optional parser.
 FLRIG_XML ?= glib
 rrserver_objs += flrig.xml.glib.o
 rrserver_objs += flrig.transport.o
