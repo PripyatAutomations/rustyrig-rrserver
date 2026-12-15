@@ -46,6 +46,65 @@ static void decoding(void) {
    g_assert_cmpint(v.type, ==, RR_FLRIG_XML_NONE);
 }
 
+static void nested_arrays_and_structs(void) {
+   const char *xml =
+      "<methodResponse><params><param><value><array><data>"
+      "<value><string>USB</string></value>"
+      "<value><string>LSB</string></value>"
+      "<value><boolean>1</boolean></value>"
+      "<value><struct><member><name>bandwidth</name>"
+      "<value><int>2400</int></value></member></struct></value>"
+      "</data></array></value></param></params></methodResponse>";
+   rr_flrig_xml_value_t v = {0};
+   char *error = NULL;
+   g_assert_true(codec->decode(xml, strlen(xml), &v, &error));
+   g_assert_null(error);
+   g_assert_cmpint(v.type, ==, RR_FLRIG_XML_ARRAY);
+   g_assert_cmpuint(v.item_count, ==, 4);
+   g_assert_cmpstr(v.items[0].text, ==, "USB");
+   g_assert_cmpstr(v.items[1].text, ==, "LSB");
+   g_assert_cmpint(v.items[2].type, ==, RR_FLRIG_XML_BOOL);
+   g_assert_cmpint(v.items[2].integer, ==, 1);
+   g_assert_cmpint(v.items[3].type, ==, RR_FLRIG_XML_STRUCT);
+   g_assert_cmpuint(v.items[3].item_count, ==, 1);
+   g_assert_cmpstr(v.items[3].items[0].name, ==, "bandwidth");
+   g_assert_cmpint(v.items[3].items[0].integer, ==, 2400);
+   rr_flrig_xml_value_clear(&v);
+}
+static void invalid_documents(void) {
+   const char *inputs[] = {
+      "<methodResponse><params><param><value><boolean>2</boolean></value></param></params></methodResponse>",
+      "<methodResponse><params><param><value><double>NaN</double></value></param></params></methodResponse>",
+      "<methodResponse><params><param><value><int>abc</int></value></param></params></methodResponse>",
+      "<methodResponse><params><param><value><int>1</int></value>",
+      "<methodResponse><params><param><value><array><data><value><int>1</int></value></data></array>",
+      "<methodCall><params/></methodCall>"
+   };
+   for (guint i = 0; i < G_N_ELEMENTS(inputs); i++) {
+      rr_flrig_xml_value_t v = {0};
+      char *error = NULL;
+      g_assert_false(codec->decode(inputs[i], strlen(inputs[i]), &v, &error));
+      g_assert_nonnull(error);
+      g_free(error);
+      rr_flrig_xml_value_clear(&v);
+   }
+}
+static void nested_encode(void) {
+   rr_flrig_xml_value_t children[] = {
+      {.type = RR_FLRIG_XML_BOOL, .integer = 1},
+      {.type = RR_FLRIG_XML_STRING, .text = "Hi & bye"}
+   };
+   rr_flrig_xml_value_t v = {
+      .type = RR_FLRIG_XML_ARRAY, .items = children, .item_count = 2
+   };
+   char *encoded = codec->encode("rig.some_method", &v, 1, NULL);
+   g_assert_nonnull(encoded);
+   g_assert_nonnull(strstr(encoded, "<array><data>"));
+   g_assert_nonnull(strstr(encoded, "<boolean>1</boolean>"));
+   g_assert_nonnull(strstr(encoded, "Hi &amp; bye"));
+   g_free(encoded);
+}
+
 static void failures(void) {
    const char *fault = "<methodResponse><fault><value><struct><member><name>faultString</name><value><string>PTT disabled</string></value></member></struct></value></fault></methodResponse>";
    const char *malformed = "<methodResponse><params><param><value><int>nope</int></value></param></params></methodResponse>";
@@ -67,5 +126,8 @@ int main(int argc, char **argv) {
    g_test_add_func("/flrig/xml/encode", scalar_roundtrip);
    g_test_add_func("/flrig/xml/decode", decoding);
    g_test_add_func("/flrig/xml/faults", failures);
+   g_test_add_func("/flrig/xml/nested", nested_arrays_and_structs);
+   g_test_add_func("/flrig/xml/invalid", invalid_documents);
+   g_test_add_func("/flrig/xml/encode-nested", nested_encode);
    return g_test_run();
 }
