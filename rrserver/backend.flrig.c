@@ -32,6 +32,10 @@ typedef struct {
    bool ptt_requested;
    gint64 ptt_deadline_us, next_release_retry_us;
    guint ptt_max_ms;
+   float power, power_max;
+   gboolean power_known;
+   gint64 last_meter_us;
+   GArray *bandwidths;
 } flrig_t;
 
 static flrig_t *fl(rr_backend_t *b) { return rr_backend_instance_data(b); }
@@ -151,6 +155,33 @@ static void discover_capabilities(rr_backend_t *b) {
                      rr_backend_instance_alias(b), s->modes->len);
    }
    rr_flrig_xml_value_clear(&r);
+   if (rpc_optional(b, "rig.get_bws", &r) && r.type == RR_FLRIG_XML_ARRAY) {
+      g_array_set_size(s->bandwidths, 0);
+      for (size_t i = 0; i < r.item_count && i < 256; i++) {
+         const rr_flrig_xml_value_t *item = &r.items[i];
+         const char *value = item->type == RR_FLRIG_XML_STRING ? item->text : NULL;
+         char *end = NULL;
+         long hz = value ? strtol(value, &end, 10) :
+                   item->type == RR_FLRIG_XML_INT ? item->integer : 0;
+         if (hz > 0 && hz <= 65535 && (!value || (end != value && !*end))) {
+            int width = (int)hz;
+            g_array_append_val(s->bandwidths, width);
+         }
+      }
+      rr_backend_log(b, LOG_INFO, "backend.flrig",
+                     "%s: discovered %u numeric bandwidth choices",
+                     rr_backend_instance_alias(b), s->bandwidths->len);
+   }
+   rr_flrig_xml_value_clear(&r);
+   if (rpc_optional(b, "rig.get_pwrmax", &r)) {
+      double maximum = 0;
+      if (r.type == RR_FLRIG_XML_STRING && r.text) maximum = g_ascii_strtod(r.text, NULL);
+      else if (r.type == RR_FLRIG_XML_INT) maximum = r.integer;
+      else if (r.type == RR_FLRIG_XML_DOUBLE) maximum = r.real;
+      if (isfinite(maximum) && maximum > 0 && maximum <= 1500)
+         s->power_max = (float)maximum;
+   }
+   rr_flrig_xml_value_clear(&r);
    if (rpc_optional(b, "main.get_version", &r) &&
        r.type == RR_FLRIG_XML_STRING && r.text) {
       s->version = g_strdup(r.text);
@@ -191,6 +222,7 @@ static bool create(rr_backend_t *b) {
    }
    g_mutex_init(&s->model_mutex);
    s->modes = g_ptr_array_new_with_free_func(g_free);
+   s->bandwidths = g_array_new(FALSE, FALSE, sizeof(int));
    s->ptt_max_ms = CLAMP(rr_backend_config_get_int(b, "flrig.ptt-max-ms", 30000), 1000, 180000);
    s->http.port = (uint16_t)port;
    s->http.timeout_ms = (unsigned)timeout;
@@ -219,6 +251,7 @@ static void destroy(rr_backend_t *b) {
    g_free(s->model);
    g_free(s->version);
    g_ptr_array_unref(s->modes);
+   g_array_unref(s->bandwidths);
    g_mutex_clear(&s->model_mutex);
    g_free(s);
    rr_backend_instance_set_data(b, NULL);
