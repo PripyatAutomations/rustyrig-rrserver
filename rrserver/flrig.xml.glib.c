@@ -62,7 +62,7 @@ static bool encode_value(GString *out, const rr_flrig_xml_value_t *a, unsigned d
    return true;
 }
 
-static char *glib_encode(const char *method, const rr_flrig_xml_value_t *args,
+char *rr_flrig_xml_request_encode(const char *method, const rr_flrig_xml_value_t *args,
                          size_t count, size_t *bytes) {
    if (!method || !*method || (count && !args) || count > 16) return NULL;
    for (const unsigned char *p = (const unsigned char *)method; *p; p++)
@@ -308,16 +308,16 @@ static bool glib_decode(const char *xml, size_t bytes, rr_flrig_xml_value_t *out
    return ok != FALSE;
 }
 
-static const rr_flrig_xml_codec_t glib_parser = {
-   .name = "glib", .encode = glib_encode, .decode = glib_decode
+static const rr_flrig_xml_parser_t glib_parser = {
+   .name = "glib", .parse = glib_decode
 };
-const rr_flrig_xml_codec_t *rr_flrig_xml_codec_glib(void) {
+const rr_flrig_xml_parser_t *rr_flrig_xml_parser_glib(void) {
    return &glib_parser;
 }
-const rr_flrig_xml_codec_t *rr_flrig_xml_codec(void) {
+const rr_flrig_xml_parser_t *rr_flrig_xml_parser(void) {
 #ifdef RR_FLRIG_XML_LIBXML2
-   return rr_flrig_xml_codec_libxml2();
+   return rr_flrig_xml_parser_libxml2();
 #else
-   return rr_flrig_xml_codec_glib();
+   return rr_flrig_xml_parser_glib();
 #endif
 }
