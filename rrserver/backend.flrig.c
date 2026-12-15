@@ -258,8 +258,10 @@ static rr_vfo_data_t *poll_state(rr_backend_t *b, rr_server_vfo_t *v) {
    errno = 0;
    long long hz = g_ascii_strtoll(frequency, &end, 10);
    rr_mode_t mode = decode_mode(mode_name);
-   if (end == frequency || *end || errno || hz <= 0 || hz > INT32_MAX ||
-       mode == MODE_NONE) goto failed;
+   if (end == frequency || *end || errno || hz <= 0 || hz > INT32_MAX)
+      goto failed;
+   /* A model-specific mode name must not make good CAT frequency/PTT
+    * observations look like a disconnected transceiver. */
    rr_vfo_data_t *state = calloc(1, sizeof(*state));
    if (!state) goto failed;
    state->id = n;
@@ -282,8 +284,15 @@ static rr_vfo_data_t *poll_state(rr_backend_t *b, rr_server_vfo_t *v) {
    discover_capabilities(b);
    dict_value_t freq_obs = {.l = (long)hz};
    rr_backend_property_observe(b, v, RR_PROP_VFO_FREQUENCY, VAL_LONG, &freq_obs);
-   dict_value_t mode_obs = {.s = (char *)vfo_mode_name(mode)};
-   rr_backend_property_observe(b, v, RR_PROP_VFO_MODE, VAL_STR, &mode_obs);
+   if (mode != MODE_NONE) {
+      dict_value_t mode_obs = {.s = (char *)vfo_mode_name(mode)};
+      rr_backend_property_observe(b, v, RR_PROP_VFO_MODE, VAL_STR, &mode_obs);
+   } else {
+      rr_backend_property_unavailable(b, v, RR_PROP_VFO_MODE);
+      rr_backend_log(b, LOG_DEBUG, "backend.flrig",
+                     "%s: flrig native mode '%s' has no RustyRig mapping",
+                     rr_backend_instance_alias(b), mode_name);
+   }
    g_free(frequency);
    g_free(mode_name);
    return state;
