@@ -150,15 +150,9 @@ static bool libxml2_decode(const char *xml, size_t bytes,
    xmlFreeDoc(doc);
    return ok;
 }
-const rr_flrig_xml_codec_t *rr_flrig_xml_codec_libxml2(void) {
-   /* Both parser engines share the one serializer. */
-   static rr_flrig_xml_codec_t parser = {
-      .name = "libxml2", .decode = libxml2_decode
-   };
-   static gsize initialized;
-   if (g_once_init_enter(&initialized)) {
-      parser.encode = rr_flrig_xml_codec_glib()->encode;
-      g_once_init_leave(&initialized, 1);
-   }
-   return &parser;
+static const rr_flrig_xml_parser_t libxml2_parser = {
+   .name = "libxml2", .parse = libxml2_decode
+};
+const rr_flrig_xml_parser_t *rr_flrig_xml_parser_libxml2(void) {
+   return &libxml2_parser;
 }
