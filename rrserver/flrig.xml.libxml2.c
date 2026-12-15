@@ -31,8 +31,8 @@ static bool libxml2_decode(const char *xml, size_t bytes,
    bool ok = false;
    xmlNode *root = xmlDocGetRootElement(doc);
    xmlNode *fault = element_child(root, "fault");
-   xmlNode *param = fault ? fault :
-      element_child(element_child(root, "params"), "param");
+   xmlNode *params = element_child(root, "params");
+   xmlNode *param = fault ? fault : element_child(params, "param");
    xmlNode *value = element_child(param, "value");
    if (value) {
       xmlNode *typed = value->children;
@@ -63,6 +63,10 @@ static bool libxml2_decode(const char *xml, size_t bytes,
          if (!ok && error) *error = g_strdup("Invalid numeric XML-RPC result");
       }
       xmlFree(data);
+   } else if (!fault && params && root && !xmlStrcmp(root->name, BAD_CAST "methodResponse")) {
+      /* A flrig n:* setter can return an empty params list. */
+      result->type = RR_FLRIG_XML_NONE;
+      ok = true;
    } else if (error) {
       *error = g_strdup("Missing XML-RPC result");
    }
