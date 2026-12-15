@@ -62,7 +62,7 @@
 #include <rrserver/platform.controls.h>
 #include <rrserver/objects.h>
 #include <rrserver/usage.h>
-#include <rrclient/control.graph.h>
+#include <librustyscript/control.graph.h>
 #include <libfwdspmgr/fwdsp-mgr.h>
 #include <libfwdspmgr/fwdsp-ctl.h>
 
