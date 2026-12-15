@@ -128,8 +128,8 @@ fi
 # database bootstrap or any service-start helper can run.
 if [ ! -e /var/lib/rustyrig/db/master.db ]; then
     configured_identity=$(awk '
-        /^[[:space:]]*\\[/ { section = ($0 ~ /^[[:space:]]*\\[general\\]/); next }
-        section && /^[[:space:]]*(domain|station.name)[[:space:]]*=/ {
+        /^[[:space:]]*\[/ { section = ($0 ~ /^[[:space:]]*\[general\]/); next }
+        section && /^[[:space:]]*(domain|station[.]name)[[:space:]]*=/ {
             p=index($0,"="); k=substr($0,1,p-1); v=substr($0,p+1);
             gsub(/^[[:space:]]+|[[:space:]]+$/, "", k);
             gsub(/^[[:space:]]+|[[:space:]]+$/, "", v);
@@ -138,8 +138,8 @@ if [ ! -e /var/lib/rustyrig/db/master.db ]; then
         }
         END { print domain; print node }
     ' /etc/rustyrig/rrserver.site-local.cfg 2>/dev/null || true)
-    site_domain=$(printf '%s\\n' "$configured_identity" | sed -n '1p')
-    site_name=$(printf '%s\\n' "$configured_identity" | sed -n '2p')
+    site_domain=$(printf '%s\n' "$configured_identity" | sed -n '1p')
+    site_name=$(printf '%s\n' "$configured_identity" | sed -n '2p')
     case "$site_domain" in ''|camp.local)
         echo "rustyrig-server: configure a real station domain before database initialization" >&2
         exit 1 ;;
