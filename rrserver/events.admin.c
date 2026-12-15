@@ -1408,8 +1408,9 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
    const bool is_internal = type && !strcmp(type, "internal");
    const bool is_hamlib = type && (!strcmp(type, "hamlib") || !strcmp(type, "hamlib-legacy"));
    const bool is_yaesu = type && !strcmp(type, "yaesu");
+   const bool is_flrig = type && !strcmp(type, "flrig");
    ok = ok && backend_stage_string(alias, 64) && rr_rig_config_alias_valid(alias) &&
-        (is_internal || is_hamlib || is_yaesu) && backend_stage_string(vfos, 64) &&
+        (is_internal || is_hamlib || is_yaesu || is_flrig) && backend_stage_string(vfos, 64) &&
         rr_backend_vfo_spec_valid(vfos);
    if (ok) {
       for (const char *p = vfos; *p; p++) {
@@ -1419,7 +1420,15 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
          }
       }
    }
-   if (ok && !is_internal) {
+   if (ok && is_flrig) {
+      /* The editor's endpoint field is the flrig host, and its numeric field
+       * is the TCP port (not a serial baud rate). Refuse URL/path tricks. */
+      ok = backend_stage_string(device, 200) && *device &&
+           !strpbrk(device, " /?#@\\\\\\t\\r\\n") &&
+           backend_stage_number(baud, 1, 65535) &&
+           backend_stage_string(model, 32);
+   }
+   if (ok && !is_internal && !is_flrig) {
       ok = backend_stage_string(device, 200) && backend_stage_string(model, 32) && backend_stage_number(baud, 4800, 115200);
       if (ok) {
          long speed = strtol(baud, NULL, 10);
@@ -1510,8 +1519,9 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       admin_backend_stage_failed(client, "Cannot prepare backend configuration transaction");
       goto backend_done;
    }
-   const char *fields[7] = {"backend", "vfos", "hamlib.device", "hamlib.model", "hamlib.baud", "yaesu.device", "yaesu.model"};
-   const char *values[7] = {type, vfos, device, model, baud, device, model};
+   const char *fields[] = {"backend", "vfos", "hamlib.device", "hamlib.model", "hamlib.baud",
+                           "yaesu.device", "yaesu.model", "flrig.host", "flrig.port"};
+   const char *values[] = {type, vfos, device, model, baud, device, model, device, baud};
    gboolean saved = TRUE;
    sqlite3_stmt *stmt = NULL;
    /* Replace only fields owned by the SrvRouting backend editor.
@@ -1521,7 +1531,8 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
    if (sqlite3_prepare_v2(configdb,
          "DELETE FROM server_rig_backend_settings WHERE alias=?1 AND key IN ("
          "'backend','vfos','hamlib.device','hamlib.model','hamlib.baud',"
-         "'hamlib.tx-enabled','yaesu.device','yaesu.model','yaesu.baud','deleted')",
+         "'hamlib.tx-enabled','yaesu.device','yaesu.model','yaesu.baud',"
+         "'flrig.host','flrig.port','flrig.tx-enabled','deleted')",
          -1, &stmt, NULL) == SQLITE_OK) {
       sqlite3_bind_text(stmt, 1, alias, -1, SQLITE_TRANSIENT);
       saved = sqlite3_step(stmt) == SQLITE_DONE;
@@ -1533,7 +1544,8 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       if (i >= 2 && is_internal) {
          continue;
       }
-      if (i >= 5 && !is_yaesu) {
+      if (i >= 7 && !is_flrig) continue;
+      if (i >= 5 && i <= 6 && !is_yaesu) {
          continue;
       }
       if (i >= 2 && i <= 4 && !is_hamlib) {
@@ -1568,7 +1580,8 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       sqlite3_finalize(stmt);
    }
    if (saved && !is_internal) {
-      const char *key = is_yaesu ? "yaesu.baud" : "hamlib.tx-enabled";
+      const char *key = is_yaesu ? "yaesu.baud" :
+                        is_flrig ? "flrig.tx-enabled" : "hamlib.tx-enabled";
       const char *value = is_yaesu ? baud : (tx ? tx : "false");
       stmt = NULL;
       saved = sqlite3_prepare_v2(configdb,
@@ -2877,8 +2890,9 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    dict_add(item, "backend_id", alias);
    const bool native_yaesu = !strcmp(backend_type, "yaesu");
    const bool backend_hamlib = !strcmp(backend_type, "hamlib") || !strcmp(backend_type, "hamlib-legacy");
-   const char *backend_device = rr_rig_config_get(alias, native_yaesu ? "yaesu.device" : "hamlib.device");
-   const char *backend_model = rr_rig_config_get(alias, native_yaesu ? "yaesu.model" : "hamlib.model");
+   const bool backend_flrig = !strcmp(backend_type, "flrig");
+   const char *backend_device = rr_rig_config_get(alias, backend_flrig ? "flrig.host" : native_yaesu ? "yaesu.device" : "hamlib.device");
+   const char *backend_model = backend_flrig ? "" : rr_rig_config_get(alias, native_yaesu ? "yaesu.model" : "hamlib.model");
    const char *backend_vfos = rr_rig_config_get(alias, "vfos");
    if (!backend_vfos || !*backend_vfos) {
       backend_vfos = "A B";
@@ -2886,10 +2900,13 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    dict_add(item, "backend_device", backend_device ? backend_device : "");
    dict_add(item, "backend_model", backend_model ? backend_model : "");
    char backend_baud[24];
-   g_snprintf(backend_baud, sizeof(backend_baud), "%d", rr_rig_config_get_int(alias, native_yaesu ? "yaesu.baud" : "hamlib.baud", 38400));
+   g_snprintf(backend_baud, sizeof(backend_baud), "%d", backend_flrig ?
+              rr_rig_config_get_int(alias, "flrig.port", 12345) :
+              rr_rig_config_get_int(alias, native_yaesu ? "yaesu.baud" : "hamlib.baud", 38400));
    dict_add(item, "backend_baud", backend_baud);
    dict_add(item, "backend_vfos", backend_vfos);
-   dict_add(item, "backend_tx_enabled", backend_hamlib && rr_rig_config_get_bool(alias, "hamlib.tx-enabled", false) ? "true" : "false");
+   dict_add(item, "backend_tx_enabled", ((backend_hamlib && rr_rig_config_get_bool(alias, "hamlib.tx-enabled", false)) ||
+      (backend_flrig && rr_rig_config_get_bool(alias, "flrig.tx-enabled", false))) ? "true" : "false");
    /* Status only: never echo the backend's secret to any client,
     * including owners who are re-opening this editor. */
    const char *secret = rr_rig_config_get(alias, "room-key");
