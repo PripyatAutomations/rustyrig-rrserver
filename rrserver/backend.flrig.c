@@ -27,7 +27,9 @@ typedef struct {
    char *model, *version;
    GPtrArray *modes;               /* Native flrig names for supported modes. */
    bool capabilities_probed;
-   GMutex model_mutex; /* main-thread identity reads vs worker discovery */
+   GMutex model_mutex; /* Also protects last error/version/response timestamp. */
+   char last_error[192];
+   long long last_reply_unix;
    guint failed_polls;
    bool ptt_requested;
    gint64 ptt_deadline_us, next_release_retry_us;
@@ -44,6 +46,19 @@ bool rr_backend_flrig_tx_inhibited(const rr_backend_t *b) {
    const flrig_t *s = rr_backend_instance_data(b);
    return s && atomic_load(&s->tx_inhibit);
 }
+bool rr_backend_flrig_diagnostics(const rr_backend_t *b, rr_flrig_diagnostics_t *out) {
+   if (!b || !out || !b->type || strcmp(b->type->name, "flrig")) return false;
+   flrig_t *s = rr_backend_instance_data(b);
+   if (!s) return false;
+   memset(out, 0, sizeof(*out));
+   g_mutex_lock(&s->model_mutex);
+   g_strlcpy(out->version, s->version ? s->version : "", sizeof(out->version));
+   g_strlcpy(out->last_error, s->last_error, sizeof(out->last_error));
+   out->last_reply_unix = s->last_reply_unix;
+   out->tx_inhibited = atomic_load(&s->tx_inhibit);
+   g_mutex_unlock(&s->model_mutex);
+   return true;
+}
 static bool ptt_read(rr_backend_t *b, bool *on);
 static bool idx(rr_server_vfo_t *v, rr_vfo_t *n) {
    return v && rr_server_vfo_native_index(v, n) &&
@@ -58,6 +73,14 @@ static bool rpc(rr_backend_t *b, const char *method,
    if (!s) return false;
    char *error = NULL;
    bool ok = rr_flrig_transport_call(&s->http, method, args, count, result, &error);
+   g_mutex_lock(&s->model_mutex);
+   if (!ok)
+      g_strlcpy(s->last_error, error ? error : "XML-RPC request failed", sizeof(s->last_error));
+   else {
+      s->last_error[0] = 0;
+      s->last_reply_unix = g_get_real_time() / G_USEC_PER_SEC;
+   }
+   g_mutex_unlock(&s->model_mutex);
    if (!ok) {
       if (s->connected || !s->failed_polls)
          rr_backend_log(b, LOG_WARN, "backend.flrig", "%s: %s: %s",
@@ -201,7 +224,10 @@ static void discover_capabilities(rr_backend_t *b) {
    rr_flrig_xml_value_clear(&r);
    if (rpc_optional(b, "main.get_version", &r) &&
        r.type == RR_FLRIG_XML_STRING && r.text) {
+      g_mutex_lock(&s->model_mutex);
+      g_free(s->version);
       s->version = g_strdup(r.text);
+      g_mutex_unlock(&s->model_mutex);
       rr_backend_log(b, LOG_INFO, "backend.flrig",
                      "%s: flrig version %s", rr_backend_instance_alias(b), s->version);
    }
