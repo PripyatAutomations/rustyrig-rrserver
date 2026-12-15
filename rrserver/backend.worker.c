@@ -78,6 +78,7 @@ struct rr_backend_worker {
    bool keyed[MAX_VFOS];
    backend_cache_t cache[MAX_VFOS]; // Written/read only by the server thread.
    rr_backend_observation_fn publish;
+   bool ever_connected, link_connected, link_pending;
 };
 
 static _Thread_local backend_job_t *running_job;
@@ -763,6 +764,7 @@ bool rr_backend_worker_start(rr_backend_t *backend, rr_backend_observation_fn pu
       return true;
    }
    worker->owner = backend;
+   worker->link_pending = true;
    worker->io = *backend;
    worker->io.worker = worker;
    worker->publish = publish;
@@ -801,6 +803,13 @@ void rr_backend_worker_drain(rr_backend_t *backend) {
          job->failed = job->cancelled = true;
       }
       backend_cache_t *cache = &worker->cache[job->index];
+      /* Health changes only after a real completed CAT poll. Do not mark
+       * a backend online just because its worker thread exists. */
+      if (!job->cancelled && job->operation == RR_BACKEND_POLL) {
+         worker->link_pending = false;
+         worker->link_connected = job->observed && job->supported;
+         if (worker->link_connected) worker->ever_connected = true;
+      }
 
       if (!job->cancelled) {
          bool support_changed=cache->supported!=job->supported;
@@ -873,6 +882,15 @@ void rr_backend_worker_drain(rr_backend_t *backend) {
       }
       free_job(job);
    }
+}
+
+/* Called on the owning server thread after completed jobs were drained. */
+const char *rr_backend_worker_connection_state(const rr_backend_t *backend) {
+   if (!backend || !backend->worker) return "disconnected";
+   const struct rr_backend_worker *w = backend->worker;
+   if (w->link_pending) return "connecting";
+   if (w->link_connected) return "connected";
+   return w->ever_connected ? "reconnecting" : "disconnected";
 }
 
 bool rr_backend_worker_busy(rr_backend_t *backend) {
