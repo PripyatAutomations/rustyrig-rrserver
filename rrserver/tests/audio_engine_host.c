@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* The server must use the actual client audio mixer without GTK, a
  * soundcard, a client connection or any fwdsp worker. */
-#include <rrclient/audio.engine.h>
+#include <librustyrig/audio.engine.h>
 #include <assert.h>
 #include <glib.h>
 #include <stdint.h>
