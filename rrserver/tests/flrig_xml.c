@@ -41,6 +41,9 @@ static void decoding(void) {
    g_assert_true(codec->decode(replies[3], strlen(replies[3]), &v, NULL));
    g_assert_cmpstr(v.text, ==, "USB & DATA");
    rr_flrig_xml_value_clear(&v);
+   const char *void_reply = "<methodResponse><params/></methodResponse>";
+   g_assert_true(codec->decode(void_reply, strlen(void_reply), &v, NULL));
+   g_assert_cmpint(v.type, ==, RR_FLRIG_XML_NONE);
 }
 
 static void failures(void) {
