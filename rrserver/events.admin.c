@@ -1395,6 +1395,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
    static const struct {const char *wire, *config;} extras[] = {
       {"name", "name"}, {"reconnect_interval", "reconnect-interval"},
       {"state_interval", "state-interval"}, {"hamlib_timeout", "hamlib.timeout-ms"},
+      {"flrig_timeout", "flrig.timeout-ms"},
       {"rx_independent", "rx-independent-tuning"}, {"audio_per_vfo", "audio.per-vfo"},
       {"audio_backend", "audio.device-backend"}, {"audio_rate", "audio.rate"},
       {"audio_mode", "audio.pipeline-mode"},
@@ -1453,11 +1454,12 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
          case 1: ok = backend_stage_number(v, 0, 3600); break;
          case 2: ok = backend_stage_number(v, 1, 3600); break;
          case 3: ok = backend_stage_number(v, 1, 5000); break;
-         case 4: case 5: ok = !strcmp(v, "true") || !strcmp(v, "false"); break;
-         case 6: ok = !strcmp(v, "alsa") || !strcmp(v, "pulse"); break;
-         case 7: ok = !strcmp(v, "44100") || !strcmp(v, "48000"); break;
-         case 8: ok = !strcmp(v, "generated") || !strcmp(v, "configured"); break;
-         case 9: ok = strlen(v) <= 128 && !strpbrk(v, " \t\r\n"); break;
+         case 4: ok = backend_stage_number(v, 100, 30000); break;
+         case 5: case 6: ok = !strcmp(v, "true") || !strcmp(v, "false"); break;
+         case 7: ok = !strcmp(v, "alsa") || !strcmp(v, "pulse"); break;
+         case 8: ok = !strcmp(v, "44100") || !strcmp(v, "48000"); break;
+         case 9: ok = !strcmp(v, "generated") || !strcmp(v, "configured"); break;
+         case 10: ok = strlen(v) <= 128 && !strpbrk(v, " \\t\\r\\n"); break;
          default: ok = false; break;
          }
          if (!ok) break;
@@ -1465,7 +1467,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
    }
    if (ok) {
       const char *allowed[] = {"alias", "type", "device", "model", "baud", "tx_enabled", "vfos", "create",
-                               "name", "reconnect_interval", "state_interval", "hamlib_timeout",
+                               "name", "reconnect_interval", "state_interval", "hamlib_timeout", "flrig_timeout",
                                "rx_independent", "audio_per_vfo", "audio_backend", "audio_rate", "audio_mode", "room_key"};
       gsize count = 0;
       gchar **keys = g_key_file_get_keys(kf, "backend", &count, NULL);
@@ -2904,6 +2906,9 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
               rr_rig_config_get_int(alias, "flrig.port", 12345) :
               rr_rig_config_get_int(alias, native_yaesu ? "yaesu.baud" : "hamlib.baud", 38400));
    dict_add(item, "backend_baud", backend_baud);
+   char flrig_timeout[24];
+   g_snprintf(flrig_timeout, sizeof(flrig_timeout), "%d", rr_rig_config_get_int(alias, "flrig.timeout-ms", 2000));
+   dict_add(item, "flrig_timeout", flrig_timeout);
    dict_add(item, "backend_vfos", backend_vfos);
    dict_add(item, "backend_tx_enabled", ((backend_hamlib && rr_rig_config_get_bool(alias, "hamlib.tx-enabled", false)) ||
       (backend_flrig && rr_rig_config_get_bool(alias, "flrig.tx-enabled", false))) ? "true" : "false");
