@@ -15,6 +15,7 @@
 #include <strings.h>
 #include <math.h>
 #include <errno.h>
+#include <stdatomic.h>
 
 typedef struct {
    rr_flrig_transport_t http;
