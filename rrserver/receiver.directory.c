@@ -18,7 +18,7 @@
 #include <librrprotocol/rrprotocol.h>
 #include <librrprotocol/server.events.h>
 #include <rrserver/receiver.directory.h>
-#include <rrclient/directory.sources.edit.h>
+#include <librustyrig/directory.sources.h>
 
 #define DIR_MAX_BODY (8u * 1024u * 1024u)
 #define DIR_CHUNK 12000u
