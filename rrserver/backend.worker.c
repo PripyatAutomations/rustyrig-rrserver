@@ -807,8 +807,15 @@ void rr_backend_worker_drain(rr_backend_t *backend) {
        * a backend online just because its worker thread exists. */
       if (!job->cancelled && job->operation == RR_BACKEND_POLL) {
          worker->link_pending = false;
-         worker->link_connected = job->observed && job->supported;
-         if (worker->link_connected) worker->ever_connected = true;
+         /* A failing secondary VFO must not make a healthy primary CAT
+          * connection appear disconnected. Any positive VFO poll establishes
+          * liveness; primary VFO failure clears it. */
+         if (job->observed && job->supported) {
+            worker->link_connected = true;
+            worker->ever_connected = true;
+         } else if (job->index == VFO_A) {
+            worker->link_connected = false;
+         }
       }
 
       if (!job->cancelled) {
