@@ -9,7 +9,7 @@
 #include <librrprotocol/auth.h>
 #include <rrserver/objects.h>
 #include <rrserver/cfg.rig.h>
-#include <rrclient/objects.h>
+#include "fixtures/client.objects.h"
 static rrconn_t object_server_session, object_client_session;
 static rr_object_cache_t *object_cache;
 static unsigned object_results;

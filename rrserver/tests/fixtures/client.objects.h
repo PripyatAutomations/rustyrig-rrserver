@@ -1,3 +1,4 @@
+/* Test-only client object-cache declarations; never installed as server API. */
 //      This is part of rustyrig-fw. https://github.com/pripyatautomations/rustyrig-fw
 //
 // SPDX-License-Identifier: GPL-2.0-only

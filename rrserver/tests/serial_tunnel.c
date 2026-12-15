@@ -16,8 +16,8 @@
 #include <librrprotocol/rrprotocol.h>
 #include <librrprotocol/ws.serial.h>
 #include <librrprotocol/server.events.h>
-#include <rrclient/sercom.h>
-#include <rrclient/objects.h>
+#include "fixtures/client.sercom.h"
+#include "fixtures/client.objects.h"
 #include <rrserver/serial.h>
 #include <rrserver/globalstate.h>
 #include <rrserver/rig.registry.h>

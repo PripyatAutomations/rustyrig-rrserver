@@ -1,10 +1,11 @@
+/* Test-only client serial transport declarations; never installed as server API. */
 //      This is part of rustyrig-fw. https://github.com/pripyatautomations/rustyrig-fw
 //
 // SPDX-License-Identifier: GPL-2.0-only
 #ifndef RRCLIENT_SERCOM_H
 #define RRCLIENT_SERCOM_H
 #include <stdbool.h>
-#include <rrclient/serial.h>
+#include "client.serial.h"
 #include <librustyaxe/core.h>
 typedef struct {
    const char *name, *service, *profile, *path, *state;
