@@ -2592,15 +2592,26 @@ static void inventory_entry(rrconn_t *client, const char *request, struct catalo
    }
 }
 
-/* Signed catalog identity fields belong to server-to-server envelopes only. Strip them from client-facing object and inventory dictionaries. */
+/* Signed mesh descriptors carry server-only identity and catalog
+ * metadata. Client-facing object.descriptor / inventory-entry frames must
+ * never contain those fields: the strict v2 wire registry intentionally
+ * rejects catalog.* (e.g. catalog.key-required). The client receives the
+ * relevant public value as inventory.key-required on inventory entries. */
 void rr_relay_strip_catalog_identity(dict *d) {
    if (!d) {
       return;
    }
-   static const char *fields[] = {"identity.owner",     "identity.domain",   "identity.public-key", "identity.scheme", "identity.operation",
-                                  "identity.signature", "identity.revision", "identity.timestamp",  "identity.nonce",  "identity.session"};
+   static const char *fields[] = {
+      "identity.owner", "identity.domain", "identity.public-key",
+      "identity.scheme", "identity.operation", "identity.signature",
+      "identity.revision", "identity.timestamp", "identity.nonce",
+      "identity.session",
+      "catalog.expected", "catalog.key-required", "catalog.mask",
+      "catalog.parent", "catalog.rig", "catalog.room", "catalog.service",
+      "catalog.visibility"
+   };
 
-   for (unsigned i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+   for (unsigned i = 0; i < G_N_ELEMENTS(fields); ++i) {
       dict_del(d, fields[i]);
    }
 }
