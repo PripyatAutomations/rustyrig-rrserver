@@ -189,6 +189,13 @@ static rr_vfo_data_t *poll_state(rr_backend_t *b, rr_server_vfo_t *v) {
          if (!on) s->tx_inhibit = false;
       }
    }
+   if (!s->model) {
+      char *name = NULL;
+      if (call_text(b, "rig.get_xcvr", &name))
+         s->model = name;
+      else
+         g_free(name);
+   }
    dict_value_t freq_obs = {.l = (long)hz};
    rr_backend_property_observe(b, v, RR_PROP_VFO_FREQUENCY, VAL_LONG, &freq_obs);
    dict_value_t mode_obs = {.s = (char *)vfo_mode_name(mode)};
@@ -249,6 +256,7 @@ static bool ptt_set(rr_backend_t *b, rr_server_vfo_t *v, bool on) {
    return false;
 }
 static int cw_check(rr_backend_t *b, rr_server_vfo_t *v, bool starting) {
+   (void)starting;
    flrig_t *s = fl(b);
    rr_vfo_t n;
    if (!s || !idx(v, &n) || !s->known[n] || s->tx_inhibit ||
