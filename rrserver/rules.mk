@@ -42,6 +42,21 @@ rrserver_objs += backend.internal.o	# Internal backend for server-owned physical
 rrserver_objs += backend.register.o	# Build-selected backend type registration
 rrserver_objs += backend.worker.o       # Per-instance hardware workers and main-thread completions
 rrserver_objs += backend.yaesu.o	# Native FT-891 Yaesu CAT (no Hamlib dependency)
+# flrig XML-RPC wire codec is independent of the HTTP transport and backend.
+# Default needs no extra package; make FLRIG_XML=libxml2 selects full XML parser.
+FLRIG_XML ?= glib
+rrserver_objs += flrig.xml.glib.o
+ifeq ($(FLRIG_XML),libxml2)
+ifeq ($(shell pkg-config --exists libxml-2.0 && echo yes),)
+$(error FLRIG_XML=libxml2 requires libxml2 development files)
+endif
+rrserver_objs += flrig.xml.libxml2.o
+CFLAGS_RRSERVER += -DRR_FLRIG_XML_LIBXML2=1 $(shell pkg-config --cflags libxml-2.0)
+LDFLAGS_RRSERVER += $(shell pkg-config --libs libxml-2.0)
+else ifneq ($(FLRIG_XML),glib)
+$(error Unknown FLRIG_XML=$(FLRIG_XML); choose glib or libxml2)
+endif
+
 rrserver_objs += bridge.access.o
 rrserver_objs += bridge.hints.o
 rrserver_objs += bridge.manager.o
