@@ -26,19 +26,21 @@ typedef struct rr_flrig_xml_value {
    size_t item_count;
 } rr_flrig_xml_value_t;
 
-typedef struct rr_flrig_xml_codec {
-   const char *name;               /* Parser name, for diagnostics. */
-   char *(*encode)(const char *method, const rr_flrig_xml_value_t *args,
-                   size_t count, size_t *bytes);
-   bool (*decode)(const char *xml, size_t bytes, rr_flrig_xml_value_t *value,
-                  char **error);
-} rr_flrig_xml_codec_t;
+/* Request serialization is shared, regardless of parser selection. */
+char *rr_flrig_xml_request_encode(const char *method,
+                                  const rr_flrig_xml_value_t *args,
+                                  size_t count, size_t *bytes);
+typedef struct rr_flrig_xml_parser {
+   const char *name;
+   bool (*parse)(const char *xml, size_t bytes, rr_flrig_xml_value_t *value,
+                 char **error);
+} rr_flrig_xml_parser_t;
 
-/* GLib is the default XML parser; libxml2 is an optional alternative. */
-const rr_flrig_xml_codec_t *rr_flrig_xml_codec_glib(void);
+/* GLib GMarkup is the default response parser; libxml2 is optional. */
+const rr_flrig_xml_parser_t *rr_flrig_xml_parser_glib(void);
 #ifdef RR_FLRIG_XML_LIBXML2
-const rr_flrig_xml_codec_t *rr_flrig_xml_codec_libxml2(void);
+const rr_flrig_xml_parser_t *rr_flrig_xml_parser_libxml2(void);
 #endif
-const rr_flrig_xml_codec_t *rr_flrig_xml_codec(void);
+const rr_flrig_xml_parser_t *rr_flrig_xml_parser(void);
 void rr_flrig_xml_value_clear(rr_flrig_xml_value_t *value);
 #endif
