@@ -6,15 +6,13 @@ subprocess, Python runtime, or libcurl requirement in this path.
 
 ## XML-RPC implementation
 
-The HTTP transport and XML codec are independent C modules:
+The HTTP transport, shared XML-RPC request writer, and selectable response parser are independent C modules:
 
 - `backend.flrig.c` maps rrserver CAT operations to flrig XML-RPC methods.
 - `flrig.transport.c` performs bounded HTTP requests on the existing per-rig
   backend worker, using GIO sockets.
-- `flrig.xml.glib.c` provides the default no-extra-dependency XML-RPC scalar
-  codec, based on GLib GMarkup.
-- `flrig.xml.libxml2.c` is an optional alternative response parser. Both
-  codecs share the same request encoder and `rr_flrig_xml_codec_t` interface.
+- `flrig.xml.glib.c` provides the common request writer and default GLib GMarkup response parser, supporting nested XML-RPC arrays, structs, booleans and scalars.
+- `flrig.xml.libxml2.c` is an optional alternative response parser. Both parsers implement the `rr_flrig_xml_parser_t` interface.
 
 Build with `make FLRIG_XML=glib` (default), or
 `make FLRIG_XML=libxml2` if `libxml2` development headers are installed.
@@ -42,19 +40,15 @@ the backend endpoint field is the hostname/IP, and the numeric field is the
 Use `vfos = A` when the radio/flrig configuration has no independently
 readable VFO B.
 
-The first implementation supports VFO A/B frequency, mode read/write,
-PTT read/write and transceiver identification. Capabilities, bandwidth,
-split and advanced controls are intentionally a later layer.
+The backend supports VFO A/B frequency and mode read/write with verification, PTT readback and guarded TX, transceiver and version identification, advertised modes and bandwidths, split, VFO swap, volume, power, and lower-rate meter observations. Unsupported VFO B is disabled when A remains reachable. A numeric bandwidth setter remains unimplemented pending hardware-specific validation.
 
 ## TX and operational safety
 
-- TX is disabled unless `flrig.tx-enabled=true` **and** rrserver's own
-  authorization allows transmission.
+- Newly configured flrig rigs enable the experimental CAT TX checkbox; TX requires `flrig.tx-enabled=true` **and** rrserver's own authorization. Previously saved settings are preserved.
 - A clean startup must observe PTT OFF before considering key-down requests.
 - XML-RPC failures latch a TX inhibit. An explicit, verified PTT-OFF operation
   is necessary to clear the inhibit after ambiguous connection state.
-- During normal shutdown rrserver attempts PTT OFF and reports an unconfirmed
-  release rather than assuming it succeeded.
+- A configurable per-rig CAT PTT watchdog (`flrig.ptt-max-ms`, default 30000) attempts a release when transmission exceeds its limit, then latches TX inhibition. During normal shutdown rrserver attempts PTT OFF and reports an unconfirmed release rather than assuming it succeeded.
 - If the network or flrig itself dies while transmitting, rrserver **cannot
   guarantee RF release**. A hardware PTT watchdog/timeout is strongly
   recommended before enabling remote TX.
@@ -77,3 +71,9 @@ and performs native C HTTP calls. Python is **only** used for this test fixture.
 
 Live interop against flrig, unsupported-VFO behavior, mode-name variation and
 PTT safety still need hardware testing before production TX is enabled.
+
+## Connection-state telemetry and tests
+
+SrvRouting rig backend blocks now display high-contrast **Connecting**, **Connected**, **Reconnecting**, **Disconnected** and (for flrig's TX latch) **TX inhibited** backgrounds. These use the common rrserver CAT worker poll health for all backend types and do not alter graph layout. The properties dialog includes Test Connection, a read-only worker-queued CAT probe, and flrig version, last reply timestamp and last error. The test-only Python mock supports injectable XML-RPC faults, missing VFO B, PTT readback failure and timeout; no Python dependency is introduced for rrserver runtime. Shared backend-worker state transitions have regression tests.
+
+**Implementation is committed but compilation, automated tests and live flrig TX remain unverified.** A CAT software watchdog is not a substitute for a physical hardware PTT timeout.
