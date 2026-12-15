@@ -198,7 +198,8 @@ static void parser_text(GMarkupParseContext *ctx, const gchar *text, gsize len,
 static bool complete_frame(value_frame_t *f, rr_flrig_xml_value_t *out) {
    out->type = f->typed ? f->type : RR_FLRIG_XML_STRING;
    out->name = g_steal_pointer(&f->name);
-   char *text = g_strstrip(f->text->str), *end = NULL;
+   const char *text = f->text->str;
+   char *end = NULL;
    errno = 0;
    switch (out->type) {
    case RR_FLRIG_XML_INT:
