@@ -1400,7 +1400,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       {"rx_independent", "rx-independent-tuning"}, {"audio_per_vfo", "audio.per-vfo"},
       {"audio_backend", "audio.device-backend"}, {"audio_rate", "audio.rate"},
       {"audio_mode", "audio.pipeline-mode"},
-      {"room_key", "room-key"}
+      {"room_key", "room-key"}, {"flrig_ptt_max", "flrig.ptt-max-ms"}
    };
    gchar *extra_values[G_N_ELEMENTS(extras)] = {0};
    for (guint i = 0; ok && i < G_N_ELEMENTS(extras); i++)
@@ -1461,6 +1461,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
          case 8: ok = !strcmp(v, "44100") || !strcmp(v, "48000"); break;
          case 9: ok = !strcmp(v, "generated") || !strcmp(v, "configured"); break;
          case 10: ok = strlen(v) <= 128 && !strpbrk(v, " \t\r\n"); break;
+         case 11: ok = backend_stage_number(v, 1000, 180000); break;
          default: ok = false; break;
          }
          if (!ok) break;
@@ -1469,7 +1470,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
    if (ok) {
       const char *allowed[] = {"alias", "type", "device", "model", "baud", "tx_enabled", "vfos", "create",
                                "name", "reconnect_interval", "state_interval", "hamlib_timeout", "flrig_timeout",
-                               "rx_independent", "audio_per_vfo", "audio_backend", "audio_rate", "audio_mode", "room_key"};
+                               "rx_independent", "audio_per_vfo", "audio_backend", "audio_rate", "audio_mode", "room_key", "flrig_ptt_max"};
       gsize count = 0;
       gchar **keys = g_key_file_get_keys(kf, "backend", &count, NULL);
       ok = keys && count <= G_N_ELEMENTS(allowed);
@@ -2943,6 +2944,9 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    char flrig_timeout[24];
    g_snprintf(flrig_timeout, sizeof(flrig_timeout), "%d", rr_rig_config_get_int(alias, "flrig.timeout-ms", 2000));
    dict_add(item, "flrig_timeout", flrig_timeout);
+   char flrig_ptt_max[24];
+   g_snprintf(flrig_ptt_max, sizeof(flrig_ptt_max), "%d", rr_rig_config_get_int(alias, "flrig.ptt-max-ms", 30000));
+   dict_add(item, "flrig_ptt_max", flrig_ptt_max);
    dict_add(item, "backend_vfos", backend_vfos);
    dict_add(item, "backend_tx_enabled", ((backend_hamlib && rr_rig_config_get_bool(alias, "hamlib.tx-enabled", false)) ||
       (backend_flrig && rr_rig_config_get_bool(alias, "flrig.tx-enabled", false))) ? "true" : "false");
