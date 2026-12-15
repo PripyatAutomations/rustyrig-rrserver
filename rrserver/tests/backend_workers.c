@@ -27,7 +27,7 @@ static int socket_pair[2] = {-1, -1};
 typedef struct fixture {
    pthread_mutex_t mutex;
    pthread_cond_t condition;
-   bool blocked, entered, released, thread_known, ptt;
+   bool blocked, entered, released, thread_known, ptt, fail_poll;
    pthread_t thread;
    long frequency;
    unsigned polls, writes;
@@ -113,6 +113,7 @@ static rr_vfo_data_t *poll_state(rr_backend_t *backend, rr_server_vfo_t *vfo) {
       pthread_cond_wait(&io->condition, &io->mutex);
    }
    pthread_mutex_unlock(&io->mutex);
+   if (io->fail_poll) return NULL;
    dict_value_t value = {.l = io->frequency};
    rr_backend_property_observe(backend, vfo, RR_PROP_VFO_FREQUENCY, VAL_LONG, &value);
    rr_vfo_data_t *state = calloc(1, sizeof(*state));
@@ -195,6 +196,19 @@ int main(void) {
    fixture_t *blocked = rr_backend_instance_data(s);
    blocked->blocked = true;
    assert(!rr_backend_worker_start(s, published) && !rr_backend_worker_start(f, published));
+   assert(!strcmp(rr_backend_worker_connection_state(f), "connecting"));
+   assert(!rr_backend_worker_submit(f, b, RR_BACKEND_POLL, (dict_value_t){0}, NULL, NULL));
+   drain_until_idle(f);
+   assert(!strcmp(rr_backend_worker_connection_state(f), "connected"));
+   fixture_t *fast_io = rr_backend_instance_data(f);
+   fast_io->fail_poll = true;
+   assert(!rr_backend_worker_submit(f, b, RR_BACKEND_POLL, (dict_value_t){0}, NULL, NULL));
+   drain_until_idle(f);
+   assert(!strcmp(rr_backend_worker_connection_state(f), "reconnecting"));
+   fast_io->fail_poll = false;
+   assert(!rr_backend_worker_submit(f, b, RR_BACKEND_POLL, (dict_value_t){0}, NULL, NULL));
+   drain_until_idle(f);
+   assert(!strcmp(rr_backend_worker_connection_state(f), "connected"));
    assert(!rr_backend_worker_submit(s, a, RR_BACKEND_POLL, (dict_value_t){0}, NULL, NULL));
    pthread_mutex_lock(&blocked->mutex);
    while (!blocked->entered) {
