@@ -37,7 +37,7 @@ int main(int argc, char **argv) {
    g_assert_cmpint(port, >, 0);
    t = (rr_flrig_transport_t) {
       .host = "127.0.0.1", .port = (uint16_t)port,
-      .timeout_ms = 2000, .codec = rr_flrig_xml_codec()
+      .timeout_ms = 2000, .parser = rr_flrig_xml_parser()
    };
    rr_flrig_xml_value_t r = call("rig.get_vfoA", NULL, 0);
    g_assert_cmpstr(r.text, ==, "14074000");
