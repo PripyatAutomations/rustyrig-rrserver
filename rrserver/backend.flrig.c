@@ -163,8 +163,19 @@ static rr_vfo_data_t *poll_state(rr_backend_t *b, rr_server_vfo_t *v) {
    if (!s || !idx(v, &n) || !s->supported[n]) return NULL;
    char method[40], *frequency = NULL, *mode_name = NULL;
    g_snprintf(method, sizeof(method), "rig.get_vfo%s", suffix(n));
-   bool ok = call_text(b, method, &frequency);
+   rr_flrig_xml_value_t raw_frequency = {0};
+   bool ok = rpc(b, method, NULL, 0, &raw_frequency);
    if (!ok) goto failed;
+   if (raw_frequency.type == RR_FLRIG_XML_STRING)
+      frequency = g_strdup(raw_frequency.text);
+   else if (raw_frequency.type == RR_FLRIG_XML_INT)
+      frequency = g_strdup_printf("%lld", raw_frequency.integer);
+   else if (raw_frequency.type == RR_FLRIG_XML_DOUBLE &&
+            isfinite(raw_frequency.real) && raw_frequency.real > 0 &&
+            raw_frequency.real < INT32_MAX)
+      frequency = g_strdup_printf("%.0f", raw_frequency.real);
+   rr_flrig_xml_value_clear(&raw_frequency);
+   if (!frequency) goto failed;
    g_snprintf(method, sizeof(method), "rig.get_mode%s", suffix(n));
    ok = call_text(b, method, &mode_name);
    if (!ok) goto failed;
