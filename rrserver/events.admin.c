@@ -2334,6 +2334,14 @@ static void admin_access_requests(rrconn_t *client, dict *request) {
          dict_add(reply, "queued", queued ? "true" : "false");
          dict_add(reply, "state", backend->worker ?
              rr_backend_worker_connection_state(backend) : "connected");
+         rr_flrig_diagnostics_t diagnostics = {0};
+         if (rr_backend_flrig_diagnostics(backend, &diagnostics)) {
+            dict_add(reply, "version", diagnostics.version);
+            dict_add(reply, "last_error", diagnostics.last_error);
+            char last_reply[32];
+            g_snprintf(last_reply, sizeof(last_reply), "%lld", diagnostics.last_reply_unix);
+            dict_add(reply, "last_reply", last_reply);
+         }
          rrserver_admin_send(client, "server-audio-routing", "backend-probe", reply);
          dict_free(reply);
       }
@@ -2924,6 +2932,14 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
        rr_rig_config_get_bool(alias, "flrig.tx-enabled", false) &&
        rr_backend_flrig_tx_inhibited(backend)) link = "tx-inhibited";
    dict_add(item, "backend_connection", link);
+   rr_flrig_diagnostics_t flrig_diag = {0};
+   if (rr_backend_flrig_diagnostics(backend, &flrig_diag)) {
+      dict_add(item, "backend_version", flrig_diag.version);
+      dict_add(item, "backend_last_error", flrig_diag.last_error);
+      char last_reply[32];
+      g_snprintf(last_reply, sizeof(last_reply), "%lld", flrig_diag.last_reply_unix);
+      dict_add(item, "backend_last_reply", last_reply);
+   }
    dict_add(item, "backend_id", alias);
    const bool native_yaesu = !strcmp(backend_type, "yaesu");
    const bool backend_hamlib = !strcmp(backend_type, "hamlib") || !strcmp(backend_type, "hamlib-legacy");
