@@ -2313,6 +2313,32 @@ static void admin_access_requests(rrconn_t *client, dict *request) {
       return;
    }
 
+   if (!strcmp(action, "rig-backend-probe")) {
+      /* Read-only CAT probe is queued on the hardware worker. Never open a
+       * network socket or touch PTT on the server event loop. */
+      const char *alias = dict_get(request, "talk.data", "");
+      rr_server_rig_t *radio = rig.rigs && rr_rig_config_alias_valid(alias) ?
+         rr_rig_registry_find_alias(rig.rigs, alias) : NULL;
+      rr_backend_t *backend = radio ? rr_server_rig_backend(radio) : NULL;
+      if (!admin_actor_has_priv(client, "owner|superadmin") || !backend) {
+         ws_send_error(client, "Owner permission and an active rig are required to probe CAT");
+         return;
+      }
+      rr_server_vfo_t *vfo = rr_server_vfo_find_alias(radio, "A");
+      bool queued = vfo && !rr_backend_poll_rig(radio, vfo);
+      dict *reply = dict_new();
+      if (reply) {
+         dict_add(reply, "alias", alias);
+         dict_add(reply, "queued", queued ? "true" : "false");
+         dict_add(reply, "state", backend->worker ?
+             rr_backend_worker_connection_state(backend) : "connected");
+         rrserver_admin_send(client, "server-audio-routing", "backend-probe", reply);
+         dict_free(reply);
+      }
+      Log(LOG_INFO, "backend", "Rig %s CAT test %s by %s", alias,
+          queued ? "queued" : "rejected", client->chatname);
+      return;
+   }
    if (!strcmp(action, "rig-backend-stage")) {
       admin_backend_stage(client, request);
       return;
@@ -4347,7 +4373,7 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
     * The dispatcher owns the request and frees it exactly once. */
    if (!strncmp(action, "access-request-", 15) || !strcmp(action, "routing-get") || !strcmp(action, "routing-put") || !strcmp(action, "audio-routing-get") ||
        !strcmp(action, "audio-routing-put") || !strcmp(action, "pipeline-inventory") ||
-       !strcmp(action, "rig-backend-stage")) {
+       !strcmp(action, "rig-backend-stage") || !strcmp(action, "rig-backend-probe")) {
       admin_access_requests(client, request);
       dict_free(request);
 
