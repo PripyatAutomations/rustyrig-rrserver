@@ -21,11 +21,13 @@ typedef struct {
    rr_vfo_data_t state[MAX_VFOS];
    bool known[MAX_VFOS], supported[MAX_VFOS];
    bool ptt_known, ptt, tx_inhibit, connected;
+   bool startup_verified, fault_seen;
    char *model;
    guint failed_polls;
 } flrig_t;
 
 static flrig_t *fl(rr_backend_t *b) { return rr_backend_instance_data(b); }
+static bool ptt_read(rr_backend_t *b, bool *on);
 static bool idx(rr_server_vfo_t *v, rr_vfo_t *n) {
    return v && rr_server_vfo_native_index(v, n) &&
           (*n == VFO_A || *n == VFO_B);
@@ -47,6 +49,7 @@ static bool rpc(rr_backend_t *b, const char *method,
       s->connected = false;
       s->ptt_known = false;
       s->tx_inhibit = true;
+      s->fault_seen = true;
    } else {
       s->connected = true;
    }
@@ -176,6 +179,16 @@ static rr_vfo_data_t *poll_state(rr_backend_t *b, rr_server_vfo_t *v) {
    s->known[n] = true;
    s->state[n] = *state;
    s->failed_polls = 0;
+   /* Only a clean first connection may arm TX eligibility after observing
+    * PTT OFF. A connection fault keeps the inhibit latched until an explicit
+    * verified PTT-OFF operation, never merely a successful reconnect. */
+   if (!s->startup_verified && !s->fault_seen) {
+      bool on = true;
+      if (ptt_read(b, &on)) {
+         s->startup_verified = true;
+         if (!on) s->tx_inhibit = false;
+      }
+   }
    dict_value_t freq_obs = {.l = (long)hz};
    rr_backend_property_observe(b, v, RR_PROP_VFO_FREQUENCY, VAL_LONG, &freq_obs);
    dict_value_t mode_obs = {.s = (char *)vfo_mode_name(mode)};
@@ -228,7 +241,11 @@ static bool ptt_set(rr_backend_t *b, rr_server_vfo_t *v, bool on) {
       s->tx_inhibit = true;
       return true;
    }
-   if (!on) s->tx_inhibit = false; /* Verified OFF releases the latch. */
+   if (!on) {
+      s->tx_inhibit = false; /* Verified OFF releases the latch. */
+      s->fault_seen = false;
+      s->startup_verified = true;
+   }
    return false;
 }
 static int cw_check(rr_backend_t *b, rr_server_vfo_t *v, bool starting) {
