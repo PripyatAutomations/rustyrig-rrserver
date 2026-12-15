@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #ifndef RRSERVER_AUDIO_ROUTING_H
 #define RRSERVER_AUDIO_ROUTING_H
-#include <rrclient/audio.route.model.h>
+#include <librustyrig/audio.route.model.h>
 #include "cw.edges.h"
 #include <librustyrig/audio.graph.h>
 /* Borrow a new owning reference to the prepared runtime graph epoch.
