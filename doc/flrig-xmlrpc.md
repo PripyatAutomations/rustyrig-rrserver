@@ -40,7 +40,7 @@ the backend endpoint field is the hostname/IP, and the numeric field is the
 Use `vfos = A` when the radio/flrig configuration has no independently
 readable VFO B.
 
-The backend supports VFO A/B frequency and mode read/write with verification, PTT readback and guarded TX, transceiver and version identification, advertised modes and bandwidths, split, VFO swap, volume, power, and lower-rate meter observations. Unsupported VFO B is disabled when A remains reachable. A numeric bandwidth setter remains unimplemented pending hardware-specific validation.
+The backend supports VFO A/B frequency and mode read/write with verification, PTT readback and guarded TX, transceiver and version identification, advertised modes and bandwidths, split, VFO swap, volume, power, and lower-rate meter observations. Unsupported VFO B is disabled when A remains reachable. Bandwidth readback and numeric writes use flrig's `rig.get_bwA/B` and `rig.set_verify_bandwidth`; writes require the requested VFO to be confirmed active so a VFO-B change cannot accidentally modify VFO A. flrig may round to an advertised supported width. Hardware interoperability still needs validation.
 
 ## TX and operational safety
 
