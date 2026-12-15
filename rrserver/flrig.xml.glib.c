@@ -42,7 +42,7 @@ static char *glib_encode(const char *method, const rr_flrig_xml_value_t *args,
 
 typedef struct {
    unsigned depth, value_depth, typed_depth;
-   bool fault, have_value, in_fault_string;
+   bool fault, have_value, in_fault_string, method_response, params_seen;
    rr_flrig_xml_type_t type;
    GString *value;
    GString *fault_text;
@@ -54,6 +54,8 @@ static void parser_start(GMarkupParseContext *ctx, const gchar *name,
    (void)ctx; (void)attrs; (void)attr_values; (void)err;
    parse_state_t *s = user;
    s->depth++;
+   if (s->depth == 1 && !strcmp(name, "methodResponse")) s->method_response = true;
+   if (s->depth == 2 && !strcmp(name, "params")) s->params_seen = true;
    if (!strcmp(name, "fault")) s->fault = true;
    if (!strcmp(name, "value") && !s->value_depth) s->value_depth = s->depth;
    if (s->value_depth && s->depth == s->value_depth + 1 && !s->have_value) {
@@ -104,12 +106,17 @@ static bool glib_decode(const char *xml, size_t bytes, rr_flrig_xml_value_t *out
    GError *parse_error = NULL;
    gboolean ok = g_markup_parse_context_parse(ctx, xml, bytes, &parse_error) &&
                  g_markup_parse_context_end_parse(ctx, &parse_error);
-   if (!ok || state.fault || !state.have_value) {
+   if (!ok || state.fault || !state.method_response ||
+       (!state.have_value && !state.params_seen)) {
       if (error) *error = g_strdup(state.fault && state.fault_text->len ?
                               state.fault_text->str :
                               parse_error ? parse_error->message :
                               state.fault ? "XML-RPC fault" : "Missing XML-RPC result");
       ok = FALSE;
+   } else if (!state.have_value) {
+      /* flrig documents several setters with no return value (n:i).
+       * An empty XML-RPC params response is a valid success. */
+      out->type = RR_FLRIG_XML_NONE;
    } else {
       const char *v = state.value->str;
       char *end = NULL;
