@@ -604,6 +604,13 @@ void rr_relay_send_remote(const char *event, const void *data, size_t length, rr
     * delivered. */
    bool reachable = rrserver_links_route(r->origin) != NULL;
    bool delivered = reachable && rr_relay_packet(r->origin, "reply", r->id, NULL, forward);
+   if (!strcmp(dict_get(forward, "talk.target", ""), "server-audio-routing") &&
+       !strcmp(dict_get(forward, "talk.action", ""), "snapshot")) {
+      Log(delivered ? LOG_INFO : LOG_WARN, "relay.admin",
+          "SrvRouting snapshot relay owner=%s origin=%s delivered=%s reachable=%s",
+          rrserver_links_node(), r->origin, delivered ? "yes" : "no",
+          reachable ? "yes" : "no");
+   }
    io->result = true; /* consumed by the virtual-session transport */
 
    if (!delivered) {
