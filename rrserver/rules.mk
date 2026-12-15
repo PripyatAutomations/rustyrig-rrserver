@@ -208,7 +208,7 @@ else
 RRSERVER_SCRIPT_SDK_READY := $(shell pkg-config --exists librustyscript && echo yes)
 endif
 ifeq ($(RRSERVER_SCRIPT_SDK_READY),yes)
-rrserver_objs += script.o
+rrserver_objs += script.o script.graph.o script.gpio.o
 # RustyScript host and common bindings are supplied by librustyrig.
 CFLAGS_RRSERVER += -DRR_HAVE_RUSTYSCRIPT $(shell pkg-config --cflags librustyscript 2>/dev/null)
 RRSERVER_SCRIPT_LIBS := $(shell pkg-config --libs librustyscript 2>/dev/null)
