@@ -23,6 +23,7 @@ typedef struct {
    bool ptt_known, ptt, tx_inhibit, connected;
    bool startup_verified, fault_seen;
    char *model;
+   GMutex model_mutex; /* main-thread identity reads vs worker discovery */
    guint failed_polls;
 } flrig_t;
 
@@ -121,6 +122,7 @@ static bool create(rr_backend_t *b) {
       g_free(s);
       return true;
    }
+   g_mutex_init(&s->model_mutex);
    s->http.port = (uint16_t)port;
    s->http.timeout_ms = (unsigned)timeout;
    s->http.codec = rr_flrig_xml_codec();
@@ -146,6 +148,7 @@ static void destroy(rr_backend_t *b) {
    rr_flrig_xml_value_clear(&response);
    g_free(s->http.host);
    g_free(s->model);
+   g_mutex_clear(&s->model_mutex);
    g_free(s);
    rr_backend_instance_set_data(b, NULL);
 }
@@ -192,10 +195,12 @@ static rr_vfo_data_t *poll_state(rr_backend_t *b, rr_server_vfo_t *v) {
    }
    if (!s->model) {
       char *name = NULL;
-      if (call_text(b, "rig.get_xcvr", &name))
-         s->model = name;
-      else
-         g_free(name);
+      if (call_text(b, "rig.get_xcvr", &name)) {
+         g_mutex_lock(&s->model_mutex);
+         if (!s->model) s->model = name;
+         else g_free(name);
+         g_mutex_unlock(&s->model_mutex);
+      } else g_free(name);
    }
    dict_value_t freq_obs = {.l = (long)hz};
    rr_backend_property_observe(b, v, RR_PROP_VFO_FREQUENCY, VAL_LONG, &freq_obs);
@@ -310,7 +315,11 @@ static bool mode_set(rr_backend_t *b, rr_server_vfo_t *v, rr_mode_t mode) {
 }
 static const char *model_name(rr_backend_t *b) {
    flrig_t *s = fl(b);
-   return s && s->model ? s->model : "flrig-controlled transceiver";
+   if (!s) return "flrig-controlled transceiver";
+   g_mutex_lock(&s->model_mutex);
+   const char *name = s->model ? s->model : "flrig-controlled transceiver";
+   g_mutex_unlock(&s->model_mutex);
+   return name; /* Immutable until the worker has stopped at teardown. */
 }
 static const rr_backend_funcs_t api = {
    .create = create, .destroy = destroy, .poll_state = poll_state,
