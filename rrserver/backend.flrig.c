@@ -269,7 +269,7 @@ static bool create(rr_backend_t *b) {
    s->ptt_max_ms = CLAMP(rr_backend_config_get_int(b, "flrig.ptt-max-ms", 30000), 1000, 180000);
    s->http.port = (uint16_t)port;
    s->http.timeout_ms = (unsigned)timeout;
-   s->http.codec = rr_flrig_xml_codec();
+   s->http.parser = rr_flrig_xml_parser();
    s->supported[VFO_A] = s->supported[VFO_B] = true;
    s->tx_inhibit = true;
    rr_backend_instance_set_data(b, s);
@@ -286,7 +286,7 @@ static bool create(rr_backend_t *b) {
    rr_backend_log(b, LOG_INFO, "backend.flrig",
                   "%s: flrig XML-RPC %s:%u (%s XML), TX initially inhibited",
                   rr_backend_instance_alias(b), s->http.host, s->http.port,
-                  s->http.codec->name);
+                  s->http.parser->name);
    return false;
 }
 static void destroy(rr_backend_t *b) {
