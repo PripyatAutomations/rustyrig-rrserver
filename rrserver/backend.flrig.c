@@ -30,6 +30,11 @@ typedef struct {
 } flrig_t;
 
 static flrig_t *fl(rr_backend_t *b) { return rr_backend_instance_data(b); }
+bool rr_backend_flrig_tx_inhibited(const rr_backend_t *b) {
+   if (!b || !b->type || strcmp(b->type->name, "flrig")) return false;
+   const flrig_t *s = rr_backend_instance_data(b);
+   return s && atomic_load(&s->tx_inhibit);
+}
 static bool ptt_read(rr_backend_t *b, bool *on);
 static bool idx(rr_server_vfo_t *v, rr_vfo_t *n) {
    return v && rr_server_vfo_native_index(v, n) &&
