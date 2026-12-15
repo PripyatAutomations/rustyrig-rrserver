@@ -17,7 +17,7 @@ The HTTP transport, shared XML-RPC request writer, and selectable response parse
 Build with `make FLRIG_XML=glib` (default), or
 `make FLRIG_XML=libxml2` if `libxml2` development headers are installed.
 Changing this option requires rebuilding rrserver objects; use a clean build
-when switching codec configurations.
+when switching parser implementations.
 
 The HTTP layer is separate, so other XML-RPC engines or HTTP providers can
 be added without changing CAT method dispatch or user configuration.
@@ -65,7 +65,7 @@ sh rrserver/tests/test_flrig_xml.sh
 sh rrserver/tests/test_flrig_transport.sh
 ```
 
-The XML codec tests exercise GMarkup, and libxml2 when installed. The transport
+The XML parser and request-writer tests exercise GMarkup, and libxml2 when installed. The transport
 test starts a temporary Python-stdlib XML-RPC mock on the loopback interface
 and performs native C HTTP calls. Python is **only** used for this test fixture.
 
