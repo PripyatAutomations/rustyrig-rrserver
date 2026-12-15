@@ -929,6 +929,13 @@ static bool server_virtual_device_start(unsigned slot) {
    rr_server_virtual_device_t *v = &server_virtual_devices[slot];
    if (v->active)
       return true;
+   /* A previous partial startup may have left module IDs pending cleanup.
+    * Never overwrite them, even if the Pulse unload initially failed. */
+   for (unsigned i = 0; i < 3; i++)
+      if (v->module[i] != UINT32_MAX) {
+         if (!server_virtual_device_stop(slot)) return false;
+         break;
+      }
    if (!rr_audio_host_available("pulse")) {
       Log(LOG_WARN, "audio.virtual", "rrserver-dsp%u requires the server's Pulse/PipeWire backend; ALSA physical cards remain independent", slot);
       return false;
