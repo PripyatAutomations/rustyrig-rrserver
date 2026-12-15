@@ -21,7 +21,8 @@ typedef struct {
    rr_flrig_transport_t http;
    rr_vfo_data_t state[MAX_VFOS];
    bool known[MAX_VFOS], supported[MAX_VFOS];
-   bool ptt_known, ptt, tx_inhibit, connected;
+   bool ptt_known, ptt, connected;
+   _Atomic bool tx_inhibit;
    bool startup_verified, fault_seen;
    char *model;
    GMutex model_mutex; /* main-thread identity reads vs worker discovery */
