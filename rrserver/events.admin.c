@@ -3190,7 +3190,7 @@ static bool admin_graph_property_parse(val_type_t type,const char *text,dict_val
          out->d=g_ascii_strtod(text,&end);
          return end&&!*end&&errno!=ERANGE&&isfinite(out->d);
       case VAL_STR:
-         if(strlen(text)>1024||strpbrk(text,"\\r\\n")) return false;
+         if(strlen(text)>1024||strpbrk(text,"\r\n")) return false;
          out->s=text;return true;
       default:return false;
    }
