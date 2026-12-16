@@ -27,11 +27,19 @@ def login(client, username):
     client.until(lambda m: m.get("auth", {}).get("cmd") == "authorized")
 
 
-def action(client, name, data="", target=None):
+def action(client, name, data="", target=None, *, property_name=None,
+           property_value=None, revision=None):
     request = {"cmd": "admin", "action": name, "data": data}
     if target is not None:
         request["target"] = target
-    client.send({"msg": {"type": "talk"}, "talk": request})
+    if revision is not None:
+        request["revision"] = str(revision)
+    packet = {"msg": {"type": "talk"}, "talk": request}
+    if property_name is not None:
+        packet["property"] = {"name": property_name}
+        if property_value is not None:
+            packet["property"]["value"] = str(property_value)
+    client.send(packet)
 
 
 def result(client, target, action_name):
@@ -299,6 +307,11 @@ enabled=false
             # One fwdsp worker per connected card, never per catalog entry.
             changed += ("\n[sink.0]\nname=alsa_output.test_unwired\n"
                         "rate=48000\nchannels=6\nx=1280\ny=400\n")
+            # A graph-owned tone detector is configured entirely through
+            # the same v6 document and does not require physical hardware.
+            changed += ("\\n[tone.test_tone]\\nsource_rig=\\n"
+                        "frequency_hz=2600\\nthreshold_dbfs=-40\\n"
+                        "tolerance_hz=50\\npurity=0.65\\n")
             action(owner, "audio-routing-put", changed, str(base_revision))
             saved = result(owner, "server-audio-routing", "snapshot")
             assert int(saved["revision"]) == base_revision + 1, saved
@@ -330,6 +343,33 @@ enabled=false
             assert "y=620.25" in readback["data"], readback
             assert "name=alsa_output.test_unwired" in readback["data"], readback
             assert "remote_gain_percent=75" in readback["data"], readback
+            # Shared descriptors and property writes use the same authenticated
+            # CAS and live-activation path as SrvRouting's normal APPLY.
+            action(owner, "audio-routing-property-list", target="tone.test_tone")
+            rows = [result(owner, "server-audio-routing", "block-property")
+                    for _ in range(4)]
+            assert {row["property.name"] for row in rows} == {
+                "frequency_hz", "tolerance_hz", "threshold_dbfs", "purity"}, rows
+            action(owner, "audio-routing-property-get", target="tone.test_tone",
+                   property_name="frequency_hz")
+            observed = result(owner, "server-audio-routing", "block-property")
+            assert float(observed["property.value"]) == 2600., observed
+            current_revision = int(readback["revision"])
+            action(owner, "audio-routing-property-put", target="tone.test_tone",
+                   property_name="frequency_hz", property_value="3000",
+                   revision=current_revision)
+            property_saved = result(owner, "server-audio-routing", "snapshot")
+            assert int(property_saved["revision"]) == current_revision + 1, property_saved
+            assert "frequency_hz=3000" in property_saved["data"], property_saved
+            action(owner, "audio-routing-property-put", target="tone.test_tone",
+                   property_name="frequency_hz", property_value="3100",
+                   revision=current_revision)
+            stale = owner.until(lambda m: m.get("msg", {}).get("type") == "error")
+            assert "revision changed" in stale.get("error", {}).get("msg", "").lower(), stale
+            action(owner, "audio-routing-property-get", target="tone.test_tone",
+                   property_name="frequency_hz")
+            unchanged = result(owner, "server-audio-routing", "block-property")
+            assert float(unchanged["property.value"]) == 3000., unchanged
             print("PASS: live graph load, 3 sound-device inventory, saved "
                   "card profiles, codec workers, revisioned PCM save/readback "
                   "and stale edit protection")
