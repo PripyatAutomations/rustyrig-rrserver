@@ -2402,6 +2402,10 @@ static void admin_access_requests(rrconn_t *client, dict *request) {
       }
       return;
    }
+   if (!strcmp(action, "audio-routing-property-get") || !strcmp(action, "audio-routing-property-put")) {
+      admin_graph_property(client, request, !strcmp(action,"audio-routing-property-put"));
+      return;
+   }
    if (!strcmp(action, "routing-get") || !strcmp(action, "routing-put") || !strcmp(action, "audio-routing-get") || !strcmp(action, "audio-routing-put")) {
       admin_routing_config(client, request, action);
       return;
@@ -3140,6 +3144,82 @@ static void admin_routing_failed(rrconn_t *client, bool audio, const char *reaso
       }
    }
    ws_send_error(client, "%s", reason ? reason : "Unknown routing error");
+}
+static void admin_routing_config(rrconn_t *client, dict *request, const char *action);
+
+/* The property transaction edits a private document copy, never the live
+ * graph. All authorization, CAS, validation, activation, rollback and audit
+ * happen in the normal audio-routing-put handler below. */
+static void admin_graph_property(rrconn_t *client, dict *request, bool write) {
+   if (write && !admin_actor_has_priv(client, "owner|superadmin")) {
+      admin_routing_failed(client, true, "Only owner or superadmin may edit Server Routing");
+      return;
+   }
+   const char *block=dict_get(request,"talk.target","");
+   const char *name=dict_get(request,"property.name","");
+   const char *revision=dict_get(request,"talk.revision","");
+   const char *value=dict_get(request,"property.value","");
+   if(!g_str_has_prefix(block,"tone.") || !*name || (write && !*revision)) {
+      admin_routing_failed(client,true,"Invalid server graph property request");
+      return;
+   }
+   char *snapshot=rrserver_audio_routing_snapshot();
+   rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
+   char error[256]={0};
+   if(!snapshot||!doc||!rr_audio_route_document_parse(snapshot,doc,error,sizeof(error))) {
+      admin_routing_failed(client,true,"Cannot inspect current server PCM graph");
+      g_free(snapshot);g_free(doc);return;
+   }
+   const rr_block_property_provider_t *provider=&rr_audio_route_document_property_provider;
+   rr_property_descriptor_t descriptor={0};
+   if(!provider->describe(doc,block,name,&descriptor)) {
+      admin_routing_failed(client,true,"Unknown server graph block property");
+   } else if(!write) {
+      rr_property_snapshot_t state={0};
+      if(provider->read(doc,block,name,&state)&&state.known) {
+         dict *reply=dict_new();
+         if(reply) {
+            dict_add(reply,"block",block);
+            dict_add(reply,"property.name",name);
+            dict_add(reply,"property.type","double");
+            dict_add_double(reply,"property.value",state.value.d);
+            dict_add_bool(reply,"property.writable",descriptor.writable);
+            if(descriptor.has_min) dict_add_double(reply,"property.minimum",descriptor.minimum.d);
+            if(descriptor.has_max) dict_add_double(reply,"property.maximum",descriptor.maximum.d);
+            if(descriptor.has_step) dict_add_double(reply,"property.step",descriptor.step.d);
+            if(descriptor.unit) dict_add(reply,"property.unit",descriptor.unit);
+            rrserver_admin_send(client,"server-audio-routing","block-property",reply);
+            dict_free(reply);
+         }
+      }
+   } else {
+      char *end=NULL;
+      errno=0;
+      double number=g_ascii_strtod(value,&end);
+      if(!*value||!end||*end||errno==ERANGE||!isfinite(number)) {
+         admin_routing_failed(client,true,"Invalid numeric block property");
+      } else {
+         dict_value_t typed={.d=number};
+         rr_control_result_t status=rr_block_property_set(provider,doc,block,name,
+            VAL_DOUBLE,&typed,NULL,NULL);
+         if(status!=RR_CONTROL_OK) {
+            admin_routing_failed(client,true,"Server graph property validation rejected change");
+         } else {
+            char *updated=rr_audio_route_document_format(doc);
+            if(!updated) {
+               admin_routing_failed(client,true,"Cannot format updated server graph");
+            } else {
+               /* Keep the request's expected revision separate from block ID. */
+               dict_add(request,"talk.target",revision);
+               dict_add(request,"talk.data",updated);
+               admin_routing_config(client,request,"audio-routing-put");
+               g_free(updated);
+            }
+         }
+      }
+   }
+   g_free(snapshot);
+   g_free(doc);
 }
 static void admin_routing_config(rrconn_t *client, dict *request, const char *action) {
    const gboolean audio = !strncmp(action, "audio-routing-", 14);
@@ -4423,7 +4503,7 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
     * control graphs enforce their own role checks in admin_routing_config.
     * The dispatcher owns the request and frees it exactly once. */
    if (!strncmp(action, "access-request-", 15) || !strcmp(action, "routing-get") || !strcmp(action, "routing-put") || !strcmp(action, "audio-routing-get") ||
-       !strcmp(action, "audio-routing-put") || !strcmp(action, "pipeline-inventory") ||
+       !strcmp(action, "audio-routing-put") || !strcmp(action, "audio-routing-property-get") || !strcmp(action, "audio-routing-property-put") || !strcmp(action, "pipeline-inventory") ||
        !strcmp(action, "rig-backend-stage") || !strcmp(action, "rig-backend-probe")) {
       admin_access_requests(client, request);
       dict_free(request);
