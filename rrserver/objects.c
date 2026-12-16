@@ -213,14 +213,26 @@ static const char *target(object_send_t *ctx) {
    return ctx->vfo ? rr_server_vfo_id(ctx->vfo) : rr_server_rig_id(ctx->radio);
 }
 
+static const rr_block_property_provider_t *object_provider(object_send_t *ctx) {
+   return ctx->vfo ? &rr_vfo_block_property_provider : &rr_rig_block_property_provider;
+}
+
+static void *object_property_owner(object_send_t *ctx) {
+   return ctx->vfo ? (void *)ctx->vfo : (void *)ctx->radio;
+}
+
 static bool property_read(object_send_t *ctx, const char *name, rr_property_snapshot_t *s) {
-   return ctx->vfo ? rr_vfo_property_read(ctx->vfo, name, s) : rr_rig_property_read(ctx->radio, name, s);
+   return object_provider(ctx)->read(object_property_owner(ctx), target(ctx), name, s);
+}
+
+static bool property_describe(object_send_t *ctx, const char *name, rr_property_descriptor_t *p) {
+   return object_provider(ctx)->describe(object_property_owner(ctx), target(ctx), name, p);
 }
 
 static void send_state(object_send_t *ctx, const char *name, const char *cmd) {
    rr_property_snapshot_t s;
    rr_property_descriptor_t p;
-   bool described = ctx->vfo ? rr_vfo_property_describe(ctx->vfo, name, &p) : rr_rig_property_describe(ctx->radio, name, &p);
+   bool described = property_describe(ctx, name, &p);
 
    if (!described || !p.readable) {
       return;
@@ -294,6 +306,14 @@ static bool send_property(const rr_property_descriptor_t *p, void *user) {
    }
 
    return false;
+}
+
+static bool send_block_property(const rr_property_descriptor_t *p, void *user) {
+   return !send_property(p, user);
+}
+
+static void send_block_properties(object_send_t *ctx) {
+   object_provider(ctx)->foreach(object_property_owner(ctx), target(ctx), send_block_property, ctx);
 }
 
 typedef struct {
@@ -397,11 +417,7 @@ static void send_object(object_send_t *ctx, const char *cmd) {
    }
    object_emit(ctx, d);
 
-   if (ctx->vfo) {
-      rr_vfo_property_foreach(ctx->vfo, send_property, ctx);
-   } else {
-      rr_rig_property_foreach(ctx->radio, send_property, ctx);
-   }
+   send_block_properties(ctx);
 }
 
 static bool collect_vfo(rr_server_vfo_t *vfo, void *user) {
@@ -1721,7 +1737,7 @@ static void rr_object_request(const char *event, const char *data, rrconn_t *cli
          goto done;
       }
       rr_property_descriptor_t schema;
-      bool found = ctx.vfo ? rr_vfo_property_describe(ctx.vfo, name, &schema) : rr_rig_property_describe(ctx.radio, name, &schema);
+      bool found = property_describe(&ctx, name, &schema);
 
       if (!found) {
          code = "unknown-property";
@@ -1814,7 +1830,11 @@ static void rr_object_request(const char *event, const char *data, rrconn_t *cli
       pending_controls = pending;
       control.complete = object_control_completed;
       control.complete_user = pending;
-      rr_control_result_t status = rr_rig_control(&control);
+      /* Retain the authenticated caller and request source for backend policy.
+       * Shared descriptor validation precedes the existing hardware checks. */
+      rr_control_result_t status = rr_block_property_validate(&schema, control.value_type, &control.value);
+      if (status == RR_CONTROL_OK)
+         status = rr_rig_control(&control);
 
       if (status == RR_CONTROL_PENDING) {
          dict_free(d);
@@ -1977,7 +1997,7 @@ void rrserver_objects_room_state(rrconn_t *client, const char *room) {
    if (!ctx.radio || !ws_room_vfo_mask(room)) {
       return;
    }
-   rr_rig_property_foreach(ctx.radio, send_property, &ctx);
+   send_block_properties(&ctx);
    GPtrArray *ids = g_ptr_array_new_with_free_func(g_free);
 
    if (!ids) {
@@ -1990,7 +2010,7 @@ void rrserver_objects_room_state(rrconn_t *client, const char *room) {
 
       if (resolve(g_ptr_array_index(ids, i), &ctx) && rr_server_vfo_native_index(ctx.vfo, &index) && index >= 0 && index < 32 &&
           (ws_room_vfo_mask(room) & (UINT32_C(1) << index))) {
-         rr_vfo_property_foreach(ctx.vfo, send_property, &ctx);
+         send_block_properties(&ctx);
       }
    }
 
