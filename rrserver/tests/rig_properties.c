@@ -237,7 +237,13 @@ static void test_constraints(void) {
    assert(!rr_rig_property_define(r, &s));
    rr_control_request_t request = {.rig = r, .property = "grid", .value_type = VAL_LONG, .value.l = LONG_MAX};
    assert(rr_rig_control(&request) == RR_CONTROL_INVALID);
+   /* Shared provider writes must retain the rig's strict step grid. */
+   const rr_block_property_provider_t *provider = &rr_rig_block_property_provider;
+   assert(provider->write(r, rr_server_rig_id(r), "grid", VAL_LONG,
+                          &request.value, NULL, NULL) == RR_CONTROL_INVALID);
    request.value.l--;
+   assert(provider->write(r, rr_server_rig_id(r), "grid", VAL_LONG,
+                          &request.value, NULL, NULL) == RR_CONTROL_OK);
    assert(rr_rig_control(&request) == RR_CONTROL_OK);
    s.step.l = 3;
    assert(rr_rig_property_define(r, &s)); // Schema cannot silently change.
