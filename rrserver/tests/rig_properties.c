@@ -110,7 +110,7 @@ static rr_control_result_t fake_control(const rr_control_request_t *request, voi
    rr_server_rig_t *expected = user;
    assert(request);
    assert(request->rig == expected);
-   assert(request->source && strcmp(request->source, "test") == 0);
+   assert(request->source && (!strcmp(request->source, "test") || !strcmp(request->source, "block.property")));
    assert(request->vfo == rr_server_vfo_find_alias(expected, "A"));
    assert(request->value_type == VAL_LONG);
    backend_requests++;
@@ -160,6 +160,63 @@ static rr_control_result_t accept_constraint(const rr_control_request_t *r, void
    return RR_CONTROL_OK;
 }
 
+typedef struct {
+   unsigned count;
+   unsigned stop_after;
+} provider_counter_t;
+
+/* Unlike rrserver's legacy iterator, shared callbacks return true to
+ * continue and false to stop. */
+static bool provider_count(const rr_property_descriptor_t *p, void *user) {
+   provider_counter_t *counter = user;
+   assert(p && p->name);
+   counter->count++;
+   return counter->count < counter->stop_after;
+}
+
+static void test_block_provider(void) {
+   rr_server_rig_t *rig = rr_server_rig_new("adapter-rig", "Adapter");
+   assert(rig);
+   define_fake_rig(rig);
+   rr_server_vfo_t *vfo = rr_server_vfo_find_alias(rig, "A");
+   assert(vfo);
+   const rr_block_property_provider_t *rp = &rr_rig_block_property_provider;
+   const rr_block_property_provider_t *vp = &rr_vfo_block_property_provider;
+   provider_counter_t count = {.stop_after = 100};
+   assert(rp->foreach(rig, rr_server_rig_id(rig), provider_count, &count));
+   assert(count.count == 2);
+   count = (provider_counter_t){.stop_after = 1};
+   assert(vp->foreach(vfo, rr_server_vfo_id(vfo), provider_count, &count));
+   assert(count.count == 1);
+   assert(!rp->foreach(rig, "wrong-id", provider_count, &count));
+   rr_property_descriptor_t descriptor = {0};
+   assert(vp->describe(vfo, rr_server_vfo_id(vfo), "frequency", &descriptor));
+   assert(descriptor.type == VAL_LONG);
+   rr_property_snapshot_t state = {0};
+   dict_value_t observed = {.l = 14074000};
+   assert(rr_vfo_property_observe(vfo, "frequency", VAL_LONG, &observed) == RR_PROPERTY_CHANGED);
+   assert(vp->read(vfo, rr_server_vfo_id(vfo), "frequency", &state));
+   assert(state.known && state.available && state.value.l == 14074000);
+   rr_server_rig_set_control_handler(rig, fake_control, rig);
+   dict_value_t target = {.l = 14075000};
+   int before = backend_requests;
+   backend_should_fail = false;
+   assert(vp->write(vfo, rr_server_vfo_id(vfo), "frequency", VAL_LONG,
+                    &target, NULL, NULL) == RR_CONTROL_OK);
+   assert(backend_requests == before + 1);
+   assert(last_control_frequency == 14075000);
+   assert(vp->write(vfo, "wrong-id", "frequency", VAL_LONG,
+                    &target, NULL, NULL) == RR_CONTROL_INVALID);
+   assert(backend_requests == before + 1);
+   assert(vp->write(vfo, rr_server_vfo_id(vfo), "width", VAL_INT,
+                    &(dict_value_t){.i=3000}, NULL, NULL) == RR_CONTROL_READ_ONLY);
+   assert(backend_requests == before + 1);
+   /* Backend command success does not mutate the observed state. */
+   assert(vp->read(vfo, rr_server_vfo_id(vfo), "frequency", &state));
+   assert(state.value.l == 14074000);
+   rr_server_rig_free(rig);
+}
+
 static void test_constraints(void) {
    rr_server_rig_t *r = rr_server_rig_new("constraints", "Constraints");
    assert(r);
@@ -197,6 +254,7 @@ static void test_constraints(void) {
 int main(void) {
    test_constraints();
    event_init();
+   test_block_provider();
    event_on(RR_PROPERTY_CHANGED_EVENT, on_property_changed, NULL);
 
    rr_server_rig_t *rig0 = rr_server_rig_new("rig0", "FT-891 A");
