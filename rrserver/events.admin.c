@@ -1243,7 +1243,7 @@ static bool backend_stage_string(const char *value, size_t max) {
  * and revision are committed together so other remote editors see a CAS
  * conflict instead of overwriting the just-added rig. No host sound device
  * is automatically claimed or opened by this operation. */
-static bool admin_backend_graph_provision(const char *alias, const char *uuid, unsigned *page_out) {
+static bool admin_backend_graph_provision(const char *alias, const char *uuid, unsigned requested_page, unsigned *page_out) {
    if (!alias || !uuid)
       return false;
    sqlite3 *db = rr_server_config_db();
@@ -1266,7 +1266,7 @@ static bool admin_backend_graph_provision(const char *alias, const char *uuid, u
    }
    unsigned page = 1;
    if (ok)
-      ok = rr_audio_route_document_provision_rig(document, uuid, alias, &page);
+      ok = rr_audio_route_document_provision_rig_on_page(document, uuid, alias, requested_page, &page);
    char *text = ok && !existing ? rr_audio_route_document_format(document) : NULL;
    if (ok && !existing)
       ok = text && rrserver_audio_routing_document_validate(text, error, sizeof(error));
@@ -1347,7 +1347,7 @@ static bool admin_backend_graph_reconcile(rr_server_rig_t *radio, void *unused) 
       Log(LOG_WARN, "routing", "Cannot inspect existing graph while reconciling rig %s", alias);
    } else if (!present) {
       unsigned page = 0;
-      if (admin_backend_graph_provision(alias, uuid, &page))
+      if (admin_backend_graph_provision(alias, uuid, 1, &page))
          Log(LOG_INFO, "routing", "Restored missing SrvRouting page %u for running rig %s", page, alias);
       else
          Log(LOG_WARN, "routing", "Could not provision missing SrvRouting graph for running rig %s", alias);
@@ -1391,6 +1391,19 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
    gchar *baud = ok ? g_key_file_get_string(kf, "backend", "baud", NULL) : NULL;
    gchar *tx = ok ? g_key_file_get_string(kf, "backend", "tx_enabled", NULL) : NULL;
    gchar *vfos = ok ? g_key_file_get_string(kf, "backend", "vfos", NULL) : NULL;
+   /* Page is editor layout state, never a persisted rig backend setting. */
+   gchar *page_text = ok ? g_key_file_get_string(kf, "backend", "page", NULL) : NULL;
+   unsigned requested_page = 1;
+   if (page_text && *page_text) {
+      if (!backend_stage_number(page_text, 1, RR_AUDIO_ROUTE_MAX_PAGES)) {
+         g_free(page_text);
+         g_key_file_unref(kf);
+         admin_backend_stage_failed(client, "Invalid target routing page");
+         return;
+      }
+      requested_page = (unsigned)strtoul(page_text, NULL, 10);
+   }
+   g_free(page_text);
    /* Optional for older rrclient versions; absent values must not erase
     * existing [rig] or SQLite settings. */
    static const struct {const char *wire, *config;} extras[] = {
@@ -1644,7 +1657,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
                   Log(LOG_CRIT, "ws.media", "Hot-added rig %s: media channel setup failed; TX halted", alias);
                }
             }
-            graph_ready = admin_backend_graph_provision(alias, new_uuid, &new_page);
+            graph_ready = admin_backend_graph_provision(alias, new_uuid, requested_page, &new_page);
             if (added && media_ready)
                audio_ready = rrserver_media_audio_start_rig(added);
          }
