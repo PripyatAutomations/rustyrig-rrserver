@@ -366,6 +366,12 @@ enabled=false
                    revision=current_revision)
             stale = owner.until(lambda m: m.get("msg", {}).get("type") == "error")
             assert "revision changed" in stale.get("error", {}).get("msg", "").lower(), stale
+            # Invalid numeric descriptors are rejected before SQL commit.
+            action(owner, "audio-routing-property-put", target="tone.test_tone",
+                   property_name="frequency_hz", property_value="999999",
+                   revision=current_revision + 1)
+            invalid = owner.until(lambda m: m.get("msg", {}).get("type") == "error")
+            assert "validation" in invalid.get("error", {}).get("msg", "").lower(), invalid
             action(owner, "audio-routing-property-get", target="tone.test_tone",
                    property_name="frequency_hz")
             unchanged = result(owner, "server-audio-routing", "block-property")
