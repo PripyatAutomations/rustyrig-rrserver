@@ -309,9 +309,9 @@ enabled=false
                         "rate=48000\nchannels=6\nx=1280\ny=400\n")
             # A graph-owned tone detector is configured entirely through
             # the same v6 document and does not require physical hardware.
-            changed += ("\\n[tone.test_tone]\\nsource_rig=\\n"
-                        "frequency_hz=2600\\nthreshold_dbfs=-40\\n"
-                        "tolerance_hz=50\\npurity=0.65\\n")
+            changed += ("\n[tone.test_tone]\nsource_rig=\n"
+                        "frequency_hz=2600\nthreshold_dbfs=-40\n"
+                        "tolerance_hz=50\npurity=0.65\n")
             action(owner, "audio-routing-put", changed, str(base_revision))
             saved = result(owner, "server-audio-routing", "snapshot")
             assert int(saved["revision"]) == base_revision + 1, saved
