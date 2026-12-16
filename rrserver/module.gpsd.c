@@ -204,6 +204,7 @@ static void poll_gpsd(const char *event, const char *data, rrconn_t *client, voi
             }
          }
       }
+      g_socket_client_set_family(socket_client, cfg_get_bool("net.ipv6.disable", false) ? G_SOCKET_FAMILY_IPV4 : G_SOCKET_FAMILY_INVALID);
       connecting = true;
       g_socket_client_connect_to_host_async(socket_client, host, port, cancellable, connected, NULL);
    }
