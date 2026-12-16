@@ -124,6 +124,35 @@ static void new_rig_default_chain_test(void) {
    g_free(doc);
 }
 
+static void new_rig_selected_page_test(void) {
+   const char *a = "8debe6b4-1b35-4101-904d-2e4e853d760b";
+   const char *b = "c4135633-b71a-4f48-aaf2-62b824c39100";
+   rr_audio_route_document_t *doc = g_new0(rr_audio_route_document_t, 1);
+   assert(doc);
+   rr_audio_route_document_init(doc);
+   unsigned target = 0, chosen = 0;
+   assert(rr_audio_route_page_add(doc, "Second", "", &target));
+   assert(target != 1 && rr_audio_route_page_valid(doc, target));
+   assert(!rr_audio_route_document_provision_rig_on_page(doc, a, "rig1", 63, NULL));
+   assert(doc->rig_count == 0);
+   assert(rr_audio_route_document_provision_rig_on_page(doc, a, "rig1", target, &chosen));
+   assert(chosen == target && doc->rig_count == 1);
+   assert(rr_audio_route_page_of(doc, "rig1.backend") == target);
+   assert(rr_audio_route_page_of(doc, "rig1.mix.rx.hq") == target);
+   assert(rr_audio_route_document_provision_rig_on_page(doc, b, "rig2", 1, &chosen));
+   assert(chosen == 1 && rr_audio_route_page_of(doc, "rig2.backend") == 1);
+   assert(rr_audio_route_page_of(doc, "rig1.backend") == target);
+   char *snapshot = rr_audio_route_document_format(doc);
+   assert(snapshot);
+   rr_audio_route_document_t *loaded = g_new0(rr_audio_route_document_t, 1);
+   assert(loaded && rr_audio_route_document_parse(snapshot, loaded, NULL, 0));
+   assert(rr_audio_route_page_of(loaded, "rig1.backend") == target);
+   assert(rr_audio_route_page_of(loaded, "rig2.backend") == 1);
+   g_free(snapshot);
+   g_free(loaded);
+   g_free(doc);
+}
+
 static void virtual_sound_devices_test(void) {
    rr_audio_route_document_t *doc = g_new0(rr_audio_route_document_t, 1);
    rr_audio_route_document_t *loaded = g_new0(rr_audio_route_document_t, 1);
@@ -881,6 +910,7 @@ int main(void) {
    tone_runtime_test();
    virtual_sound_devices_test();
    new_rig_default_chain_test();
+   new_rig_selected_page_test();
    rig_delete_graph_test();
    one_server_graph_test();
    const char *first = "8debe6b4-1b35-4101-904d-2e4e853d760b";
