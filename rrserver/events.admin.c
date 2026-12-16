@@ -2306,6 +2306,8 @@ static gboolean admin_lifecycle_finish(gpointer arg) {
    return G_SOURCE_REMOVE;
 }
 
+static void admin_graph_property(rrconn_t *client, dict *request, int op);
+
 static void admin_access_requests(rrconn_t *client, dict *request) {
    const char *action = dict_get(request, "talk.action", "");
    /* Explicit, audited remote request. No arbitrary PID or signal is accepted.
