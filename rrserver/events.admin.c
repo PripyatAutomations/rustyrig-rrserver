@@ -2402,8 +2402,8 @@ static void admin_access_requests(rrconn_t *client, dict *request) {
       }
       return;
    }
-   if (!strcmp(action, "audio-routing-property-get") || !strcmp(action, "audio-routing-property-put")) {
-      admin_graph_property(client, request, !strcmp(action,"audio-routing-property-put"));
+   if (!strcmp(action, "audio-routing-property-get") || !strcmp(action, "audio-routing-property-put") || !strcmp(action,"audio-routing-property-list")) {
+      admin_graph_property(client, request, !strcmp(action,"audio-routing-property-put") ? 1 : !strcmp(action,"audio-routing-property-list") ? 2 : 0);
       return;
    }
    if (!strcmp(action, "routing-get") || !strcmp(action, "routing-put") || !strcmp(action, "audio-routing-get") || !strcmp(action, "audio-routing-put")) {
@@ -3150,7 +3150,37 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
 /* The property transaction edits a private document copy, never the live
  * graph. All authorization, CAS, validation, activation, rollback and audit
  * happen in the normal audio-routing-put handler below. */
-static void admin_graph_property(rrconn_t *client, dict *request, bool write) {
+typedef struct {
+   rrconn_t *client;
+   rr_audio_route_document_t *document;
+   const char *block;
+} graph_property_listing_t;
+static bool admin_graph_property_list_one(const rr_property_descriptor_t *descriptor,void *user) {
+   graph_property_listing_t *ctx=user;
+   rr_property_snapshot_t state={0};
+   const rr_block_property_provider_t *provider=&rr_audio_route_document_property_provider;
+   dict *row=dict_new();
+   if(!row) return false;
+   dict_add(row,"block",ctx->block);
+   dict_add(row,"property.name",descriptor->name);
+   dict_add(row,"property.type","double");
+   dict_add_bool(row,"property.writable",descriptor->writable);
+   dict_add_bool(row,"property.readable",descriptor->readable);
+   if(descriptor->label) dict_add(row,"property.label",descriptor->label);
+   if(descriptor->unit) dict_add(row,"property.unit",descriptor->unit);
+   if(descriptor->has_min) dict_add_double(row,"property.minimum",descriptor->minimum.d);
+   if(descriptor->has_max) dict_add_double(row,"property.maximum",descriptor->maximum.d);
+   if(descriptor->has_step) dict_add_double(row,"property.step",descriptor->step.d);
+   if(provider->read(ctx->document,ctx->block,descriptor->name,&state) &&
+      state.known && state.available)
+      dict_add_double(row,"property.value",state.value.d);
+   bool ok=rrserver_admin_send(ctx->client,"server-audio-routing","block-property",row);
+   dict_free(row);
+   return ok;
+}
+static void admin_graph_property(rrconn_t *client, dict *request, int op) {
+   const bool write=op==1;
+   const bool listing=op==2;
    if (write && !admin_actor_has_priv(client, "owner|superadmin")) {
       admin_routing_failed(client, true, "Only owner or superadmin may edit Server Routing");
       return;
@@ -3159,7 +3189,7 @@ static void admin_graph_property(rrconn_t *client, dict *request, bool write) {
    const char *name=dict_get(request,"property.name","");
    const char *revision=dict_get(request,"talk.revision","");
    const char *value=dict_get(request,"property.value","");
-   if(!g_str_has_prefix(block,"tone.") || !*name || (write && !*revision)) {
+   if(!g_str_has_prefix(block,"tone.") || (!listing && !*name) || (write && !*revision)) {
       admin_routing_failed(client,true,"Invalid server graph property request");
       return;
    }
@@ -3172,7 +3202,11 @@ static void admin_graph_property(rrconn_t *client, dict *request, bool write) {
    }
    const rr_block_property_provider_t *provider=&rr_audio_route_document_property_provider;
    rr_property_descriptor_t descriptor={0};
-   if(!provider->describe(doc,block,name,&descriptor)) {
+   if(listing) {
+      graph_property_listing_t ctx={.client=client,.document=doc,.block=block};
+      if(!provider->foreach(doc,block,admin_graph_property_list_one,&ctx))
+         admin_routing_failed(client,true,"Unknown server graph block");
+   } else if(!provider->describe(doc,block,name,&descriptor)) {
       admin_routing_failed(client,true,"Unknown server graph block property");
    } else if(!write) {
       rr_property_snapshot_t state={0};
@@ -4509,7 +4543,7 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
     * control graphs enforce their own role checks in admin_routing_config.
     * The dispatcher owns the request and frees it exactly once. */
    if (!strncmp(action, "access-request-", 15) || !strcmp(action, "routing-get") || !strcmp(action, "routing-put") || !strcmp(action, "audio-routing-get") ||
-       !strcmp(action, "audio-routing-put") || !strcmp(action, "audio-routing-property-get") || !strcmp(action, "audio-routing-property-put") || !strcmp(action, "pipeline-inventory") ||
+       !strcmp(action, "audio-routing-put") || !strcmp(action, "audio-routing-property-get") || !strcmp(action, "audio-routing-property-put") || !strcmp(action, "audio-routing-property-list") || !strcmp(action, "pipeline-inventory") ||
        !strcmp(action, "rig-backend-stage") || !strcmp(action, "rig-backend-probe")) {
       admin_access_requests(client, request);
       dict_free(request);
