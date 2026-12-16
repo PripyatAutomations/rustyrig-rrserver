@@ -3210,9 +3210,15 @@ static void admin_graph_property(rrconn_t *client, dict *request, bool write) {
                admin_routing_failed(client,true,"Cannot format updated server graph");
             } else {
                /* Keep the request's expected revision separate from block ID. */
-               dict_add(request,"talk.target",revision);
-               dict_add(request,"talk.data",updated);
-               admin_routing_config(client,request,"audio-routing-put");
+               char *expected=g_strdup(revision);
+               if(!expected) {
+                  admin_routing_failed(client,true,"Cannot allocate routing revision");
+               } else {
+                  dict_add(request,"talk.target",expected);
+                  dict_add(request,"talk.data",updated);
+                  admin_routing_config(client,request,"audio-routing-put");
+               }
+               g_free(expected);
                g_free(updated);
             }
          }
