@@ -3150,6 +3150,51 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
 /* The property transaction edits a private document copy, never the live
  * graph. All authorization, CAS, validation, activation, rollback and audit
  * happen in the normal audio-routing-put handler below. */
+static const char *admin_graph_property_type(val_type_t type) {
+   switch(type) {
+      case VAL_BOOL:return "boolean";
+      case VAL_UINT:return "uint";
+      case VAL_DOUBLE:return "double";
+      case VAL_STR:return "string";
+      default:return NULL;
+   }
+}
+static bool admin_graph_property_put_value(dict *row,const char *key,val_type_t type,const dict_value_t *v) {
+   if(!row||!key||!v) return false;
+   switch(type) {
+      case VAL_BOOL:return !dict_add_bool(row,key,v->i!=0);
+      case VAL_UINT:return !dict_add_uint(row,key,v->ui);
+      case VAL_DOUBLE:return !dict_add_double(row,key,v->d);
+      case VAL_STR:return v->s && !dict_add(row,key,v->s);
+      default:return false;
+   }
+}
+static bool admin_graph_property_parse(val_type_t type,const char *text,dict_value_t *out) {
+   if(!text||!out) return false;
+   char *end=NULL;
+   errno=0;
+   switch(type) {
+      case VAL_BOOL:
+         if(!strcmp(text,"true")||!strcmp(text,"1")) out->i=1;
+         else if(!strcmp(text,"false")||!strcmp(text,"0")) out->i=0;
+         else return false;
+         return true;
+      case VAL_UINT: {
+         if(!*text||*text=='-') return false;
+         unsigned long long n=g_ascii_strtoull(text,&end,10);
+         if(errno==ERANGE||!end||*end||n>UINT_MAX) return false;
+         out->ui=(unsigned)n;return true;
+      }
+      case VAL_DOUBLE:
+         if(!*text) return false;
+         out->d=g_ascii_strtod(text,&end);
+         return end&&!*end&&errno!=ERANGE&&isfinite(out->d);
+      case VAL_STR:
+         if(strlen(text)>1024||strpbrk(text,"\\r\\n")) return false;
+         out->s=text;return true;
+      default:return false;
+   }
+}
 typedef struct {
    rrconn_t *client;
    rr_audio_route_document_t *document;
@@ -3163,17 +3208,17 @@ static bool admin_graph_property_list_one(const rr_property_descriptor_t *descri
    if(!row) return false;
    dict_add(row,"block",ctx->block);
    dict_add(row,"property.name",descriptor->name);
-   dict_add(row,"property.type","double");
+   dict_add(row,"property.type",admin_graph_property_type(descriptor->type));
    dict_add_bool(row,"property.writable",descriptor->writable);
    dict_add_bool(row,"property.readable",descriptor->readable);
    if(descriptor->label) dict_add(row,"property.label",descriptor->label);
    if(descriptor->unit) dict_add(row,"property.unit",descriptor->unit);
-   if(descriptor->has_min) dict_add_double(row,"property.minimum",descriptor->minimum.d);
-   if(descriptor->has_max) dict_add_double(row,"property.maximum",descriptor->maximum.d);
-   if(descriptor->has_step) dict_add_double(row,"property.step",descriptor->step.d);
+   if(descriptor->has_min) admin_graph_property_put_value(row,"property.minimum",descriptor->type,&descriptor->minimum);
+   if(descriptor->has_max) admin_graph_property_put_value(row,"property.maximum",descriptor->type,&descriptor->maximum);
+   if(descriptor->has_step) admin_graph_property_put_value(row,"property.step",descriptor->type,&descriptor->step);
    if(provider->read(ctx->document,ctx->block,descriptor->name,&state) &&
       state.known && state.available)
-      dict_add_double(row,"property.value",state.value.d);
+      admin_graph_property_put_value(row,"property.value",state.value_type,&state.value);
    bool ok=rrserver_admin_send(ctx->client,"server-audio-routing","block-property",row);
    dict_free(row);
    return ok;
@@ -3189,7 +3234,7 @@ static void admin_graph_property(rrconn_t *client, dict *request, int op) {
    const char *name=dict_get(request,"property.name","");
    const char *revision=dict_get(request,"talk.revision","");
    const char *value=dict_get(request,"property.value","");
-   if(!g_str_has_prefix(block,"tone.") || (!listing && !*name) || (write && !*revision)) {
+   if(!*block || (!listing && !*name) || (write && !*revision)) {
       admin_routing_failed(client,true,"Invalid server graph property request");
       return;
    }
@@ -3215,27 +3260,24 @@ static void admin_graph_property(rrconn_t *client, dict *request, int op) {
          if(reply) {
             dict_add(reply,"block",block);
             dict_add(reply,"property.name",name);
-            dict_add(reply,"property.type","double");
-            dict_add_double(reply,"property.value",state.value.d);
+            dict_add(reply,"property.type",admin_graph_property_type(descriptor.type));
+            admin_graph_property_put_value(reply,"property.value",state.value_type,&state.value);
             dict_add_bool(reply,"property.writable",descriptor.writable);
-            if(descriptor.has_min) dict_add_double(reply,"property.minimum",descriptor.minimum.d);
-            if(descriptor.has_max) dict_add_double(reply,"property.maximum",descriptor.maximum.d);
-            if(descriptor.has_step) dict_add_double(reply,"property.step",descriptor.step.d);
+            if(descriptor.has_min) admin_graph_property_put_value(reply,"property.minimum",descriptor.type,&descriptor.minimum);
+            if(descriptor.has_max) admin_graph_property_put_value(reply,"property.maximum",descriptor.type,&descriptor.maximum);
+            if(descriptor.has_step) admin_graph_property_put_value(reply,"property.step",descriptor.type,&descriptor.step);
             if(descriptor.unit) dict_add(reply,"property.unit",descriptor.unit);
             rrserver_admin_send(client,"server-audio-routing","block-property",reply);
             dict_free(reply);
          }
       }
    } else {
-      char *end=NULL;
-      errno=0;
-      double number=g_ascii_strtod(value,&end);
-      if(!*value||!end||*end||errno==ERANGE||!isfinite(number)) {
-         admin_routing_failed(client,true,"Invalid numeric block property");
+      dict_value_t typed={0};
+      if(!admin_graph_property_parse(descriptor.type,value,&typed)) {
+         admin_routing_failed(client,true,"Invalid typed block property");
       } else {
-         dict_value_t typed={.d=number};
          rr_control_result_t status=rr_block_property_set(provider,doc,block,name,
-            VAL_DOUBLE,&typed,NULL,NULL);
+            descriptor.type,&typed,NULL,NULL);
          if(status!=RR_CONTROL_OK) {
             admin_routing_failed(client,true,"Server graph property validation rejected change");
          } else {
