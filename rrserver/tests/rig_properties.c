@@ -215,6 +215,9 @@ static void test_block_provider(void) {
    assert(vp->read(vfo, rr_server_vfo_id(vfo), "frequency", &state));
    assert(state.value.l == 14074000);
    rr_server_rig_free(rig);
+   /* Keep the original suite's request/event counter expectations isolated. */
+   backend_requests = 0;
+   property_events = 0;
 }
 
 static void test_constraints(void) {
