@@ -813,6 +813,10 @@ static bool connect_next(struct mesh_wss *c) {
       GSocketAddress *address = g_inet_socket_address_new(ip, c->port);
       struct sockaddr_storage addr;
       int family = g_inet_address_get_family(ip);
+      if (cfg_get_bool("net.ipv6.disable", false) && family != G_SOCKET_FAMILY_IPV4) {
+         g_object_unref(address);
+         continue;
+      }
       int fd = socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
       bool ok = fd >= 0 && g_socket_address_to_native(address, &addr, sizeof(addr), NULL);
 
