@@ -1085,3 +1085,69 @@ rr_control_result_t rr_rig_control(const rr_control_request_t *request) {
 
    return rig->control_handler(&normalized, rig->control_user);
 }
+
+/* Adapter for the common block catalog. The owner is the live rig or VFO;
+ * authentication and lifetime management belong to the calling server path. */
+typedef struct {
+   rr_property_iter_fn visit;
+   void *user;
+} block_property_iter_t;
+
+static bool block_property_visit(const rr_property_descriptor_t *p, void *user) {
+   block_property_iter_t *it = user;
+   return !it->visit(p, it->user);
+}
+
+static bool rig_block_matches(void *owner, const char *id) {
+   return owner && id && !strcmp(rr_server_rig_id(owner), id);
+}
+
+static bool vfo_block_matches(void *owner, const char *id) {
+   return owner && id && !strcmp(rr_server_vfo_id(owner), id);
+}
+
+#define DEFINE_BLOCK_READERS(prefix, matches, target) \
+static bool prefix##_foreach(void *owner, const char *id, rr_property_iter_fn visit, void *user) { \
+   block_property_iter_t it = {visit, user}; \
+   return matches(owner, id) && visit && !target##_property_foreach(owner, block_property_visit, &it); \
+} \
+static bool prefix##_describe(void *owner, const char *id, const char *name, rr_property_descriptor_t *out) { \
+   return matches(owner, id) && target##_property_describe(owner, name, out); \
+} \
+static bool prefix##_read(void *owner, const char *id, const char *name, rr_property_snapshot_t *out) { \
+   return matches(owner, id) && target##_property_read(owner, name, out); \
+}
+
+DEFINE_BLOCK_READERS(rig_block, rig_block_matches, rr_rig)
+DEFINE_BLOCK_READERS(vfo_block, vfo_block_matches, rr_vfo)
+#undef DEFINE_BLOCK_READERS
+
+static rr_control_result_t rig_block_write(void *owner, const char *id,
+   const char *name, val_type_t type, const dict_value_t *value,
+   rr_block_property_complete_fn complete, void *user) {
+   if (!rig_block_matches(owner, id) || !value) return RR_CONTROL_INVALID;
+   rr_control_request_t request = {.rig = owner, .property = name,
+      .value_type = type, .value = *value, .source = "block.property",
+      .complete = complete, .complete_user = user};
+   return rr_rig_control(&request);
+}
+
+static rr_control_result_t vfo_block_write(void *owner, const char *id,
+   const char *name, val_type_t type, const dict_value_t *value,
+   rr_block_property_complete_fn complete, void *user) {
+   if (!vfo_block_matches(owner, id) || !value) return RR_CONTROL_INVALID;
+   rr_control_request_t request = {.vfo = owner, .property = name,
+      .value_type = type, .value = *value, .source = "block.property",
+      .complete = complete, .complete_user = user};
+   return rr_rig_control(&request);
+}
+
+const rr_block_property_provider_t rr_rig_block_property_provider = {
+   .foreach = rig_block_foreach, .describe = rig_block_describe,
+   .read = rig_block_read, .write = rig_block_write
+};
+
+const rr_block_property_provider_t rr_vfo_block_property_provider = {
+   .foreach = vfo_block_foreach, .describe = vfo_block_describe,
+   .read = vfo_block_read, .write = vfo_block_write
+};

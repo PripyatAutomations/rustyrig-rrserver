@@ -97,4 +97,8 @@ extern bool rr_property_parse_vfo(const char *name, char *vfo_id, const char **f
 extern void rr_server_rig_set_control_handler(rr_server_rig_t *rig, rr_rig_control_handler_t handler, void *user);
 extern rr_control_result_t rr_rig_control(const rr_control_request_t *request);
 
+/* Live owner pointers are required; callers enforce access permissions. */
+extern const rr_block_property_provider_t rr_rig_block_property_provider;
+extern const rr_block_property_provider_t rr_vfo_block_property_provider;
+
 #endif // !defined(__rrserver_rig_properties_h)
