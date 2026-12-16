@@ -10,7 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <time.h>
-#include <librustyaxe/dict.h>
+#include <librustyrig/block.registry.h>
 
 #define RR_PROPERTY_CHANGED_EVENT "rig.property.changed"
 #define RR_PROPERTY_NAME_MAX 64
@@ -36,52 +36,18 @@ void rr_rig_set_halted(rr_server_rig_t *rig, bool halted);
 struct rr_server_vfo;
 typedef struct rr_server_vfo rr_server_vfo_t;
 
-typedef struct rr_property_descriptor {
-   const char *name;
-   val_type_t type;
-   bool readable;
-   bool writable;
-   const char *unit;
-   // Optional schema constraints, in the property's native value type.
-   bool has_min, has_max, has_step;
-   dict_value_t minimum, maximum, step;
-   const char *enum_values; // Space-separated string choices; copied on define.
-} rr_property_descriptor_t;
-
-typedef bool (*rr_property_iter_fn)(const rr_property_descriptor_t *, void *);
+/* Shared descriptor, snapshot and control result are defined by the
+ * block registry; rig/VFO ownership and observation remain server-side. */
 bool rr_rig_property_foreach(const rr_server_rig_t *, rr_property_iter_fn, void *);
 bool rr_vfo_property_foreach(const rr_server_vfo_t *, rr_property_iter_fn, void *);
 
-/*
- * Values returned in a snapshot are borrowed from the rig and remain valid only until that property is changed or the rig is freed. String observations are
- * copied into rig-owned storage, so they do not borrow the caller's input.
- */
-typedef struct rr_property_snapshot {
-   val_type_t value_type;
-   dict_value_t value;
-   bool observed;
-   bool known;
-   bool available;
-   uint64_t version;
-   time_t changed_at;
-} rr_property_snapshot_t;
-
+/* String observations are rig-owned; snapshot strings remain valid until
+ * the next change to that property or until the rig is freed. */
 typedef enum rr_property_update {
    RR_PROPERTY_ERROR = -1,
    RR_PROPERTY_UNCHANGED = 0,
    RR_PROPERTY_CHANGED = 1,
 } rr_property_update_t;
-
-typedef enum rr_control_result {
-   RR_CONTROL_OK = 0,
-   RR_CONTROL_INVALID,
-   RR_CONTROL_NOT_FOUND,
-   RR_CONTROL_READ_ONLY,
-   RR_CONTROL_TYPE_MISMATCH,
-   RR_CONTROL_UNSUPPORTED,
-   RR_CONTROL_BACKEND_FAILED,
-   RR_CONTROL_PENDING,
-} rr_control_result_t;
 
 typedef struct rr_control_request {
    rr_server_rig_t *rig;
