@@ -178,6 +178,106 @@ bool send_global_alert(const char *sender, const char *data) {
    return true;
 }
 
+/* Application reliable-control backlog. Temporary socket backpressure must
+ * not throw away the authenticated session, nor reorder protocol replies.
+ * Limit both bytes and messages per client to avoid unbounded growth. */
+#define RR_SEND_PENDING_BYTES (2u * 1024u * 1024u)
+#define RR_SEND_PENDING_FRAMES 1024u
+typedef struct {
+   rr_transport_t *transport;
+   GQueue *frames; /* GBytes with serialized wire JSON */
+   size_t bytes;
+} rr_send_pending_t;
+static GHashTable *send_pending;
+
+static void send_pending_free(gpointer ptr) {
+   rr_send_pending_t *p = ptr;
+   if (!p) return;
+   g_queue_free_full(p->frames, (GDestroyNotify)g_bytes_unref);
+   g_free(p);
+}
+
+static rr_send_pending_t *send_pending_lookup(rrconn_t *client) {
+   return send_pending ? g_hash_table_lookup(send_pending, client) : NULL;
+}
+
+static bool send_pending_append(rrconn_t *client, const char *wire, size_t len) {
+   if (!client || !client->native_transport || !wire || !len) return false;
+   rr_send_pending_t *p = send_pending_lookup(client);
+   if (p && p->transport != client->native_transport) {
+      g_hash_table_remove(send_pending, client);
+      p = NULL;
+   }
+   if (!p) {
+      p = g_new0(rr_send_pending_t, 1);
+      p->frames = g_queue_new();
+      p->transport = client->native_transport;
+      if (!send_pending)
+         send_pending = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, send_pending_free);
+      g_hash_table_insert(send_pending, client, p);
+   }
+   if (len > RR_SEND_PENDING_BYTES - p->bytes ||
+       g_queue_get_length(p->frames) >= RR_SEND_PENDING_FRAMES) {
+      Log(LOG_WARN, "rrproto.srv",
+          "Reliable control backlog limit reached; rejecting message (%zu bytes, queued=%zu bytes, frames=%u)",
+          len, p->bytes, g_queue_get_length(p->frames));
+      return false;
+   }
+   g_queue_push_tail(p->frames, g_bytes_new(wire, len));
+   p->bytes += len;
+   if (g_queue_get_length(p->frames) == 1)
+      Log(LOG_INFO, "rrproto.srv", "Transport busy; deferring reliable control reply (%zu bytes)", len);
+   return true;
+}
+
+/* No borrowed rrconn_t references survive their protocol.session.closed
+ * event; poll and send callbacks run on the server's owning main context. */
+void rrserver_send_pending_closed(const char *event, const char *data, rrconn_t *client, void *user) {
+   (void)event; (void)data; (void)user;
+   if (client && send_pending) g_hash_table_remove(send_pending, client);
+}
+
+void rrserver_send_pending_poll(const char *event, const char *data, rrconn_t *client, void *user) {
+   (void)event; (void)data; (void)client; (void)user;
+   if (!send_pending || !g_hash_table_size(send_pending)) return;
+   GHashTableIter it;
+   gpointer key, value;
+   g_hash_table_iter_init(&it, send_pending);
+   while (g_hash_table_iter_next(&it, &key, &value)) {
+      rrconn_t *dest = key;
+      rr_send_pending_t *p = value;
+      if (!dest->native_transport || dest->native_transport != p->transport ||
+          rr_transport_state(p->transport) != RR_TRANSPORT_OPEN) {
+         g_hash_table_iter_remove(&it);
+         continue;
+      }
+      /* Bound work per reactor turn; let other authenticated sessions,
+       * audio and heartbeat events run before trying more frames. */
+      unsigned delivered = 0;
+      while (!g_queue_is_empty(p->frames) && delivered < 8) {
+         GBytes *frame = g_queue_peek_head(p->frames);
+         gsize len = 0;
+         const void *wire = g_bytes_get_data(frame, &len);
+         int result = rr_transport_send_message(p->transport, wire, len);
+         if (result == RR_TRANSPORT_BACKPRESSURE) break;
+         if (result != RR_TRANSPORT_OK) {
+            Log(LOG_WARN, "rrproto.srv",
+                "Deferred protocol reply failed (transport status=%d); remaining replies discarded", result);
+            g_hash_table_iter_remove(&it);
+            break;
+         }
+         p->bytes -= len;
+         g_bytes_unref(g_queue_pop_head(p->frames));
+         delivered++;
+      }
+      /* A failed send removed the entry inside the loop. */
+      if (delivered && g_queue_is_empty(p->frames)) {
+         Log(LOG_DEBUG, "rrproto.srv", "Reliable control backlog drained (%u frames in last poll)", delivered);
+         g_hash_table_iter_remove(&it);
+      }
+   }
+}
+
 /* Keep a quarter of the 256 KiB native client queue available for
  * authentication, heartbeat and other reliable control replies. No page
  * is discarded permanently: directory clients retry missing chunks. */
@@ -254,30 +354,23 @@ bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *d, int data_type) {
    Log(LOG_CRAZY, "ws.proto", "Sending dict <%p> to conn <%p> (%zu bytes)", (void *)d, (void *)dest, strlen(jp));
 
    size_t len = strlen(jp);
-   int status = rr_transport_send_message(dest->native_transport, jp, len);
+   rr_send_pending_t *pending = send_pending_lookup(dest);
+   /* Never let a newly generated message overtake deferred protocol data. */
+   int status = pending && !g_queue_is_empty(pending->frames)
+                 ? RR_TRANSPORT_BACKPRESSURE
+                 : rr_transport_send_message(dest->native_transport, jp, len);
    bool sent = status == RR_TRANSPORT_OK;
+   if (status == RR_TRANSPORT_BACKPRESSURE) {
+      sent = send_pending_append(dest, jp, len);
+      if (sent) status = RR_TRANSPORT_OK; /* Accepted for eventual delivery. */
+   }
 
    if (!sent) {
       Log(LOG_WARN, "rrproto.srv", "Transport send failed (destination=%p, type=%s, command=%s, action=%s, status=%d, bytes=%zu, state=%d, queued=%zu)", (void *)dest,
           dict_get(d, "msg.type", "(missing)"), dict_get(d, "talk.cmd", ""), dict_get(d, "talk.action", ""),
           status, len, (int)rr_transport_state(dest->native_transport), rr_transport_queued_bytes(dest->native_transport));
-      /* This path is for reliable protocol dictionaries, not realtime PCM.
-       * A lost row or completion marker can corrupt the client's catalog
-       * view. Force a fresh session instead of continuing silently with a
-       * truncated stream. Do not change the mesh peer retry policy. */
-      if (status == RR_TRANSPORT_BACKPRESSURE && !dest->server && dest->is_ws) {
-         /* Catalog data is chunk-indexed, digest-verified and retried by
-          * each client provider. Closing an authenticated connection here
-          * turns transient queue pressure into an unnecessary reconnect. */
-         if (!strcmp(dict_get(d, "msg.type", ""), "receiver-directory")) {
-            Log(LOG_WARN, "receiver.directory",
-                "Catalog response deferred by transport backpressure (destination=%p, queued=%zu B); client will retry missing chunks",
-                (void *)dest, rr_transport_queued_bytes(dest->native_transport));
-         } else {
-            Log(LOG_WARN, "rrproto.srv", "Reliable client reply exceeded the bounded queue; closing transport for resynchronization (destination=%p)", (void *)dest);
-            rr_transport_close(dest->native_transport);
-         }
-      }
+      /* Failure propagates to the caller. Queue pressure never tears down a
+       * healthy session. Callers can retry or abort their own operation. */
    }
 
    if (sent && dest->server) {
