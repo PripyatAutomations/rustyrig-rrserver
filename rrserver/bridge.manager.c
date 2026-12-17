@@ -1225,6 +1225,12 @@ static void read_iq(struct bridge_child *b) {
       }
       uint64_t tune = b->actual_hz ? b->actual_hz : b->desired_hz;
       const char *mode = *b->actual_mode ? b->actual_mode : b->desired_mode;
+      /* Raw IQ mode is not a demodulator. Do not feed I/Q into a PCM
+       * receiver channel or report a false DSP error for a valid stream. */
+      if (!g_ascii_strcasecmp(mode, "IQ")) {
+         b->iq_frames++;
+         continue;
+      }
       if (!rr_bridge_iq_dsp_configure(&b->iq_dsp, frame.rate, frame.center_hz, tune, mode)) {
          b->iq_rejected++;
          uint64_t current = mono_us();
