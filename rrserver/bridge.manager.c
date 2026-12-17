@@ -1798,12 +1798,16 @@ static struct bridge_child *websdr_create(const char *driver, const char *host, 
    const char *modules = cfg_get("bridge.modules");
    const char *user_agent = cfg_get("bridge.user-agent");
 
+   /* Temporary bridges execute in a fresh process: preserve global network
+    * policy as well as bridge settings, not just the configured receiver. */
+   const bool ipv4_only = cfg_get_bool("net.ipv6.disable", false);
    /* Temporary bridges have their own config, so copy the global UA. */
    if (user_agent && (strpbrk(user_agent, "\r\n") || strlen(user_agent) > 384)) {
       user_agent = NULL;
    }
    char *contents =
-      g_strdup_printf("[bridge]\nmodules = %s\nuser-agent = %s\n[bridge:%s]\ndriver = %s\nhost = %s\nport = %u\nsecure = %s\nprofile = %s\n",
+      g_strdup_printf("[general]\nnet.ipv6.disable = %s\n[bridge]\nmodules = %s\nuser-agent = %s\n[bridge:%s]\ndriver = %s\nhost = %s\nport = %u\nsecure = %s\nprofile = %s\n",
+                      ipv4_only ? "true" : "false",
                       modules ? modules : "auto", user_agent ? user_agent : "", alias, driver, host, port, secure ? "true" : "false", profile ? profile : "");
    bool file_ok = fd >= 0 && write(fd, contents, strlen(contents)) == (ssize_t)strlen(contents);
 
