@@ -1,5 +1,22 @@
 # Reconnect intervals and administration
 
+## Mesh remote administration
+
+By default, an authenticated administrator may manage any reachable mesh
+destination, including one reached through intermediate relay nodes. The
+destination verifies the signed origin identity and must explicitly grant
+the origin `user@site` both `remote-admin` and either `admin` or
+`owner` on site `*`. Mesh membership alone conveys no administrative
+permission.
+
+Set `[general] remote-admin.next-hop-only=true` in the **destination**
+server's configuration to restrict these operations to direct mesh neighbors.
+The default is `false`. This option is independent of the grants: enabling
+multi-hop routing never grants access. An existing local `true` setting
+continues to apply until changed and the server configuration is reloaded
+or the server restarted.
+
+
 Server links use `[general] links.retry-seconds=60`. Each enabled `[peer]` or
 `[peer:name]` can set `retry-seconds=1..3600`; an absent or empty value inherits
 the global interval. Initial autoconnect happens immediately. Failed or lost
