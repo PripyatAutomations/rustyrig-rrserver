@@ -806,6 +806,7 @@ void rr_backend_worker_drain(rr_backend_t *backend) {
       /* Health changes only after a real completed CAT poll. Do not mark
        * a backend online just because its worker thread exists. */
       if (!job->cancelled && job->operation == RR_BACKEND_POLL) {
+         const char *before = rr_backend_worker_connection_state(backend);
          worker->link_pending = false;
          /* A failing secondary VFO must not make a healthy primary CAT
           * connection appear disconnected. Any positive VFO poll establishes
@@ -815,6 +816,17 @@ void rr_backend_worker_drain(rr_backend_t *backend) {
             worker->ever_connected = true;
          } else if (job->index == VFO_A) {
             worker->link_connected = false;
+         }
+         const char *after = rr_backend_worker_connection_state(backend);
+         if (strcmp(before, after)) {
+            /* Optional capability RPC replies alone cannot prove a complete
+             * CAT poll. Report the authoritative worker transition with
+             * observation and VFO support, independent of GUI state. */
+            Log(worker->link_connected ? LOG_INFO : LOG_WARN, "backend.link",
+                "Rig %s CAT %s -> %s (VFO %s: observed=%d supported=%d)",
+                rr_backend_instance_alias(backend), before, after,
+                rr_server_vfo_alias(job->vfo), (int)job->observed,
+                (int)job->supported);
          }
       }
 

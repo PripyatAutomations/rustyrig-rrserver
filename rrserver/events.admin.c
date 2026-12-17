@@ -3826,12 +3826,14 @@ static void admin_setup_login(const char *event, const char *data, rrconn_t *cli
 
 #ifdef USE_SQLITE
 /* Only mapped SrvRouting viewers subscribe to runtime readback. This state
- * never belongs in the staged graph or its revision/undo history. The server
- * sends each changed state once, not 5 identical frames per second. */
+ * never belongs in the staged graph or its revision/undo history. Resend a
+ * bounded heartbeat: initial state changes can arrive while a client is
+ * loading the graph and must never leave its badge stale indefinitely. */
 typedef struct {
    gint64 next_due_us;
    guint interval_ms;
-   GHashTable *last_rigs; /* UUID -> last capture/playback runtime pair */
+   GHashTable *last_rigs; /* UUID -> last capture/playback/backend state */
+   GHashTable *last_rigs_us; /* UUID -> gint64* last delivered (monotonic) */
    char last_tones[RR_AUDIO_ROUTE_MAX_TONES * 68u + 1u];
    gint64 last_tones_us;
 } rr_server_live_viewer_t;
@@ -3840,6 +3842,7 @@ static void rr_server_live_viewer_free(gpointer data) {
    rr_server_live_viewer_t *viewer = data;
    if (!viewer) return;
    g_clear_pointer(&viewer->last_rigs, g_hash_table_unref);
+   g_clear_pointer(&viewer->last_rigs_us, g_hash_table_unref);
    g_free(viewer);
 }
 static void rr_server_audio_live_subscribe(rrconn_t *client, bool enabled, const char *rate_text) {
@@ -3862,6 +3865,7 @@ static void rr_server_audio_live_subscribe(rrconn_t *client, bool enabled, const
    if (!viewer) {
       viewer = g_new0(rr_server_live_viewer_t, 1);
       viewer->last_rigs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+      viewer->last_rigs_us = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
       g_hash_table_insert(rr_server_live_viewers, client, viewer);
    }
    viewer->interval_ms = interval_ms;
@@ -3894,8 +3898,18 @@ static bool rr_server_audio_rig_live_status(rr_server_rig_t *radio, void *userda
        rr_rig_config_get_bool(rr_rig_registry_alias(rig.rigs, radio), "flrig.tx-enabled", false) &&
        rr_backend_flrig_tx_inhibited(backend)) connection = "tx-inhibited";
    g_snprintf(state, sizeof(state), "%s/%s/%s", capture, playback, connection);
-   if (!g_strcmp0(g_hash_table_lookup(ctx->viewer->last_rigs, id), state))
-      return false; /* No bandwidth spent on unchanged state. */
+   /* A state-only push can precede the client's SrvRouting graph/catalog
+    * initialization. The receiver correctly ignores that early message,
+    * but change-only dedup previously meant it would never see Connected.
+    * Retry unchanged rig states at most every 5 seconds (or one subscribed
+    * interval when slower), while still pushing real transitions promptly. */
+   const gint64 now_us = g_get_monotonic_time();
+   const gint64 heartbeat_us = MAX(G_GINT64_CONSTANT(5000000),
+       (gint64)ctx->viewer->interval_ms * 1000);
+   const gint64 *last_us = g_hash_table_lookup(ctx->viewer->last_rigs_us, id);
+   if (!g_strcmp0(g_hash_table_lookup(ctx->viewer->last_rigs, id), state) &&
+       last_us && now_us >= *last_us && now_us - *last_us < heartbeat_us)
+      return false;
    dict *row = dict_new();
    if (!row) {
       ctx->failed = true;
@@ -3912,6 +3926,9 @@ static bool rr_server_audio_rig_live_status(rr_server_rig_t *radio, void *userda
       return true;
    }
    g_hash_table_replace(ctx->viewer->last_rigs, g_strdup(id), g_strdup(state));
+   gint64 *sent_us = g_new(gint64, 1);
+   *sent_us = now_us;
+   g_hash_table_replace(ctx->viewer->last_rigs_us, g_strdup(id), sent_us);
    return false;
 }
 static void rr_server_audio_live_closed(const char *event, const char *data, rrconn_t *client, void *user) {
