@@ -254,6 +254,7 @@ void rrserver_send_pending_poll(const char *event, const char *data, rrconn_t *c
       /* Bound work per reactor turn; let other authenticated sessions,
        * audio and heartbeat events run before trying more frames. */
       unsigned delivered = 0;
+      bool failed = false;
       while (!g_queue_is_empty(p->frames) && delivered < 8) {
          GBytes *frame = g_queue_peek_head(p->frames);
          gsize len = 0;
@@ -263,15 +264,16 @@ void rrserver_send_pending_poll(const char *event, const char *data, rrconn_t *c
          if (result != RR_TRANSPORT_OK) {
             Log(LOG_WARN, "rrproto.srv",
                 "Deferred protocol reply failed (transport status=%d); remaining replies discarded", result);
-            g_hash_table_iter_remove(&it);
+            failed = true;
             break;
          }
          p->bytes -= len;
          g_bytes_unref(g_queue_pop_head(p->frames));
          delivered++;
       }
-      /* A failed send removed the entry inside the loop. */
-      if (delivered && g_queue_is_empty(p->frames)) {
+      if (failed) {
+         g_hash_table_iter_remove(&it);
+      } else if (g_queue_is_empty(p->frames)) {
          Log(LOG_DEBUG, "rrproto.srv", "Reliable control backlog drained (%u frames in last poll)", delivered);
          g_hash_table_iter_remove(&it);
       }
