@@ -178,6 +178,15 @@ bool send_global_alert(const char *sender, const char *data) {
    return true;
 }
 
+/* Keep a quarter of the 256 KiB native client queue available for
+ * authentication, heartbeat and other reliable control replies. No page
+ * is discarded permanently: directory clients retry missing chunks. */
+bool rrserver_directory_chunk_ready(rrconn_t *client) {
+   return client && client->native_transport &&
+      rr_transport_state(client->native_transport) == RR_TRANSPORT_OPEN &&
+      rr_transport_queued_bytes(client->native_transport) <= 192u * 1024u;
+}
+
 bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *d, int data_type) {
    if (d && dest && data_type == WEBSOCKET_OP_TEXT) {
       rr_server_io_t send = {.message = d};
@@ -250,8 +259,17 @@ bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *d, int data_type) {
        * view. Force a fresh session instead of continuing silently with a
        * truncated stream. Do not change the mesh peer retry policy. */
       if (status == RR_TRANSPORT_BACKPRESSURE && !dest->server && dest->is_ws) {
-         Log(LOG_WARN, "rrproto.srv", "Reliable client reply exceeded the bounded queue; closing transport for resynchronization (destination=%p)", (void *)dest);
-         rr_transport_close(dest->native_transport);
+         /* Catalog data is chunk-indexed, digest-verified and retried by
+          * each client provider. Closing an authenticated connection here
+          * turns transient queue pressure into an unnecessary reconnect. */
+         if (!strcmp(dict_get(d, "msg.type", ""), "receiver-directory")) {
+            Log(LOG_WARN, "receiver.directory",
+                "Catalog response deferred by transport backpressure (destination=%p, queued=%zu B); client will retry missing chunks",
+                (void *)dest, rr_transport_queued_bytes(dest->native_transport));
+         } else {
+            Log(LOG_WARN, "rrproto.srv", "Reliable client reply exceeded the bounded queue; closing transport for resynchronization (destination=%p)", (void *)dest);
+            rr_transport_close(dest->native_transport);
+         }
       }
    }
 
