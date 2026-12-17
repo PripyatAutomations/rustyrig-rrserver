@@ -17,6 +17,7 @@
 #include <librustyrig/directory.schema.h>
 #include <librustyrig/directory.normalize.h>
 #include <librrprotocol/rrprotocol.h>
+#include <rrserver/srv.send.h>
 #include <librrprotocol/server.events.h>
 #include <rrserver/receiver.spyserver.h>
 #include <librustyrig/directory.sources.h>
@@ -323,6 +324,7 @@ static void request_handler(const char *event, const void *data, size_t length, 
       size_t stop = MIN(start + 8, chunks);
 
       for (size_t i = start; i < stop; i++) {
+         if (!rrserver_directory_chunk_ready(client)) break;
          size_t offset = i * DIR_CHUNK;
          size_t length = MIN(DIR_CHUNK, len - offset);
          char *encoded = g_base64_encode((const guchar *)snapshot + offset, length);
@@ -343,9 +345,10 @@ static void request_handler(const char *event, const void *data, size_t length, 
          dict_add_uint(row, "directory.page", page);
          dict_add(row, "directory.encoding", "base64");
          dict_add(row, "directory.data", encoded);
-         ws_send_dict(NULL, client, row, WEBSOCKET_OP_TEXT);
+         bool sent = ws_send_dict(NULL, client, row, WEBSOCKET_OP_TEXT);
          dict_free(row);
          g_free(encoded);
+         if (!sent) break;
       }
    } else if (!strcmp(cmd, "refresh")) {
       /* Never trust the frontend for authorization. Cached list/status remain
