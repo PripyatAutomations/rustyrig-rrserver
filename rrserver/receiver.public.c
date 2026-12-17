@@ -211,7 +211,7 @@ static void on_request(const char *event,const void *data,size_t length,rrconn_t
       unsigned page=dict_get_uint(io->message,"directory.page",0);
       if (page>127 || (size_t)page*8>=chunks) return;
       for (size_t i=(size_t)page*8;i<MIN((size_t)page*8+8,chunks);++i) {
-      if (!rrserver_directory_chunk_ready(client)) break;
+         if (!rrserver_directory_chunk_ready(client)) break;
          size_t offset=i*CHUNK;
          char *encoded=g_base64_encode((const guchar *)s->payload+offset,MIN(CHUNK,len-offset));
          dict *row=dict_new();
@@ -229,7 +229,8 @@ static void on_request(const char *event,const void *data,size_t length,rrconn_t
          dict_add(row,"directory.data",encoded);
          bool sent=ws_send_dict(NULL,client,row,WEBSOCKET_OP_TEXT);
          dict_free(row);
-         if (!sent) break;g_free(encoded);
+         g_free(encoded);
+         if (!sent) break;
       }
    } else if (!strcmp(cmd,"refresh")) {
       if (!client->user || !has_priv(client->user->uid,"owner|admin|kiwi.dir.refresh")) {
