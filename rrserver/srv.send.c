@@ -182,9 +182,16 @@ bool send_global_alert(const char *sender, const char *data) {
  * authentication, heartbeat and other reliable control replies. No page
  * is discarded permanently: directory clients retry missing chunks. */
 bool rrserver_directory_chunk_ready(rrconn_t *client) {
-   return client && client->native_transport &&
-      rr_transport_state(client->native_transport) == RR_TRANSPORT_OPEN &&
-      rr_transport_queued_bytes(client->native_transport) <= 192u * 1024u;
+   if (!client || !client->native_transport ||
+       rr_transport_state(client->native_transport) != RR_TRANSPORT_OPEN)
+      return false;
+   size_t queued = rr_transport_queued_bytes(client->native_transport);
+   if (queued > 192u * 1024u) {
+      Log(LOG_INFO, "receiver.directory",
+          "Pausing SDR catalog page at %zu queued bytes; missing chunks will be retried", queued);
+      return false;
+   }
+   return true;
 }
 
 bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *d, int data_type) {
