@@ -682,6 +682,7 @@ void rrserver_register_events(void) {
    event_on("authdb.load", rrserver_handle_authdb_load, NULL);
    event_on_binary(RR_SERVER_AUTH_REFRESH_EVENT, rrserver_auth_refresh, NULL);
    event_on("server.poll", rrserver_auth_poll, NULL);
+   event_on("server.poll", rrserver_send_pending_poll, NULL);
 #ifdef HOST_POSIX
    extern void rrserver_roomvoice_poll(const char *, const char *, rrconn_t *, void *);
    event_on("server.poll", rrserver_roomvoice_poll, NULL);
@@ -698,6 +699,7 @@ void rrserver_register_events(void) {
    event_on("talk.msg", rrserver_handle_talkmsg, NULL);
    event_on("talk.typing", rrserver_handle_typing, NULL);
    event_on("protocol.session.closed", rrserver_typing_session_closed, NULL);
+   event_on("protocol.session.closed", rrserver_send_pending_closed, NULL);
    rrserver_events_rooms_register();
    rrserver_events_rig_register();
    rrserver_events_quota_register();
