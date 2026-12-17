@@ -216,7 +216,13 @@ bool rrserver_room_secret(const char *room) {
 /* These channel JOIN restrictions are independent of +m chat moderation.
  * Classifications derive only from authenticated server-issued privileges. */
 bool rrserver_room_join_excluded(const char *room,rrconn_t *client) {
-   if (!room || !client || !client->user) return true;
+   if (!room || !client) return true;
+   /* Never change ordinary guest JOIN behavior when both modes are off. */
+   if (!client->user)
+      return room_mode_flag(room,
+                 "SELECT exclude_listeners FROM room_chat_modes WHERE room=?") ||
+             room_mode_flag(room,
+                 "SELECT exclude_noobs FROM room_chat_modes WHERE room=?");
    int uid=client->user->uid;
    bool staff=uid>=0 && has_priv(uid,"admin|owner");
    if (staff) return false;
