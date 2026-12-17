@@ -27,7 +27,9 @@ static bool room_mode_tables(void) {
       " moderated INTEGER NOT NULL DEFAULT 0 CHECK(moderated IN (0,1)),"
        " hq INTEGER NOT NULL DEFAULT 0 CHECK(hq IN (0,1)),"
        " invite_only INTEGER NOT NULL DEFAULT 0 CHECK(invite_only IN (0,1)),"
-       " secret INTEGER NOT NULL DEFAULT 0 CHECK(secret IN (0,1)))"
+       " secret INTEGER NOT NULL DEFAULT 0 CHECK(secret IN (0,1)),"
+       " exclude_listeners INTEGER NOT NULL DEFAULT 0 CHECK(exclude_listeners IN (0,1)),"
+       " exclude_noobs INTEGER NOT NULL DEFAULT 0 CHECK(exclude_noobs IN (0,1)))"
       "; CREATE TABLE IF NOT EXISTS room_chat_members ("
       " room TEXT NOT NULL COLLATE NOCASE,"
       " username TEXT NOT NULL COLLATE NOCASE,"
@@ -53,6 +55,7 @@ static bool room_mode_tables(void) {
    if (sqlite3_prepare_v2(masterdb, "PRAGMA table_info(room_chat_modes)",
                           -1, &columns, NULL) != SQLITE_OK) return false;
    bool has_hq = false, has_invite = false, has_secret = false;
+   bool has_exclude_listeners=false,has_exclude_noobs=false;
    int rc;
    while ((rc = sqlite3_step(columns)) == SQLITE_ROW) {
       const char *name = (const char *)sqlite3_column_text(columns, 1);
@@ -62,9 +65,9 @@ static bool room_mode_tables(void) {
       if (name && !strcmp(name, "invite_only")) {
          has_invite = true;
       }
-      if (name && !strcmp(name, "secret")) {
-         has_secret = true;
-      }
+      if (name && !strcmp(name, "secret")) has_secret=true;
+      if (name && !strcmp(name,"exclude_listeners")) has_exclude_listeners=true;
+      if (name && !strcmp(name,"exclude_noobs")) has_exclude_noobs=true;
    }
    sqlite3_finalize(columns);
    if (rc != SQLITE_DONE) return false;
@@ -81,6 +84,12 @@ static bool room_mode_tables(void) {
        " CHECK(secret IN (0,1))", NULL, NULL, NULL) != SQLITE_OK) {
       return false;
    }
+   if (!has_exclude_listeners && sqlite3_exec(masterdb,
+       "ALTER TABLE room_chat_modes ADD COLUMN exclude_listeners INTEGER NOT NULL DEFAULT 0"
+       " CHECK(exclude_listeners IN (0,1))",NULL,NULL,NULL)!=SQLITE_OK) return false;
+   if (!has_exclude_noobs && sqlite3_exec(masterdb,
+       "ALTER TABLE room_chat_modes ADD COLUMN exclude_noobs INTEGER NOT NULL DEFAULT 0"
+       " CHECK(exclude_noobs IN (0,1))",NULL,NULL,NULL)!=SQLITE_OK) return false;
    initialized_database = masterdb;
    return true;
 #else
@@ -203,6 +212,21 @@ bool rrserver_room_invite_only(const char *room) {
 }
 bool rrserver_room_secret(const char *room) {
    return room_mode_flag(room, "SELECT secret FROM room_chat_modes WHERE room=?");
+}
+/* These channel JOIN restrictions are independent of +m chat moderation.
+ * Classifications derive only from authenticated server-issued privileges. */
+bool rrserver_room_join_excluded(const char *room,rrconn_t *client) {
+   if (!room || !client || !client->user) return true;
+   int uid=client->user->uid;
+   bool staff=uid>=0 && has_priv(uid,"admin|owner");
+   if (staff) return false;
+   if (room_mode_flag(room,
+       "SELECT exclude_noobs FROM room_chat_modes WHERE room=?") &&
+       uid>=0 && has_priv(uid,"noob")) return true;
+   if (room_mode_flag(room,
+       "SELECT exclude_listeners FROM room_chat_modes WHERE room=?") &&
+       (uid<0 || !has_priv(uid,"chat|tx|elmer"))) return true;
+   return false;
 }
 bool rrserver_room_invited(const char *room, rrconn_t *client) {
 #ifdef USE_SQLITE
@@ -350,11 +374,19 @@ bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
    }
    sqlite3_stmt *stmt = NULL;
    const char *sql;
-   if (mode == 'm' || mode == 'H' || mode == 'i' || mode == 's') {
+   if (mode == 'm' || mode == 'H' || mode == 'i' || mode == 's' || mode == 'L' || mode == 'N') {
       if (subject && *subject) {
          return false;
       }
       switch (mode) {
+         case 'L':
+            sql="INSERT INTO room_chat_modes(room,exclude_listeners) VALUES(?,?) "
+                "ON CONFLICT(room) DO UPDATE SET exclude_listeners=excluded.exclude_listeners";
+            break;
+         case 'N':
+            sql="INSERT INTO room_chat_modes(room,exclude_noobs) VALUES(?,?) "
+                "ON CONFLICT(room) DO UPDATE SET exclude_noobs=excluded.exclude_noobs";
+            break;
          case 'H':
             sql = "INSERT INTO room_chat_modes(room,hq) VALUES(?,?) "
                   "ON CONFLICT(room) DO UPDATE SET hq=excluded.hq";
@@ -416,7 +448,7 @@ bool rrserver_room_mode_change(const char *room, rrconn_t *actor,
    bool success = false;
    if (sqlite3_prepare_v2(masterdb, sql, -1, &stmt, NULL) == SQLITE_OK) {
       sqlite3_bind_text(stmt, 1, room, -1, SQLITE_TRANSIENT);
-      if (mode == 'm' || mode == 'H' || mode == 'i' || mode == 's') {
+      if (mode == 'm' || mode == 'H' || mode == 'i' || mode == 's' || mode == 'L' || mode == 'N') {
          sqlite3_bind_int(stmt, 2, enabled);
       } else if (mode == 'b') {
          sqlite3_bind_text(stmt, 2, subject, -1, SQLITE_TRANSIENT);
@@ -474,12 +506,16 @@ void rrserver_room_mode_describe(const char *room, rrconn_t *client) {
    }
 #endif
    char modes[40];
-   snprintf(modes, sizeof(modes), "%cm %cH %ci %cs %ck",
-            rrserver_room_moderated(room) ? '+' : '-',
-            rrserver_room_high_quality(room) ? '+' : '-',
-            rrserver_room_invite_only(room) ? '+' : '-',
-            rrserver_room_secret(room) ? '+' : '-',
-            rrserver_room_has_key(room) ? '+' : '-');
+   snprintf(modes,sizeof(modes),"%cm %cH %ci %cs %ck %cL %cN",
+            rrserver_room_moderated(room)?'+':'-',
+            rrserver_room_high_quality(room)?'+':'-',
+            rrserver_room_invite_only(room)?'+':'-',
+            rrserver_room_secret(room)?'+':'-',
+            rrserver_room_has_key(room)?'+':'-',
+            room_mode_flag(room,
+                "SELECT exclude_listeners FROM room_chat_modes WHERE room=?")?'+':'-',
+            room_mode_flag(room,
+                "SELECT exclude_noobs FROM room_chat_modes WHERE room=?")?'+':'-');
    room_mode_send(client, room, modes);
 #ifdef USE_SQLITE
    /* Named grants are independent of online presence. Replay them even

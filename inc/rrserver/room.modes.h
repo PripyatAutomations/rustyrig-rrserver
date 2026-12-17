@@ -13,6 +13,8 @@ bool rrserver_room_operator(const char *room, rrconn_t *client);
 bool rrserver_room_high_quality(const char *room);
 bool rrserver_room_invite_only(const char *room);
 bool rrserver_room_secret(const char *room);
+/* +L excludes listener-only accounts; +N excludes noob accounts on JOIN. */
+bool rrserver_room_join_excluded(const char *room,rrconn_t *client);
 /* Password is configured on the owning rig backend, never a room MODE argument. */
 bool rrserver_room_has_key(const char *room);
 bool rrserver_room_key_matches(const char *room, const char *supplied);

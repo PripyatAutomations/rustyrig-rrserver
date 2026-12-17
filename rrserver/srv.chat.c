@@ -745,6 +745,11 @@ static bool ws_client_join_room_key(rrconn_t *cptr, const char *room,
    if (ws_client_in_room(cptr, canonical)) {
       return true;
    }
+   if (rrserver_room_join_excluded(canonical,cptr)) {
+      rrserver_send_target_error(cptr,canonical,
+         "JOIN denied: room excludes listener-only or noob accounts (+L/+N)");
+      return false;
+   }
    if (!rrserver_room_key_matches(canonical, key)) {
       rrserver_send_target_error(cptr, canonical,
           "JOIN denied: this rig room requires a key (+k)");
@@ -1686,15 +1691,16 @@ bool ws_handle_chat_msg(rrconn_t *cptr, dict *d) {
          int count = sscanf(data, " %c%c %96s %1s", &action, &mode, subject, extra);
          if ((action != '+' && action != '-') ||
              (mode != 'm' && mode != 'H' && mode != 'v' &&
-              mode != 'o' && mode != 'b' && mode != 'i' && mode != 's') ||
-             ((mode == 'm' || mode == 'H' || mode == 'i' || mode == 's')
+              mode != 'o' && mode != 'b' && mode != 'i' && mode != 's' &&
+              mode != 'L' && mode != 'N') ||
+             ((mode == 'm' || mode == 'H' || mode == 'i' || mode == 's' || mode == 'L' || mode == 'N')
                  ? count != 2 : count != 3)) {
             rrserver_send_target_error(cptr, requested,
-                "Usage: /mode #room +m|-m | +H|-H | +i|-i | +s|-s | +v|-v USER | +o|-o USER | +b|-b REGEX");
+                "Usage: /mode #room +m|-m | +H|-H | +i|-i | +s|-s | +L|-L | +N|-N | +v|-v USER | +o|-o USER | +b|-b REGEX");
             return false;
          }
          if (!rrserver_room_mode_change(requested, cptr, mode, action == '+',
-                                        (mode == 'm' || mode == 'H' || mode == 'i' || mode == 's')
+                                        (mode == 'm' || mode == 'H' || mode == 'i' || mode == 's' || mode == 'L' || mode == 'N')
                                             ? NULL : subject)) {
             rrserver_send_target_error(cptr, requested,
                 "MODE denied: operator required (+o restricted to local server staff)");
