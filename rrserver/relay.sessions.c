@@ -707,7 +707,7 @@ bool rr_relay_cat_authorized(rrconn_t *client, const char *room, const char *com
    }
    /* remote-admin is a destination-issued exception to origin-only admin, not an imported role from the originating server. */
    const char *next = rrserver_links_route(r->origin);
-   bool allowed_hops = !cfg_get_bool("remote-admin.next-hop-only", true) || (next && !strcmp(next, r->origin));
+   bool allowed_hops = !cfg_get_bool("remote-admin.next-hop-only", false) || (next && !strcmp(next, r->origin));
 
    if (!allowed_hops || db_resource_access_named(masterdb, r->remote_account.name, host, "site", "*", "remote-admin", time(NULL), NULL) != RR_RESOURCE_ALLOW) {
       return false;
@@ -821,9 +821,9 @@ void rr_relay_execute(const char *origin, const char *id, const char *username, 
 #ifdef USE_SQLITE
 
    if (r && administration) {
-      /* The destination also enforces its own direct-peer restriction. */
+      /* Direct-hop-only is an optional destination policy; signed end-to-end\n       * identity and explicit local site grants are mandatory at any hop count. */
       const char *next = rrserver_links_route(origin);
-      bool allowed_hops = !cfg_get_bool("remote-admin.next-hop-only", true) || (next && !strcmp(next, origin));
+      bool allowed_hops = !cfg_get_bool("remote-admin.next-hop-only", false) || (next && !strcmp(next, origin));
       const char *host = rrserver_relay_client_server(&r->client);
       const char *local_site = cfg_get("station.name");
 
@@ -921,7 +921,7 @@ void rr_relay_execute(const char *origin, const char *id, const char *username, 
          } else if (administration) {
             const char *host = r ? rrserver_relay_client_server(&r->client) : NULL;
             const char *next = origin ? rrserver_links_route(origin) : NULL;
-            const bool direct_only = cfg_get_bool("remote-admin.next-hop-only", true);
+            const bool direct_only = cfg_get_bool("remote-admin.next-hop-only", false);
             char reason[384];
             snprintf(reason, sizeof(reason),
                      "Remote administration denied for %.64s@%.96s: destination requires explicit site grants "
