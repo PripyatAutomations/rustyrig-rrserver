@@ -17,6 +17,8 @@
 #include <librustyrig/directory.schema.h>
 #include <librustyrig/directory.normalize.h>
 #include <librrprotocol/rrprotocol.h>
+#include <librrprotocol/receiver.catalog-wire.h>
+#include <librustyaxe/transport.h>
 #include <rrserver/srv.send.h>
 #include <librrprotocol/server.events.h>
 #include <rrserver/receiver.spyserver.h>
@@ -323,10 +325,29 @@ static void request_handler(const char *event, const void *data, size_t length, 
       size_t start = (size_t)page * 8;
       size_t stop = MIN(start + 8, chunks);
 
+      const bool binary = !strcmp(dict_get(io->message, "directory.encoding", ""), "binframe") &&
+         client->native_transport &&
+         (rr_transport_capabilities(client->native_transport) & RR_TRANSPORT_BINARY_MESSAGES);
       for (size_t i = start; i < stop; i++) {
          if (!rrserver_directory_chunk_ready(client)) break;
          size_t offset = i * DIR_CHUNK;
          size_t length = MIN(DIR_CHUNK, len - offset);
+         if (binary) {
+            uint8_t *frame = NULL;
+            int frame_len = rr_catalog_wire_pack(&frame, "spyserver", nonce, digest,
+                                                  generation, (uint32_t)i, (uint32_t)chunks,
+                                                  (const uint8_t *)snapshot + offset, length);
+            int result = frame_len > 0
+               ? rr_transport_send_binary_message(client->native_transport, frame, (size_t)frame_len)
+               : RR_TRANSPORT_IO_ERROR;
+            free(frame);
+            if (result != RR_TRANSPORT_OK) {
+               Log(LOG_WARN, "receiver.directory",
+                   "Binary catalog chunk deferred: provider=spyserver seq=%zu status=%d", i, result);
+               break;
+            }
+            continue;
+         }
          char *encoded = g_base64_encode((const guchar *)snapshot + offset, length);
          dict *row = dict_new();
 
