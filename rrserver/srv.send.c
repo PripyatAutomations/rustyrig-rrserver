@@ -288,9 +288,12 @@ bool rrserver_directory_chunk_ready(rrconn_t *client) {
        rr_transport_state(client->native_transport) != RR_TRANSPORT_OPEN)
       return false;
    size_t queued = rr_transport_queued_bytes(client->native_transport);
-   if (queued > 192u * 1024u) {
+   rr_send_pending_t *pending = send_pending_lookup(client);
+   size_t deferred = pending ? pending->bytes : 0;
+   if (queued > 192u * 1024u || deferred) {
       Log(LOG_INFO, "receiver.directory",
-          "Pausing SDR catalog page at %zu queued bytes; missing chunks will be retried", queued);
+          "Pausing SDR catalog page (transport=%zu B, deferred=%zu B); client can retry missing chunks",
+          queued, deferred);
       return false;
    }
    return true;
