@@ -11,12 +11,18 @@
     rrserver.modems.cfg				Support for modem subprocesses
     rrserver.paths.cfg				Paths for 'stuff'
     rrserver.peers.cfg				Connections to other servers
-    rrserver.pipelines.cfg			All other pipelines
-    rrserver.pipelines.dv.cfg			Digital voice codec pipleines
+    rrserver.pipelines.cfg			Built-in/custom fwdsp pipelines
+    rrserver.pipelines.dv.cfg			Digital voice codec pipelines
     rrserver.pipelines.modem.cfg		Modem plugin pipelines
     rrserver.platform.cfg			Platform (hardware) setup
     rrserver.quotas.cfg				Support for quotas
-    rrserver.rigs.cfg				Rig configuration
+    rrserver.rigs.cfg				Rig bootstrap/example configuration
+    Server graph: rrclient > Routing > Remote... > [server tab].
+    Add > Devices > Add Rig configures rigs. The first edit requests an
+    exclusive lease; viewing/zooming/panning never do. A foreign lease
+    cannot be overridden. Apply changes before releasing your own lease.
+    Audio-device edits need explicit APPLY; other edits may apply live.
+    Some backend changes require server restart.
     rrserver.rrbridge.cfg			Remote SDR bridge (RX)
     rrserver.rtp.cfg				RTP media
     rrserver.serial.cfg				Serial port exports/mappings
