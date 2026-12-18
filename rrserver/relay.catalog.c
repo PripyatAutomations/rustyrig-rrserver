@@ -858,7 +858,9 @@ bool rr_relay_catalog_put_reason(const char *owner, dict *d, enum rr_catalog_rej
           (strcmp(kind, "gps") && strcmp(kind, "serial") && strcmp(kind, "media") && strcmp(kind, "cat") && strcmp(kind, "share") && strcmp(kind, "control") &&
            strcmp(kind, "rig-control") && strcmp(kind, "rig-menu") && strcmp(kind, "rig-menu-item") && strcmp(kind, "performance-stat") &&
            strcmp(kind, "sdr-device") && strcmp(kind, "audio-card") && strcmp(kind, "audio-source") && strcmp(kind, "audio-sink") &&
-           strcmp(kind, "gst-registry") && strcmp(kind, "gst-element-page")) ||
+           strcmp(kind, "gst-registry") && strcmp(kind, "gst-element-page") &&
+           strcmp(kind, "audio-graph-summary") && strcmp(kind, "audio-graph-page") &&
+           strcmp(kind, "audio-graph-ic")) ||
           strlen(service) < 9 + strlen(owner) || strlen(service) >= sizeof(key) || strncmp(service, "service:", 8) ||
           strncmp(service + 8, owner, strlen(owner)) || service[8 + strlen(owner)] != ':') {
          return catalog_reject(reason, RR_CAT_SERVICE);
@@ -1304,6 +1306,83 @@ static bool collect_gst_factory(const rr_audio_gst_factory_info_t *info,void *co
 static gint collect_gst_factory_order(gconstpointer a,gconstpointer b) {
    return g_strcmp0(*(char *const *)a,*(char *const *)b);
 }
+/* Audit metadata is a passive snapshot of the active server graph.
+ * The catalog is discovery, never the authority for graph mutation or
+ * the replacement for the authenticated revisioned graph API. */
+static void collect_audio_graph_audit(void) {
+   rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
+   if(!rrserver_audio_routing_sink_snapshot(doc)) { g_free(doc);return; }
+   char label[160],state[128],details[600];
+   snprintf(state,sizeof(state),"%u pages · %u ICs",
+      doc->page_count,doc->addon_count);
+   snprintf(details,sizeof(details),
+      "Rig groups: %u; SDR slices: %u; modem blocks: %u; physical captures: %u; "
+      "sinks: %u; trunk pairs: %u; tone detectors: %u; "
+      "add-on/IC instances: %u; compound catalog bytes: %zu",
+      doc->rig_count,doc->sdr_count,doc->modem_count,doc->capture_count,
+      doc->sink_count,doc->trunk_count,doc->tone_count,doc->addon_count,
+      strlen(doc->compound_catalog));
+   dict *summary=rr_inventory_row("",0,"audio-graph-summary","Routing graph",NULL);
+   if(summary) {
+      dict_add(summary,"inventory.description",details);
+      dict_add(summary,"inventory.state",state);
+      dict_add(summary,"inventory.access","read-only");
+      collect_service(summary,(void *)rrserver_links_node());
+   }
+   for(unsigned p=0;p<doc->page_count;p++) {
+      const rr_audio_route_page_t *page=&doc->pages[p];
+      snprintf(label,sizeof(label),"Page %u: %s",page->id,page->title);
+      snprintf(details,sizeof(details),"id=%u; type=%u; description=%s",
+         page->id,(unsigned)page->type,page->description);
+      dict *row=rr_inventory_row("",0,"audio-graph-page",label,NULL);
+      if(!row) continue;
+      dict_add(row,"inventory.description",details);
+      dict_add_uint(row,"inventory.subsystem",page->id);
+      dict_add(row,"inventory.access","read-only");
+      collect_service(row,(void *)rrserver_links_node());
+   }
+   rr_compound_catalog_t *catalog=doc->compound_catalog[0]?
+      rr_compound_catalog_parse(doc->compound_catalog,NULL,0):NULL;
+   for(unsigned i=0;i<doc->addon_count;i++) {
+      const rr_audio_route_addon_t *addon=&doc->addons[i];
+      const char *def=rr_audio_route_compound_instance_definition(addon);
+      if(!def) continue;
+      const rr_compound_graph_t *graph=catalog?
+         rr_compound_catalog_graph(catalog,def):NULL;
+      snprintf(label,sizeof(label),"%s (%s)",addon->id,def);
+      GString *pins=g_string_new(NULL);
+      const size_t total=graph?rr_compound_graph_interface_count(graph):0;
+      for(size_t j=0;j<total && j<16;j++) {
+         rr_compound_interface_view_t pin={0};
+         if(!rr_compound_graph_interface_at(graph,j,&pin)) continue;
+         gchar *name=g_strdelimit(g_strdup(pin.id?pin.id:""),"\n\r|","_");
+         g_string_append_printf(pins,"%s|%s|%u|%u\n",
+            name,pin.output?"OUT":"IN",pin.signal_type,pin.rate_hz);
+         g_free(name);
+      }
+      dict *row=rr_inventory_row("",0,"audio-graph-ic",label,NULL);
+      if(row) {
+         unsigned page=rr_audio_route_page_of(doc,addon->id);
+         snprintf(details,sizeof(details),
+            "instance=%s; definition=%s; page=%u; public pins=%zu; "
+            "shown=%zu; backend availability is separate from catalog visibility",
+            addon->id,def,page,total,MIN(total,16u));
+         dict_add(row,"inventory.description",details);
+         dict_add(row,"inventory.model",def);
+         dict_add(row,"inventory.service",addon->id);
+         dict_add(row,"inventory.state","IC instance");
+         dict_add_uint(row,"inventory.subsystem",page);
+         /* Reuse the existing wire-safe freeform field, with one line
+          * per pin; do not publish hidden server configuration. */
+         dict_add(row,"inventory.action",pins->str);
+         dict_add(row,"inventory.access","read-only");
+         collect_service(row,(void *)rrserver_links_node());
+      }
+      g_string_free(pins,TRUE);
+   }
+   rr_compound_catalog_free(catalog);
+   g_free(doc);
+}
 static void collect_gstreamer_elements(void) {
    GPtrArray *items=g_ptr_array_new_with_free_func(g_free);
    const size_t enumerated=rr_audio_gst_factory_foreach(collect_gst_factory,items);
@@ -1585,6 +1664,7 @@ void rr_relay_collect_local(void) {
    collect_services(rrserver_links_node(), "station");
    rrserver_audio_card_foreach(collect_audio_card, NULL);
    collect_gstreamer_elements();
+   collect_audio_graph_audit();
    char sdr_error[256] = {0};
    if (!rrserver_sdr_local_devices_foreach(collect_sdr_hardware, (void *)rrserver_links_node(), sdr_error, sizeof(sdr_error))) {
       Log(LOG_WARN, "relay.catalog", "SDR hardware discovery: %s", sdr_error);
