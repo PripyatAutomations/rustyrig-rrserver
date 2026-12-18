@@ -14,6 +14,27 @@ void Log(logpriority_t priority, const char *subsys, const char *fmt, ...) {
 
 #include "../audio.routing.h"
 
+/* Broken PCM documents must be diagnosed precisely, never silently repaired. */
+static void graph_parser_diagnostics_test(void) {
+   rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
+   char error[256]={0};
+   assert(!rr_audio_route_document_parse("[audio-routing\nversion=7\n",
+                                         doc,error,sizeof(error)));
+   assert(strstr(error,"keyfile syntax"));
+   error[0]=0;
+   assert(!rr_audio_route_document_parse("[audio-routing]\nversion=99\n",
+                                         doc,error,sizeof(error)));
+   assert(strstr(error,"Unsupported PCM graph version 99"));
+   error[0]=0;
+   assert(!rr_audio_route_document_parse("[audio-routing]\n",
+                                         doc,error,sizeof(error)));
+   assert(strstr(error,"[audio-routing] version"));
+   error[0]=0;
+   assert(!rr_audio_route_document_parse("[audio-routing]\nversion=7\n",
+                                         doc,error,sizeof(error)));
+   assert(strstr(error,"[audio-routing] PCM state fields"));
+   g_free(doc);
+}
 static void selected_device_inventory(void) {
    char *card_a = rr_audio_route_card_profile_key("alsa_card.usb-Test_Sound_Card");
    char *card_a2 = rr_audio_route_card_profile_key("alsa_card.usb-Test_Sound_Card");
@@ -962,6 +983,7 @@ static void tone_runtime_test(void) {
    assert(rrserver_audio_routing_apply(rrserver_audio_routing_default()));
 }
 int main(void) {
+   graph_parser_diagnostics_test();
    tone_runtime_test();
    virtual_sound_devices_test();
    new_rig_default_chain_test();
