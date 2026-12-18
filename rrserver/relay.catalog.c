@@ -1184,6 +1184,39 @@ static void collect_event_performance(void) {
 }
 
 static void collect_catalog_performance(void) {
+   /* Always-on, bounded-frequency snapshot: physical allocations in dict
+    * and GLib are unknowable from here, so report the counted wire-text
+    * bytes and fixed catalog structs, never call them exact heap usage. */
+   static gint64 sampled_at=0;
+   static guint64 descriptor_bytes=0,structured_bytes=0;
+   static size_t sampled_records=0;
+   gint64 tick=g_get_monotonic_time();
+   if(!sampled_at || tick-sampled_at>=30*G_TIME_SPAN_SECOND) {
+      sampled_at=tick;
+      descriptor_bytes=0;
+      sampled_records=0;
+      for(struct catalog *c=rr_relay_catalogs;c;c=c->next) {
+         sampled_records++;
+         if(c->descriptor) {
+            char *json=dict2json(c->descriptor);
+            if(json) {
+               descriptor_bytes+=strlen(json);
+               free(json);
+            }
+         }
+      }
+      structured_bytes=(guint64)sampled_records*sizeof(struct catalog);
+   }
+   char size_state[120],size_detail[360];
+   snprintf(size_state,sizeof(size_state),"%zu cached records",sampled_records);
+   snprintf(size_detail,sizeof(size_detail),
+      "Catalog descriptors: %zu; serialized JSON bytes: %llu (measured at last 30s sample); "
+      "fixed struct memory: %llu bytes; heap floor >= %llu bytes. "
+      "Dictionary allocations, allocator fragmentation and queued copies are excluded.",
+      sampled_records,(unsigned long long)descriptor_bytes,
+      (unsigned long long)structured_bytes,
+      (unsigned long long)(descriptor_bytes+structured_bytes));
+   collect_performance_service("Catalog cache size",size_detail,size_state);
    rr_catalog_profile_info_t stats;
 
    if (!rr_relay_catalog_profile_summary(&stats)) {
