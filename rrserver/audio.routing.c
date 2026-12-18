@@ -41,6 +41,11 @@ extern void rrserver_media_audio_route_epoch_end(bool committed);
 static GMutex route_lock;
 static rr_audio_route_document_t *route_doc;
 static uint64_t key_graph_generation;
+/* Prepared but NOT activated IC runtime manifest. Published with the same
+ * graph epoch as the PCM plan; never expose borrowed plan pointers across
+ * the routing lock. A worker supervisor can subsequently reconcile distinct
+ * instance-qualified hosts from this read-only inventory. */
+static rr_compound_plan_t *active_ic_plan;
 /* Prepared, rate-checked PCM topology accompanies the currently published
  * routing document. Readers still copy routes under route_lock; no worker
  * receives mutable pointers or allocates anything from PCM callbacks. */
@@ -536,8 +541,9 @@ bool rrserver_audio_routing_parse(const char *text, rrserver_audio_route_t *out,
  * a worker. Each specialized IC contributes its own isolated *-host path,
  * even when several ICs reference the same published definition. This is
  * safe to run on the admin thread before PCM graph publication. */
-static bool server_compound_plan_validate(const rr_audio_route_document_t *doc,
-   char *error,size_t error_size) {
+static bool server_compound_plan_prepare(const rr_audio_route_document_t *doc,
+   rr_compound_plan_t **out,char *error,size_t error_size) {
+   if(out) *out=NULL;
    if(!doc) return false;
    unsigned count=0;
    for(unsigned i=0;i<doc->addon_count;i++)
@@ -558,9 +564,17 @@ static bool server_compound_plan_validate(const rr_audio_route_document_t *doc,
    ok=plan!=NULL;
    if(!ok && error && error_size && !*error)
       g_strlcpy(error,"IC graph cannot compile its typed subprocess plan",error_size);
-   rr_compound_plan_free(plan);
+   if(ok && out) *out=plan;
+   else rr_compound_plan_free(plan);
    rr_compound_graph_free(root);
    rr_compound_catalog_free(catalog);
+   return ok;
+}
+static bool server_compound_plan_validate(const rr_audio_route_document_t *doc,
+   char *error,size_t error_size) {
+   rr_compound_plan_t *prepared=NULL;
+   bool ok=server_compound_plan_prepare(doc,&prepared,error,error_size);
+   rr_compound_plan_free(prepared);
    return ok;
 }
 bool rrserver_audio_routing_document_validate(const char *text, char *error, size_t error_size) {
@@ -635,17 +649,27 @@ bool rrserver_audio_routing_apply(const char *text) {
       g_free(next);
       return false;
    }
+   /* Allocate and validate IC hosts before touching the active graph.
+    * The subprocesses themselves remain inert until explicit endpoints
+    * and the worker supervisor are ready. */
+   rr_compound_plan_t *next_ic=NULL;
+   if(!server_compound_plan_prepare(next,&next_ic,NULL,0)) {
+      g_free(next);
+      return false;
+   }
    /* No beta compatibility route: reject a graph we cannot prepare. */
    rr_ag_rate_transition_t *prepared = server_rate_prepare(next);
    if (!prepared) {
       Log(LOG_WARN, "audio.graph.rate",
           "Rejected server graph: PCM rate preparation failed; active graph preserved");
+      rr_compound_plan_free(next_ic);
       g_free(next);
       return false;
    }
    tone_runtime_t *next_tones[RR_AUDIO_ROUTE_MAX_TONES] = {0};
    if (!tone_stage(next, next_tones)) {
       rr_audio_graph_rate_transition_free(prepared);
+      rr_compound_plan_free(next_ic);
       g_free(next);
       return false;
    }
@@ -661,13 +685,16 @@ bool rrserver_audio_routing_apply(const char *text) {
 #endif
       for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES; i++) g_free(next_tones[i]);
       rr_audio_graph_rate_transition_free(prepared);
+      rr_compound_plan_free(next_ic);
       g_free(next);
       return false;
    }
    rr_audio_route_document_t *old = route_doc;
    rr_ag_rate_transition_t *old_rate = active_rate_transition;
+   rr_compound_plan_t *old_ic = active_ic_plan;
    route_doc = next;
    active_rate_transition = prepared;
+   active_ic_plan = next_ic;
    ++key_graph_generation;
    tone_commit(next_tones);
    g_mutex_unlock(&route_lock);
@@ -676,6 +703,7 @@ bool rrserver_audio_routing_apply(const char *text) {
 #endif
    g_free(old);
    rr_audio_graph_rate_transition_free(old_rate);
+   rr_compound_plan_free(old_ic);
    return true;
 }
 rrserver_audio_route_t rrserver_audio_routing_current_rig(const char *uuid) {
