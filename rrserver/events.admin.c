@@ -3382,6 +3382,15 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
          admin_routing_failed(client, audio, "Live HQ playback routing and device selection require audio.routing.use-engine=true");
       } else if (audio ? !rrserver_audio_routing_document_validate(data, audio_error, sizeof(audio_error))
                        : !rr_control_graph_text_validate(data, &validation_error)) {
+         if (audio) {
+            /* A version mismatch or damaged relay payload is NOT a bad PCM
+             * wire. Log structural evidence without logging the graph's
+             * device names, grants, or other sensitive configuration. */
+            Log(LOG_WARN,"routing",
+                "SrvRouting document rejected: bytes=%zu header=%s reason=%s",
+                strlen(data),g_str_has_prefix(data,"[audio-routing]")?"present":"missing",
+                audio_error[0]?audio_error:"no parser detail");
+         }
          char *reason = g_strdup_printf("Server Routing validation failed: %s",
                        audio ? (audio_error[0] ? audio_error : "invalid audio graph") : (validation_error ? validation_error : "invalid graph"));
          admin_routing_failed(client, audio, reason);
