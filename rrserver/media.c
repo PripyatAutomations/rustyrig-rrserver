@@ -255,7 +255,8 @@ static gboolean server_ic_reconcile(gpointer unused) {
    if(g_atomic_int_get(&server_audio_stopping)) return G_SOURCE_REMOVE;
    size_t count=rrserver_audio_routing_ic_hosts(NULL,0);
    rrserver_ic_host_info_t *desired=g_new0(rrserver_ic_host_info_t,MAX(count,1));
-   count=rrserver_audio_routing_ic_hosts(desired,count);
+   const size_t host_capacity=count;
+   count=MIN(rrserver_audio_routing_ic_hosts(desired,host_capacity),host_capacity);
    rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
    const gboolean have_doc=rrserver_audio_routing_sink_snapshot(doc);
    rr_compound_catalog_t *catalog=have_doc && doc->compound_catalog[0] ?
@@ -304,7 +305,7 @@ static gboolean server_ic_reconcile(gpointer unused) {
       if(strcmp(host->provider,"gst-host") ||
          g_hash_table_contains(server_ic_workers,host->instance_path))
          continue;
-      if(strlen(host->instance_path)>=64 ||
+      if(strlen(host->instance_path)+strlen("proc.")>=64 ||
          strchr(host->instance_path,'/')) {
          Log(LOG_WARN,"ic.worker","IC worker path cannot be represented by fwdsp: %s",
              host->instance_path);
