@@ -857,7 +857,8 @@ bool rr_relay_catalog_put_reason(const char *owner, dict *d, enum rr_catalog_rej
            strcmp(dict_get(authority->descriptor, "object.type", ""), "vfo") && !menu_child) ||
           (strcmp(kind, "gps") && strcmp(kind, "serial") && strcmp(kind, "media") && strcmp(kind, "cat") && strcmp(kind, "share") && strcmp(kind, "control") &&
            strcmp(kind, "rig-control") && strcmp(kind, "rig-menu") && strcmp(kind, "rig-menu-item") && strcmp(kind, "performance-stat") &&
-           strcmp(kind, "sdr-device") && strcmp(kind, "audio-card") && strcmp(kind, "audio-source") && strcmp(kind, "audio-sink")) ||
+           strcmp(kind, "sdr-device") && strcmp(kind, "audio-card") && strcmp(kind, "audio-source") && strcmp(kind, "audio-sink") &&
+           strcmp(kind, "gst-registry") && strcmp(kind, "gst-element-page")) ||
           strlen(service) < 9 + strlen(owner) || strlen(service) >= sizeof(key) || strncmp(service, "service:", 8) ||
           strncmp(service + 8, owner, strlen(owner)) || service[8 + strlen(owner)] != ':') {
          return catalog_reject(reason, RR_CAT_SERVICE);
