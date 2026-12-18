@@ -266,6 +266,13 @@ static gboolean server_ic_reconcile(gpointer unused) {
    }
    if(!server_ic_workers)
       server_ic_workers=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,g_free);
+   /* A child may have exited unexpectedly since last reconciliation.
+    * Check the manager's real PID inventory; cached desired state is not
+    * evidence that the subprocess remains alive. */
+   size_t live_count=fwdsp_stats_snapshot(NULL,0);
+   fwdsp_worker_stats_t *live=g_new0(fwdsp_worker_stats_t,MAX(live_count,1));
+   const size_t live_cap=live_count;
+   live_count=MIN(fwdsp_stats_snapshot(live,live_cap),live_cap);
    /* Retire only workers whose exact instance and definition no longer
     * exist in the active graph. Unrelated media processors are untouched. */
    GHashTableIter it;
@@ -274,14 +281,20 @@ static gboolean server_ic_reconcile(gpointer unused) {
    while(g_hash_table_iter_next(&it,&key,&value)) {
       const char *name=key;
       const server_ic_running_t *running=value;
-      gboolean keep=FALSE;
+      gboolean keep=FALSE,alive=FALSE;
+      char worker_name[80];
+      g_snprintf(worker_name,sizeof(worker_name),"proc.%s",name);
+      for(size_t j=0;j<live_count;j++)
+         if(!strcmp(live[j].name,worker_name)) alive=TRUE;
       for(size_t j=0;j<count;j++)
          if(!strcmp(desired[j].instance_path,name) &&
             !strcmp(desired[j].definition_id,running->definition) &&
             desired[j].definition_revision==running->revision &&
             !strcmp(desired[j].provider,"gst-host")) keep=TRUE;
-      if(!keep) {
-         (void)fwdsp_processor_stop(name);
+      if(!keep || !alive) {
+         char worker[72];
+         g_snprintf(worker,sizeof(worker),"proc.%s",name);
+         (void)fwdsp_processor_stop(worker);
          g_hash_table_iter_remove(&it);
          Log(LOG_INFO,"ic.worker","Retired IC processor %s",name);
       }
@@ -307,10 +320,12 @@ static gboolean server_ic_reconcile(gpointer unused) {
              "requires one PCM input/output and a connected linear GStreamer chain");
          continue;
       }
+      char worker[72];
+      g_snprintf(worker,sizeof(worker),"proc.%s",host->instance_path);
       gboolean started=rate==16000?
-         fwdsp_processor_start(host->instance_path,pipeline,
+         fwdsp_processor_start(worker,pipeline,
                               server_ic_output_discard,NULL):
-         fwdsp_audio_native_processor_start(host->instance_path,pipeline,
+         fwdsp_audio_native_processor_start(worker,pipeline,
                                            server_ic_output_discard,NULL);
       if(started) {
          server_ic_running_t *running=g_new0(server_ic_running_t,1);
@@ -329,6 +344,7 @@ static gboolean server_ic_reconcile(gpointer unused) {
    rr_compound_catalog_free(catalog);
    g_free(doc);
    g_free(desired);
+   g_free(live);
    return G_SOURCE_REMOVE;
 }
 static void server_ic_schedule(void) {
@@ -357,8 +373,11 @@ static void server_ic_shutdown(void) {
       GHashTableIter it;
       gpointer key,value;
       g_hash_table_iter_init(&it,server_ic_workers);
-      while(g_hash_table_iter_next(&it,&key,&value))
-         (void)fwdsp_processor_stop((const char *)key);
+      while(g_hash_table_iter_next(&it,&key,&value)) {
+         char worker[72];
+         g_snprintf(worker,sizeof(worker),"proc.%s",(const char *)key);
+         (void)fwdsp_processor_stop(worker);
+      }
       g_hash_table_destroy(server_ic_workers);
       server_ic_workers=NULL;
    }
