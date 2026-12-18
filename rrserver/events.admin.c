@@ -2391,6 +2391,7 @@ static gboolean admin_lifecycle_finish(gpointer arg) {
 }
 
 static void admin_graph_property(rrconn_t *client, dict *request, int op);
+static void admin_graph_lock(rrconn_t *client,const char *action);
 
 static void admin_access_requests(rrconn_t *client, dict *request) {
    const char *action = dict_get(request, "talk.action", "");
