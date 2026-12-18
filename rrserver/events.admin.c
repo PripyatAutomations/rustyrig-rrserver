@@ -1266,6 +1266,16 @@ static gboolean admin_graph_lease_owned(rrconn_t *client) {
    g_mutex_unlock(&admin_graph_lease_mutex);
    return owned;
 }
+/* The setup wizard and rig controls can alter graph topology without a
+ * routing PUT. Reject them if an unrelated editor owns the graph. They may
+ * still operate without a lease when the graph is unlocked. */
+static gboolean admin_graph_lease_conflicts(rrconn_t *client) {
+   gboolean conflict;
+   g_mutex_lock(&admin_graph_lease_mutex);
+   conflict=admin_graph_lease_live() && admin_graph_lease.connection!=client;
+   g_mutex_unlock(&admin_graph_lease_mutex);
+   return conflict;
+}
 static void admin_graph_lease_row(dict *row, gboolean held) {
    dict_add_bool(row,"lock.held",held);
    dict_add(row,"lock.username",held?admin_graph_lease.username:"");
@@ -2471,6 +2481,11 @@ static void admin_access_requests(rrconn_t *client, dict *request) {
       return;
    }
    if (!strcmp(action, "rig-backend-stage")) {
+      if (admin_graph_lease_conflicts(client)) {
+         admin_routing_failed(client,true,
+            "Rig backend changes blocked: another session holds the server graph edit lock");
+         return;
+      }
       admin_backend_stage(client, request);
       return;
    }
@@ -4452,6 +4467,12 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
    }
    const char *action = dict_get(request, "talk.action", "");
    if (!strcmp(action, "rig-delete")) {
+      if (admin_graph_lease_conflicts(client)) {
+         admin_routing_failed(client,true,
+            "Rig deletion blocked: another session holds the server graph edit lock");
+         dict_free(request);
+         return;
+      }
       admin_rig_delete(client, request);
       dict_free(request);
       return;
