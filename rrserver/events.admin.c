@@ -1246,15 +1246,29 @@ static gboolean admin_graph_lease_live(void) {
     * active session list, then verify the authentication fingerprint:
     * malloc can reuse addresses immediately following disconnect. */
    gboolean active=FALSE;
-   for (rrconn_t *session=http_client_list;session;session=session->next) {
-      if (session!=admin_graph_lease.connection) continue;
-      if (session->is_ws && session->authenticated) {
+   /* Relayed graph editors are authenticated virtual sessions, not entries
+    * in http_client_list. Resolve the pointer in the live relay-session
+    * registry before dereferencing it, just as local sockets are resolved
+    * in the HTTP list. A foreign/expired session can never inherit a lease. */
+   if (rr_relay_remote_for(admin_graph_lease.connection)) {
+      rrconn_t *session=admin_graph_lease.connection;
+      if (rrserver_relay_remote_session_live(session)) {
          char *fingerprint=admin_session_id(session);
          active=fingerprint &&
                 !g_strcmp0(fingerprint,admin_graph_lease.fingerprint);
          g_free(fingerprint);
       }
-      break;
+   } else {
+      for (rrconn_t *session=http_client_list;session;session=session->next) {
+         if (session!=admin_graph_lease.connection) continue;
+         if (session->is_ws && session->authenticated) {
+            char *fingerprint=admin_session_id(session);
+            active=fingerprint &&
+                   !g_strcmp0(fingerprint,admin_graph_lease.fingerprint);
+            g_free(fingerprint);
+         }
+         break;
+      }
    }
    if (!active) admin_graph_lease_clear();
    return active;
