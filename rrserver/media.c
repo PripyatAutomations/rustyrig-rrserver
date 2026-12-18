@@ -754,8 +754,7 @@ typedef struct {
    GThread *thread;
    bool stopping;
    unsigned rate, channels, frames, lane_count;
-   int fd;
-   rr_audio_host_endpoint_t *native;
+    rr_audio_host_endpoint_t *native;
    char worker[80];
    char device[256]; /* Exact graph-owned physical endpoint identity. */
    rr_graph_sink_lane_t *lanes;
@@ -816,17 +815,13 @@ static gpointer graph_sink_clock(gpointer data) {
       else
          memset(output, 0, samples * sizeof(*output));
       g_mutex_unlock(&sink->lock);
-      const bool submitted = mixed && (sink->native ? rr_audio_host_endpoint_submit(sink->native, output, sink->frames)
-                                                    : (sink->fd >= 0 && fwdsp_pcm_write_fd(sink->fd, output, samples * sizeof(int16_t))));
+      const bool submitted = mixed && sink->native &&
+         rr_audio_host_endpoint_submit(sink->native, output, sink->frames);
       if (epoch_valid) server_pcm_output_end();
       if (!submitted) {
-         Log(LOG_WARN, "audio.device", "Graph playback worker stopped: %s (rate=%u Hz, channels=%u, native=%s, fd=%d)",
+         Log(LOG_WARN, "audio.device", "Graph playback worker stopped: %s (rate=%u Hz, channels=%u)",
              mixed ? "PCM device write failed or disconnected" : "PCM channel mix failed",
-             sink->rate, sink->channels, sink->native ? "yes" : "no", sink->fd);
-         if (sink->fd >= 0) {
-            close(sink->fd);
-            sink->fd = -1;
-         }
+             sink->rate, sink->channels);
          break;
       }
    }
@@ -845,14 +840,8 @@ static void graph_sink_stop(rr_graph_sink_t *sink) {
    if (sink->thread) {
       g_thread_join(sink->thread);
    }
-   if (sink->fd >= 0) {
-      close(sink->fd);
-   }
    rr_audio_host_endpoint_close(sink->native);
    sink->native = NULL;
-   if (sink->worker[0] && sink->fd >= 0) {
-      fwdsp_processor_stop(sink->worker);
-   }
    for (unsigned i = 0; i < sink->lane_count; i++) {
       g_free(sink->lanes[i].samples);
    }
@@ -1064,7 +1053,6 @@ static bool graph_sinks_start(void) {
       sink->channels = node->channels;
       sink->frames = sink->rate / 50u;
       sink->lane_count = count;
-      sink->fd = -1;
       g_mutex_init(&sink->lock);
       sink->lanes = g_new0(rr_graph_sink_lane_t, count);
       unsigned edge_index = 0;
