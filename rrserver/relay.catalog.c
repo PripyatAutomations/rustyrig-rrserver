@@ -1356,7 +1356,7 @@ static void collect_audio_graph_audit(void) {
          rr_compound_interface_view_t pin={0};
          if(!rr_compound_graph_interface_at(graph,j,&pin)) continue;
          gchar *name=g_strdelimit(g_strdup(pin.id?pin.id:""),"\n\r|","_");
-         g_string_append_printf(pins,"%s|%s|%u|%u\n",
+         g_string_append_printf(pins,"PIN|%s|%s|%u|%u\n",
             name,pin.output?"OUT":"IN",pin.signal_type,pin.rate_hz);
          g_free(name);
       }
@@ -1367,14 +1367,16 @@ static void collect_audio_graph_audit(void) {
             "instance=%s; definition=%s; page=%u; public pins=%zu; "
             "shown=%zu; backend availability is separate from catalog visibility",
             addon->id,def,page,total,MIN(total,16u));
-         dict_add(row,"inventory.description",details);
+         /* Public pins are descriptive metadata, not an executable
+          * action. Keep everything in the established description field
+          * until a typed inventory.pin-list wire registry exists. */
+         gchar *full=g_strdup_printf("%s\n%s",details,pins->str);
+         dict_add(row,"inventory.description",full);
+         g_free(full);
          dict_add(row,"inventory.model",def);
          dict_add(row,"inventory.service",addon->id);
          dict_add(row,"inventory.state","IC instance");
          dict_add_uint(row,"inventory.subsystem",page);
-         /* Reuse the existing wire-safe freeform field, with one line
-          * per pin; do not publish hidden server configuration. */
-         dict_add(row,"inventory.action",pins->str);
          dict_add(row,"inventory.access","read-only");
          collect_service(row,(void *)rrserver_links_node());
       }
