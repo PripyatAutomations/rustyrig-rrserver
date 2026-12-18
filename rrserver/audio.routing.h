@@ -2,6 +2,7 @@
 #ifndef RRSERVER_AUDIO_ROUTING_H
 #define RRSERVER_AUDIO_ROUTING_H
 #include <librustyrig/audio.route.model.h>
+#include <librustyrig/compound.graph.h>
 #include "cw.edges.h"
 #include <librustyrig/audio.graph.h>
 /* Borrow a new owning reference to the prepared runtime graph epoch.
@@ -20,6 +21,19 @@ bool rrserver_audio_routing_port_at(unsigned index, rrserver_audio_port_descript
 const char *rrserver_audio_routing_default(void);
 bool rrserver_audio_routing_parse(const char *text, rrserver_audio_route_t *out, char *error, size_t error_size);
 bool rrserver_audio_routing_apply(const char *text);
+/* Admin/core-thread snapshot of prepared IC backend hosts belonging to
+ * the active graph epoch. Each host has an independent instance-qualified
+ * path. The inventory does NOT imply process launch, PCM availability or
+ * TX/PTT authority. The caller supplies an array and owns all copies. */
+typedef struct {
+   char instance_path[RR_COMPOUND_PATH_MAX];
+   char provider[64];
+   char definition_id[160];
+   uint64_t definition_revision;
+   rr_compound_page_type_t page_type;
+} rrserver_ic_host_info_t;
+size_t rrserver_audio_routing_ic_hosts(rrserver_ic_host_info_t *out,size_t capacity);
+
 rrserver_audio_route_t rrserver_audio_routing_current(void);
 rrserver_audio_route_t rrserver_audio_routing_current_rig(const char *rig_uuid);
 /* A per-modem native HQ input cable. False immediately gates APRS9600 RX
