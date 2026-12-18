@@ -8,6 +8,7 @@
 #endif
 #include "audio.routing.h"
 #include <librustyrig/audio.processors.h>
+#include <librustyrig/compound.graph.h>
 #include <librustyaxe/core.h>
 #include <glib.h>
 #include <string.h>
@@ -531,6 +532,37 @@ bool rrserver_audio_routing_parse(const char *text, rrserver_audio_route_t *out,
    g_free(doc);
    return valid && out;
 }
+/* Prepare an instance-qualified, typed IC plan without ever launching
+ * a worker. Each specialized IC contributes its own isolated *-host path,
+ * even when several ICs reference the same published definition. This is
+ * safe to run on the admin thread before PCM graph publication. */
+static bool server_compound_plan_validate(const rr_audio_route_document_t *doc,
+   char *error,size_t error_size) {
+   if(!doc) return false;
+   unsigned count=0;
+   for(unsigned i=0;i<doc->addon_count;i++)
+      if(rr_audio_route_compound_instance_definition(&doc->addons[i])) count++;
+   if(!count) return true;
+   rr_compound_catalog_t *catalog=rr_compound_catalog_parse(
+      doc->compound_catalog,error,error_size);
+   rr_compound_graph_t *root=rr_compound_graph_new();
+   bool ok=catalog && root;
+   for(unsigned i=0;ok && i<doc->addon_count;i++) {
+      const rr_audio_route_addon_t *node=&doc->addons[i];
+      const char *definition=rr_audio_route_compound_instance_definition(node);
+      if(definition && !rr_compound_graph_add_instance(root,node->id,definition))
+         ok=false;
+   }
+   rr_compound_plan_t *plan=ok?
+      rr_compound_plan_build(catalog,root,error,error_size):NULL;
+   ok=plan!=NULL;
+   if(!ok && error && error_size && !*error)
+      g_strlcpy(error,"IC graph cannot compile its typed subprocess plan",error_size);
+   rr_compound_plan_free(plan);
+   rr_compound_graph_free(root);
+   rr_compound_catalog_free(catalog);
+   return ok;
+}
 bool rrserver_audio_routing_document_validate(const char *text, char *error, size_t error_size) {
    rr_audio_route_document_t *doc = g_new0(rr_audio_route_document_t, 1);
    bool valid = rr_audio_route_document_parse(text, doc, error, error_size);
@@ -548,6 +580,11 @@ bool rrserver_audio_routing_document_validate(const char *text, char *error, siz
             break;
          }
       }
+   }
+   if (valid) {
+      /* Validate independently named compound execution plans, without
+       * starting workers or granting any physical sink/PTT authority. */
+      valid=server_compound_plan_validate(doc,error,error_size);
    }
    if (valid) {
       /* Never accept topology that cannot execute as one committed graph. */
