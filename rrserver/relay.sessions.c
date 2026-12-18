@@ -924,12 +924,15 @@ void rr_relay_execute(const char *origin, const char *id, const char *username, 
             const bool direct_only = cfg_get_bool("remote-admin.next-hop-only", false);
             char reason[384];
             snprintf(reason, sizeof(reason),
-                     "Remote administration denied for %.64s@%.96s: destination requires explicit site grants "
-                     "remote-admin AND (admin OR owner)%s",
-                     username ? username : "", host && *host ? host : "unknown",
-                     direct_only && (!next || strcmp(next, origin)) ? "; this server also requires a direct mesh hop" : "");
-            Log(LOG_WARN, "relay.admin", "%s (destination=%s action=%s)",
-                reason, rrserver_links_node(), dict_get(d, "talk.action", ""));
+                     "Remote administration denied by node %.36s for %.64s@%.96s "
+                     "(origin=%.36s): missing destination site grants remote-admin AND "
+                     "(admin OR owner)%s",
+                     rrserver_links_node(), username ? username : "",
+                     host && *host ? host : "unknown", origin ? origin : "",
+                     direct_only && (!next || strcmp(next, origin)) ? "; direct mesh hop also required" : "");
+            Log(LOG_WARN, "relay.admin", "%s (executing-node=%s action=%s next-hop=%s)",
+                reason, rrserver_links_node(), dict_get(d, "talk.action", ""),
+                next ? next : "(none)");
             dict_add(error, "error.msg", reason);
          } else {
             dict_add(error, "error.msg", "Remote operation denied by resource authorization or routing");
