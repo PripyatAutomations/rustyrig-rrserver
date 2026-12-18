@@ -161,23 +161,6 @@ static GHashTable *server_audio_hosts;
 static GHashTable *server_audio_detached;
 static gint server_audio_stopping;
 static GHashTable *server_script_sources;
-static void rrserver_rig_rx_pcm(const char *name, const void *samples, size_t len, void *user_data) {
-   (void)name;
-   rr_server_rig_t *radio = user_data;
-   if (!radio || g_atomic_int_get(&server_audio_stopping)) {
-      return;
-   }
-   /* A callback may outlive a hot-removed bridge. Never read the UUID
-    * until the registry's mixer-host tombstone has been checked. */
-   g_mutex_lock(&server_audio_lock);
-   gboolean attached = !g_atomic_int_get(&server_audio_stopping) && (!server_audio_detached || !g_hash_table_contains(server_audio_detached, radio));
-   gboolean enabled = attached && rrserver_audio_routing_current_rig(rr_server_rig_id(radio)).capture_to_rx;
-   g_mutex_unlock(&server_audio_lock);
-   if (enabled) {
-      rrserver_media_rx_pcm(radio, samples, len);
-   }
-}
-
 /* The server's admitted talker owns one rig/VFO. Shared RX follows that rig's TX. */
 static bool media_rx_has_talker(rr_server_rig_t *radio, const struct rr_mediachan *channel) {
    rrconn_t *talker = whos_talking();
@@ -1363,57 +1346,16 @@ static void server_audio_rx_hq_output(const int16_t *stereo, size_t frames, void
    server_pcm_output_end();
 }
 
-/* Only the shared HQ mixer writes the sound card. It produces native-clock
- * stereo PCM, exactly like the client Pulse/PipeWire playback device block. */
+/* The graph-owned sink lanes are the ONLY path to physical playback.
+ * A rig's HQ mixer cannot open or write a direct/legacy device. */
 static void server_audio_tx_hq_output_epoch(const int16_t *stereo, size_t frames, void *userdata) {
    rr_server_audio_host_t *host = userdata;
-   if (!host || !stereo || frames != host->hq_rate / 50u) {
+   if (!host || !host->radio || !stereo || frames != host->hq_rate / 50u)
       return;
-   }
    rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(host->radio), RR_AUDIO_TONE_TX_HQ,
       host->hq_rate, stereo, frames, 2, g_get_monotonic_time());
-   /* Device output is an explicit audio-graph cable. This gates both the
-    * rig-local fwdsp playback fd and graph-owned physical speaker lanes.
-    * It does not gate network TX arbitration or change physical PTT. */
-   if (!host->execution_bound || !host->execution_route.playback_to_device) {
+   if (!host->execution_bound || !host->execution_route.playback_to_device)
       return;
-   }
-   /* Physical channels are individual graph lanes. Keep the stereo
-    * mixer clock and its single low->HQ resampler, then map that native
-    * PCM onto the chosen output positions without another SRC. */
-   int16_t interleaved[960u * RR_AUDIO_MAX_DEVICE_CHANNELS];
-   const void *device_pcm = stereo;
-   /* Reconfiguration and the callback share this lock: width and both
-    * channel indexes must come from the same staged layout revision. */
-   g_mutex_lock(&host->sink_lock);
-   size_t channels = host->playback_channels ? host->playback_channels : 2u;
-   if (channels != 2 || host->playback_left_channel != 0 || host->playback_right_channel != 1) {
-      const rr_audio_channel_edge_t edges[] = {
-         {.pcm = stereo, .source_channels = 2, .source_channel = 0, .sink_channel = host->playback_left_channel, .gain_percent = 100},
-         {.pcm = stereo, .source_channels = 2, .source_channel = 1, .sink_channel = host->playback_right_channel, .gain_percent = 100}};
-      if (!rr_audio_channels_mix_s16(interleaved, frames, (unsigned)channels, edges, G_N_ELEMENTS(edges))) {
-         g_mutex_unlock(&host->sink_lock);
-         return;
-      }
-      device_pcm = interleaved;
-   }
-   if (host->native_tx && !rr_audio_host_endpoint_submit(host->native_tx, device_pcm, frames)) {
-      gint64 now = g_get_monotonic_time();
-      if (!host->tx_submit_warned_us || now - host->tx_submit_warned_us >= 5000000) {
-         host->tx_submit_warned_us = now;
-         Log(LOG_WARN, "audio.device", "Rig %s: native TX device refused %zu PCM frames (%u Hz, %zu channels)",
-             rr_rig_registry_alias(rig.rigs, host->radio), frames, host->hq_rate, channels);
-      }
-   } else if (host->sink_fd >= 0 && !host->native_tx &&
-              !fwdsp_pcm_write_fd(host->sink_fd, device_pcm, frames * channels * sizeof(int16_t))) {
-      Log(LOG_WARN, "audio.device", "Rig %s: legacy TX device write failed; closing PCM endpoint",
-          rr_rig_registry_alias(rig.rigs, host->radio));
-      close(host->sink_fd);
-      host->sink_fd = -1;
-   }
-   g_mutex_unlock(&host->sink_lock);
-   /* Graph-owned physical cards are separate sinks; they receive the
-    * native HQ mixer output even if the rig has no legacy speaker fd. */
    graph_sinks_submit(rr_server_rig_id(host->radio), host->hq_rate, stereo, frames);
 }
 /* A worker observes exactly one routing revision per output buffer. */
@@ -1427,8 +1369,7 @@ static void server_audio_host_free(rr_server_audio_host_t *host) {
    if (!host) {
       return;
    }
-   /* Stop producers first, then the downstream 16 kHz bus. */
-   /* Stop producers before downstream sinks: RX HQ -> RX 16k ->
+    /* Stop producers before downstream sinks: RX HQ -> RX 16k ->
     * serial mixer and TX HQ. Each engine joins its callbacks on free. */
    if (host->rx_hq) {
       rr_audio_engine_free(host->rx_hq);
@@ -1642,25 +1583,6 @@ static void server_audio_sync_rx_gains(rr_server_audio_host_t *host) {
 }
 /* A native-rate stereo callback from the same Pulse/PipeWire device
  * recipe used by rrclient; 16 kHz codec/bridge RX bypasses this HQ leg. */
-static void rrserver_rig_rx_hq_pcm(const char *name, const void *pcm, size_t bytes, void *userdata) {
-   (void)name;
-   rr_server_rig_t *radio = userdata;
-   if (!pcm || !bytes || !radio || (bytes & 3u) || g_atomic_int_get(&server_audio_stopping)) {
-      return;
-   }
-   g_mutex_lock(&server_audio_lock);
-   if (g_atomic_int_get(&server_audio_stopping) || (server_audio_detached && g_hash_table_contains(server_audio_detached, radio)) ||
-       !rrserver_audio_routing_current_rig(rr_server_rig_id(radio)).capture_to_rx) {
-      g_mutex_unlock(&server_audio_lock);
-      return;
-   }
-   rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
-   if (host) {
-      server_audio_sync_rx_gains(host);
-      rr_audio_engine_push_pcm(host->rx_hq, "soundcard.rx", pcm, bytes / 4u);
-   }
-   g_mutex_unlock(&server_audio_lock);
-}
 void rrserver_media_rx_pcm(rr_server_rig_t *radio, const void *samples, size_t len) {
    if (!radio || !samples || !len || g_atomic_int_get(&server_audio_stopping)) {
       return;
