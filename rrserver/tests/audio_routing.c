@@ -85,8 +85,11 @@ static void new_rig_default_chain_test(void) {
    assert(page1 == 1 && doc->rig_count == 1 && doc->page_count == 1);
    assert(doc->page_block_count == 0); /* Page 1 is the implicit default. */
    assert(doc->rigs[0].state.ptt_control_enabled);
-   assert(!doc->rigs[0].state.capture_to_rx && doc->rigs[0].state.remote_rx);
-   assert(doc->rigs[0].state.tx_playback && doc->rigs[0].state.serial_rx);
+   assert(!doc->rigs[0].state.capture_to_rx && !doc->rigs[0].state.remote_rx);
+   assert(!doc->rigs[0].state.tx_playback && !doc->rigs[0].state.serial_rx);
+   assert(!doc->rigs[0].state.talkback_to_codec);
+   /* PTT authorization must not depend on PCM connectivity. */
+   assert(doc->rigs[0].state.ptt_control_enabled);
    for (unsigned i = 0; i < RR_AUDIO_ROUTE_RIG_BLOCKS; i++)
       assert(doc->rigs[0].placed[i]);
    assert(rr_audio_route_page_of(doc, "rig1.backend") == page1);
@@ -117,7 +120,7 @@ static void new_rig_default_chain_test(void) {
    assert(rr_audio_route_page_of(parsed, "rig2.backend") == page2);
    rr_audio_graph_t *combined = rr_audio_route_document_pcm_graph(parsed, 48000);
    assert(combined && rr_audio_graph_node_count(combined) == 20);
-   assert(rr_audio_graph_link_count(combined) > 0);
+   assert(rr_audio_graph_link_count(combined) == 0);
    rr_audio_graph_free(combined);
    g_free(snapshot);
    g_free(parsed);
@@ -294,7 +297,7 @@ static void live_per_rig_routes(void) {
    char schema_error[256] = {0};
    rr_audio_route_document_t *defaults = g_new0(rr_audio_route_document_t, 1);
    assert(rr_audio_route_document_parse(rrserver_audio_routing_default(), defaults, schema_error, sizeof(schema_error)));
-   assert(defaults->defaults.remote_rx && defaults->defaults.tx_playback);
+   assert(!defaults->defaults.remote_rx && !defaults->defaults.tx_playback);
    /* A v6 file-only graph is upgraded without regenerating physical blocks. */
    gchar *file_snapshot = NULL;
    assert(g_file_get_contents("config/examples/server-audio-routing-v6.ini", &file_snapshot, NULL, NULL));
@@ -926,9 +929,9 @@ int main(void) {
    rrserver_audio_route_t state;
    char error[256];
    assert(rrserver_audio_routing_parse(rrserver_audio_routing_default(), &state, error, sizeof(error)));
-   assert(state.remote_rx && state.serial_rx);
-   assert(!state.capture_to_rx && state.tx_playback);
-   assert(state.talkback_to_codec && !state.talkback_to_serial);
+   assert(!state.remote_rx && !state.serial_rx);
+   assert(!state.capture_to_rx && !state.tx_playback);
+   assert(!state.talkback_to_codec && !state.talkback_to_serial);
    assert(!state.capture_monitor);
    assert(state.remote_gain_percent == 100 && state.serial_gain_percent == 100);
    /* PCM is never reinterpreted as serial bytes. This optional sink
@@ -937,6 +940,10 @@ int main(void) {
    /* Default physical capture is disconnected. Enable it explicitly in
     * this isolated matrix test to exercise the graph's routed path. */
    state.capture_to_rx = true;
+   state.remote_rx = true;
+   state.serial_rx = true;
+   state.tx_playback = true;
+   state.talkback_to_codec = true;
    assert(rr_audio_route_compile_matrix(&state, &matrix));
    assert(rr_audio_route_matrix_connected(&matrix, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_TRANSPORT));
    assert(rr_audio_route_matrix_connected(&matrix, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_MODEM_AUDIO));
@@ -949,9 +956,9 @@ int main(void) {
     * gate or feed itself. The graph supports normal tee/fan-out. */
    unsigned initial_links = rr_audio_graph_link_count(fabric);
    assert(rr_audio_graph_add_link(fabric, "aux.pcm.out", "transport.pcm.in", RR_AG_NORMAL));
-   assert(rr_audio_graph_add_link(fabric, "aux.pcm.out", "playback.mix.16", RR_AG_NORMAL));
+   assert(rr_audio_graph_add_link(fabric, "aux.pcm.out", "playback.mix.lq", RR_AG_NORMAL));
    assert(rr_audio_graph_link_count(fabric) == initial_links + 2);
-   assert(!rr_audio_graph_add_link(fabric, "playback.mix.16", "aux.pcm.out", RR_AG_NORMAL));
+   assert(!rr_audio_graph_add_link(fabric, "playback.mix.lq", "aux.pcm.out", RR_AG_NORMAL));
    rr_audio_graph_free(fabric);
    assert(!rr_audio_route_fabric_create_rate(&state, 32000));
    /* The 16k modem source may feed HQ playback with one SRC. */
@@ -966,10 +973,10 @@ int main(void) {
    for (unsigned i = 0; i < playback_view->link_count; i++) {
       const char *src = playback_view->nodes[playback_view->links[i].src].id;
       const char *dst = playback_view->nodes[playback_view->links[i].dst].id;
-      if (!strcmp(src, "aux.pcm.out") && !strcmp(dst, "playback.mix.16")) {
+      if (!strcmp(src, "aux.pcm.out") && !strcmp(dst, "playback.mix.lq")) {
          found_aux = true;
       }
-      if (!strcmp(src, "playback.mix.16") && !strcmp(dst, "playback.src.hq")) {
+      if (!strcmp(src, "playback.mix.lq") && !strcmp(dst, "playback.src.hq")) {
          found_converter = true;
       }
    }
@@ -1148,6 +1155,8 @@ int main(void) {
                                         "rig_rx_remote_rx=true\nrig_rx_serial_rx=maybe\n"));
    assert(rrserver_audio_routing_apply(rrserver_audio_routing_default()));
    rr_audio_route_document_init(fixture);
+   fixture->defaults.remote_rx = true;
+   fixture->defaults.serial_rx = true;
    fixture->defaults.remote_gain_percent = 50;
    fixture->defaults.serial_gain_percent = 200;
    char *attenuated = rr_audio_route_document_format(fixture);
@@ -1184,26 +1193,23 @@ int main(void) {
    assert(rrserver_audio_routing_apply(rrserver_audio_routing_default()));
    assert(!rrserver_audio_routing_has_physical_cards());
 #ifndef USE_SQLITE
-   /* Autoplumb only applies when there is no saved database snapshot. */
-   assert(rrserver_audio_routing_load(false) == RR_SRV_AUDIO_ROUTE_DEFAULT);
+   /* No missing/saved graph may autowire RX, TX or the codec loop. */
+   assert(rrserver_audio_routing_load() == RR_SRV_AUDIO_ROUTE_DEFAULT);
    rrserver_audio_route_t first_boot = rrserver_audio_routing_current();
    assert(!first_boot.remote_rx && !first_boot.serial_rx);
    assert(!first_boot.capture_to_rx && !first_boot.tx_playback);
-   assert(rrserver_audio_routing_load(true) == RR_SRV_AUDIO_ROUTE_DEFAULT);
-   first_boot = rrserver_audio_routing_current();
-   assert(first_boot.remote_rx && first_boot.serial_rx);
-   assert(!first_boot.capture_to_rx && first_boot.tx_playback);
+   assert(!first_boot.talkback_to_codec && !first_boot.playback_to_device);
+   assert(first_boot.ptt_control_enabled);
 #endif
    /* Server-side graph traversal must use the live revisioned routing
     * document, not the GTK drawing model or arbitrary guessed cables. */
    rr_audio_graph_snapshot_t *live_graph = g_new0(rr_audio_graph_snapshot_t, 1);
    assert(live_graph);
    assert(rrserver_audio_routing_graph_snapshot_rig(first, live_graph));
-   assert(live_graph->node_count > 0 && live_graph->link_count > 0);
+   assert(live_graph->node_count > 0 && live_graph->link_count == 0);
    rr_ag_origins_t live_origins = {0};
    assert(rrserver_audio_routing_graph_origins_rig(first, "transport.pcm.in", RR_AG_CHANNEL_STEREO, &live_origins));
-   assert(live_origins.candidate_count >= 2);
-   assert(live_origins.status == RR_AG_ORIGIN_AMBIGUOUS);
+   assert(live_origins.candidate_count == 0);
    assert(!rrserver_audio_routing_graph_origins_rig(first, "missing.endpoint", RR_AG_CHANNEL_STEREO, &live_origins));
    assert(!rrserver_audio_routing_graph_origins_rig(first, "transport.pcm.in", 0, &live_origins));
    assert(!rrserver_audio_routing_graph_snapshot_rig("", live_graph));
