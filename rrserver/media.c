@@ -560,7 +560,7 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
       /* A capture worker can outlive a graph revision until reload.
        * Never deliver its old source lane to a newly wired RX mixer. */
       if (!rrserver_audio_routing_capture_edge_live(lane->rig_uuid, capture->name,
-            lane->source_channel, lane->target_channel, lane->gain_percent))
+            capture->rate, capture->channels, lane->source_channel, lane->target_channel, lane->gain_percent))
          continue;
       rr_server_rig_t *radio = rr_rig_registry_find_uuid(rig.rigs, lane->rig_uuid);
       if (!radio || (server_audio_detached && g_hash_table_contains(server_audio_detached, radio))) {
@@ -810,7 +810,7 @@ static gpointer graph_sink_clock(gpointer data) {
          /* The publication writer gate excludes a concurrent graph swap.
           * A stale sink worker can never replay an old TX edge after Apply. */
          const bool live = epoch_valid && rrserver_audio_routing_sink_edge_live(
-            lane->rig_uuid, sink->device, lane->source_channel,
+            lane->rig_uuid, sink->device, sink->rate, sink->channels, lane->source_channel,
             lane->sink_channel, lane->gain_percent);
          if (!lane->ready || !live)
             memset(lane->samples, 0, sink->frames * sizeof(int16_t));
