@@ -4,6 +4,7 @@
 #include <string.h>
 #include <math.h>
 #include <librustyaxe/logger.h>
+#include <librustyrig/compound.graph.h>
 /* Standalone headless routing test does not link the full logging runtime.
  * Production Log() lives in librustyaxe and is unchanged. */
 void Log(logpriority_t priority, const char *subsys, const char *fmt, ...) {
@@ -15,6 +16,38 @@ void Log(logpriority_t priority, const char *subsys, const char *fmt, ...) {
 #include "../audio.routing.h"
 
 /* Broken PCM documents must be diagnosed precisely, never silently repaired. */
+static void server_ic_plan_test(void) {
+   rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
+   assert(doc);
+   rr_audio_route_document_init(doc);
+   rr_compound_catalog_t *catalog=rr_compound_catalog_new();
+   rr_compound_graph_t *definition=rr_compound_graph_new();
+   char error[256]={0};
+   assert(catalog && definition);
+   assert(rr_compound_graph_set_page_type(definition,RR_COMPOUND_PAGE_GSTREAMER));
+   assert(rr_compound_graph_add_native(definition,"gain","volume","gst"));
+   assert(rr_compound_catalog_publish(catalog,"user.fx.gain",1,definition,
+      error,sizeof(error)));
+   char *encoded=rr_compound_catalog_format(catalog);
+   assert(encoded && rr_audio_route_document_compounds_put(doc,encoded,error,sizeof(error)));
+   char id_a[96]={0},id_b[96]={0};
+   assert(rr_audio_route_compound_instance_add(doc,"user.fx.gain",1,
+      100,100,id_a,sizeof(id_a),error,sizeof(error)));
+   assert(rr_audio_route_compound_instance_add(doc,"user.fx.gain",1,
+      300,100,id_b,sizeof(id_b),error,sizeof(error)));
+   assert(strcmp(id_a,id_b));
+   char *snapshot=rr_audio_route_document_format(doc);
+   assert(snapshot && rrserver_audio_routing_document_validate(snapshot,error,sizeof(error)));
+   rr_audio_route_addon_t saved=doc->addons[1];
+   g_strlcpy(doc->addons[1].state,"definition-id=user.missing",
+      sizeof(doc->addons[1].state));
+   assert(!rr_audio_route_document_format(doc));
+   doc->addons[1]=saved;
+   rr_compound_catalog_text_free(encoded);
+   rr_compound_catalog_free(catalog);
+   g_free(snapshot);
+   g_free(doc);
+}
 static void graph_parser_diagnostics_test(void) {
    rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
    char error[256]={0};
@@ -987,6 +1020,7 @@ static void tone_runtime_test(void) {
 }
 int main(void) {
    graph_parser_diagnostics_test();
+   server_ic_plan_test();
    tone_runtime_test();
    virtual_sound_devices_test();
    new_rig_default_chain_test();
