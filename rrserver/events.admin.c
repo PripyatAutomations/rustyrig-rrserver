@@ -1215,6 +1215,7 @@ static void handle_script_admin(rrconn_t *client, dict *request, const char *act
 
 #ifdef USE_SQLITE
 static void admin_routing_config(rrconn_t *client, dict *request, const char *action);
+static void admin_routing_failed(rrconn_t *client, bool audio, const char *reason);
 /* A server graph has one editor at a time, regardless of which routed
  * transport carried the request. Never trust client-supplied lock ownership.
  * Leases expire even if a disconnected connection remains on the client list.
