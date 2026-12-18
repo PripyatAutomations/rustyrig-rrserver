@@ -925,7 +925,7 @@ void rr_relay_execute(const char *origin, const char *id, const char *username, 
             char reason[384];
             snprintf(reason, sizeof(reason),
                      "Remote administration denied by node %.36s for %.64s@%.96s "
-                     "(origin=%.36s): missing destination site grants remote-admin AND "
+                     "(origin=%.36s): requires destination site grants remote-admin AND "
                      "(admin OR owner)%s",
                      rrserver_links_node(), username ? username : "",
                      host && *host ? host : "unknown", origin ? origin : "",
