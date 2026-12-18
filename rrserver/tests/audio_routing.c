@@ -98,6 +98,7 @@ static void new_rig_default_chain_test(void) {
    assert(!doc->rigs[0].state.capture_to_rx && !doc->rigs[0].state.remote_rx);
    assert(!doc->rigs[0].state.tx_playback && !doc->rigs[0].state.serial_rx);
    assert(!doc->rigs[0].state.talkback_to_codec && !doc->rigs[0].state.aux_to_playback);
+   assert(!doc->rigs[0].state.modem_input_enabled);
    /* PTT authorization must not depend on PCM connectivity. */
    assert(doc->rigs[0].state.ptt_control_enabled);
    for (unsigned i = 0; i < RR_AUDIO_ROUTE_RIG_BLOCKS; i++)
@@ -519,6 +520,8 @@ static void live_per_rig_routes(void) {
    assert(rrserver_audio_routing_devices_changed(text));
    assert(rrserver_audio_routing_apply(text));
    assert(rrserver_audio_routing_has_physical_cards());
+   /* Physical sound card input is NOT an implicit bridge input. */
+   assert(!rrserver_audio_routing_backend_rx_connected(first));
    /* Exact active edge identity, format, direction, channel and gain must
     * agree with the saved graph, never an old worker's stale definition. */
    assert(rrserver_audio_routing_capture_edge_live(first, "alsa:hw:2,0", 48000, 2, 0, 0, 100));
@@ -530,6 +533,18 @@ static void live_per_rig_routes(void) {
    assert(!rrserver_audio_routing_sink_edge_live(first, "alsa_output.shared_51", 48000, 2, 0, 4, 100));
    assert(!rrserver_audio_routing_sink_edge_live(first, "alsa_output.shared_51", 48000, 6, 0, 5, 100));
    assert(!rrserver_audio_routing_sink_edge_live(first, "alsa_output.shared_51", 48000, 6, 0, 4, 150));
+   /* Independently wiring an explicit backend PCM source authorizes
+    * the bridge input without changing physical card cables. */
+   rr_audio_route_document_t *backend_edge = g_new0(rr_audio_route_document_t, 1);
+   assert(rr_audio_route_document_parse(text, backend_edge, error, sizeof(error)));
+   backend_edge->rigs[0].state.capture_to_rx = true;
+   char *backend_snapshot = rr_audio_route_document_format(backend_edge);
+   assert(backend_snapshot && rrserver_audio_routing_apply(backend_snapshot));
+   assert(rrserver_audio_routing_backend_rx_connected(first));
+   g_free(backend_snapshot);
+   g_free(backend_edge);
+   assert(rrserver_audio_routing_apply(text));
+   assert(!rrserver_audio_routing_backend_rx_connected(first));
    /* A configured but disconnected sound card still makes the graph the
     * owner of hardware. No implicit physical path is created for a rig. */
    rr_audio_route_document_t *unwired = g_new0(rr_audio_route_document_t, 1);
