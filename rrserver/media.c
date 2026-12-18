@@ -110,22 +110,8 @@ bool rrserver_media_rx_requested(rr_server_rig_t *radio) {
    return false;
 }
 
-/* Physical capture and playback belong solely to graph device blocks.
- * Rig-local endpoint names survive only for synthetic, non-hardware PCM. */
-static const char *rig_endpoint(rr_server_rig_t *radio, bool tx, char *buf, size_t len) {
-   if (!radio || tx || !buf || !len) return NULL;
-   const char *alias=rr_rig_registry_alias(rig.rigs,radio);
-   const char *source=rr_rig_config_get(alias,"audio.source");
-   char graph_endpoint[256];
-   if (rrserver_audio_routing_endpoint_for_rig(rr_server_rig_id(radio),
-                                               false,graph_endpoint,sizeof(graph_endpoint)))
-      source=graph_endpoint;
-   if (!source || (strcmp(source,"src.pink") && strcmp(source,"src.tone") &&
-                   strcmp(source,"src.tone660")))
-      return NULL;
-   return g_strlcpy(buf,source,len)<len ? buf : NULL;
-}
-
+/* Device ownership and all PCM paths are controlled solely by the
+ * revisioned routing graph. No per-rig INI endpoint fallback exists. */
 /* Registry tombstones are guarded before any hot-plug capture callback
  * dereferences the rig identity, including legacy 16k callbacks. */
 static GMutex server_audio_lock;
@@ -1863,150 +1849,52 @@ static void rrserver_talker_pcm(const char *channel_uuid, const void *samples, s
 
 static bool start_rig_audio(rr_server_rig_t *radio, void *user) {
    (void)user;
-   const char *rig_alias = radio && rig.rigs ? rr_rig_registry_alias(rig.rigs, radio) : NULL;
-   if (rig_alias && !rr_rig_config_get_bool(rig_alias, "enabled", true)) {
-      rrserver_media_audio_detach_rig(radio);
-      Log(LOG_INFO, "audio.device", "Rig %s enabled=false: skipping PCM device startup", rig_alias);
+   if (!radio || !rig.rigs || !rr_server_rig_backend(radio) ||
+       !strcmp(rr_server_rig_backend(radio)->type->name, "bridge"))
       return false;
-   }
-
-   // Bridge capture arrives over its dedicated media socket, not a sound card.
-   if (!radio || !rr_server_rig_backend(radio) || !strcmp(rr_server_rig_backend(radio)->type->name, "bridge")) {
-      return false;
-   }
-   char rx_buf[128], tx_buf[128];
-   const char *rx = rig_endpoint(radio, false, rx_buf, sizeof(rx_buf));
-   const char *tx = rig_endpoint(radio, true, tx_buf, sizeof(tx_buf));
    const char *alias = rr_rig_registry_alias(rig.rigs, radio);
-   const char *mode = rr_rig_config_get(alias, "audio.pipeline-mode");
-   if (!mode) {
-      mode = cfg_get("audio.pipeline-mode");
+   if (alias && !rr_rig_config_get_bool(alias, "enabled", true)) {
+      rrserver_media_audio_detach_rig(radio);
+      return false;
    }
-   const bool requested_generated = mode && !g_ascii_strcasecmp(mode, "generated");
-   /* A named synthetic source is not a sound card. In particular, a
-    * generated device worker for src.pink would attempt to open
-    * processor-mic (pulsesrc), which fails on headless rrserver hosts. */
-   const bool synthetic_rx = rx && (!strcmp(rx, "src.pink") || !strcmp(rx, "src.tone") || !strcmp(rx, "src.tone660"));
-
-   const char *backend_name = rr_rig_config_get(alias, "audio.device-backend");
-   if (!backend_name || !*backend_name) {
-      backend_name = cfg_get("audio.device-backend");
+   const char *uuid = rr_server_rig_id(radio);
+   const bool capture_wired = graph_capture_connected(uuid);
+   const bool playback_wired = graph_playback_connected(uuid);
+   bool ready = true;
+   g_mutex_lock(&server_audio_lock);
+   rr_server_audio_host_t *host = server_audio_hosts ?
+      g_hash_table_lookup(server_audio_hosts, radio) : NULL;
+   if (capture_wired || playback_wired)
+      host = server_audio_host_get_locked(radio);
+   if ((capture_wired || playback_wired) && !host)
+      ready = false;
+   if (host) {
+      /* Only graph cards open physical hardware. Never reuse a stale
+       * microphone, speaker FD or synthetic fwdsp generator. */
+      host->tx_native = playback_wired;
+      host->graph_playback = playback_wired;
+      host->rx_endpoint[0] = 0;
+      host->tx_endpoint[0] = 0;
+      host->capture_device[0] = 0;
+      host->playback_device[0] = 0;
+      host->capture_side = -1;
+      g_mutex_lock(&host->sink_lock);
+      if (host->sink_fd >= 0)
+         close(host->sink_fd);
+      host->sink_fd = -1;
+      host->playback_channels = 2;
+      host->playback_left_channel = 0;
+      host->playback_right_channel = 1;
+      g_mutex_unlock(&host->sink_lock);
+      if (host->tx_hq)
+         rr_audio_engine_set_idle_output(host->tx_hq, !playback_wired);
    }
-   const bool alsa_backend = backend_name && !g_ascii_strcasecmp(backend_name, "alsa");
-   if (backend_name && *backend_name && !alsa_backend && g_ascii_strcasecmp(backend_name, "pulse")) {
-      Log(LOG_WARN, "audio.device", "Rig %s: unknown audio backend '%s'", alias, backend_name);
-      return true;
-   }
-
-   char override_source[256], override_sink[256];
-   const bool device_override = rrserver_audio_routing_device_for_rig(rr_server_rig_id(radio), true, override_source, sizeof(override_source)) ||
-                                rrserver_audio_routing_device_for_rig(rr_server_rig_id(radio), false, override_sink, sizeof(override_sink));
-   /* Explicitly choosing a Pulse device in the patchbay opts that rig
-    * into generated workers even when its legacy mode was configured. */
-   unsigned saved_channels = 0, saved_left = 0, saved_right = 1;
-   const bool layout_override = rrserver_audio_routing_playback_layout(rr_server_rig_id(radio), &saved_channels, &saved_left, &saved_right);
-   const bool graph_playback = graph_playback_connected(rr_server_rig_id(radio));
-   const bool generated = (requested_generated || alsa_backend || device_override || layout_override || graph_playback ||
-                           graph_capture_connected(rr_server_rig_id(radio)) || rrserver_audio_routing_capture_channel(rr_server_rig_id(radio)) >= 0) &&
-                          server_audio_use_engine;
-   const unsigned rate = server_audio_rate(radio);
-   char captured_device[256], played_device[256];
-   const char *capture_device = rrserver_audio_routing_device_for_rig(rr_server_rig_id(radio), true, captured_device, sizeof(captured_device))
-                                   ? captured_device
-                                   : rr_rig_config_get(alias, "audio.capture-device");
-   const char *playback_device = rrserver_audio_routing_device_for_rig(rr_server_rig_id(radio), false, played_device, sizeof(played_device))
-                                    ? played_device
-                                    : rr_rig_config_get(alias, "audio.playback-device");
-   /* A rig may select discrete physical speakers in a shared surround
-    * sink. Different rigs can therefore feed different channels of the
-    * SAME Pulse device without mixing their program material in software.
-    * Indices follow GStreamer canonical positions and are zero-based.
-    * Invalid settings must fail closed rather than writing mismatched PCM
-    * into a stereo fwdsp worker. */
-   const int requested_channels = layout_override ? (int)saved_channels : rr_rig_config_get_int(alias, "audio.playback-channels", 2);
-   const int requested_left = layout_override ? (int)saved_left : rr_rig_config_get_int(alias, "audio.playback-left-channel", 0);
-   const int requested_right = layout_override ? (int)saved_right : rr_rig_config_get_int(alias, "audio.playback-right-channel", 1);
-   const bool layout_valid = (requested_channels == 2 || requested_channels == 4 || requested_channels == 6 || requested_channels == 8) &&
-                             requested_left >= 0 && requested_right >= 0 && requested_left < requested_channels && requested_right < requested_channels;
-   if (!layout_valid) {
-      Log(LOG_WARN, "audio.device", "Rig %s: invalid playback channel layout %d (L=%d R=%d)", alias, requested_channels, requested_left, requested_right);
-      return true;
-   }
-   const bool surround = requested_channels > 2;
-   if (surround && !generated) {
-      Log(LOG_WARN, "audio.device", "Rig %s: multichannel playback requires generated fwdsp pipeline", alias);
-      return true;
-   }
-   /* Synthetic sources are 16 kHz mono already. Never inject a Pulse/ALSA
-    * capture recipe or send their PCM to the HQ callback. This is
-    * independent of generated playback and the server audio engine. */
-   const bool graph_capture = generated && graph_capture_connected(rr_server_rig_id(radio));
-   /* Generated hardware is graph-owned; only sound-card blocks call
-    * rr_audio_host_endpoint_new(). A rig is a PCM consumer/producer, never
-    * the proprietor of an ALSA or PipeWire device. */
-   const int capture_side = -1;
-   if (synthetic_rx && generated) {
-      Log(LOG_INFO, "audio.device", "Rig %s: synthetic endpoint %s uses its own 16 kHz pipeline (no sound server required)", alias, rx);
-   }
-   /* Beta graph-only hardware: a rig's configured default RX/TX device is
-    * not permission to spawn a sound-card pipeline. Physical capture and
-    * playback are owned by explicit SrvRouting sound-device blocks.
-    * Synthetic generators remain ordinary named PCM producers. */
-   const bool source_ok = !synthetic_rx ||
-      fwdsp_audio_capture_start(rx, NULL, rrserver_rig_rx_pcm, radio);
-   const bool sink_ok = true;
-   if (rx && !synthetic_rx && !graph_capture)
-      Log(LOG_DEBUG, "audio.device",
-          "Rig %s default capture %s ignored: add a graph sound-device block", alias, rx);
-   if (tx && !graph_playback)
-      Log(LOG_DEBUG, "audio.device",
-          "Rig %s default playback %s ignored: add a graph sound-device block", alias, tx);
-   if (graph_playback && sink_ok && generated && server_audio_use_engine) {
-      g_mutex_lock(&server_audio_lock);
-      rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
-      if (host) {
-         host->tx_native = true;
-         host->graph_playback = graph_playback;
-         g_mutex_lock(&host->sink_lock);
-         host->playback_channels = (unsigned)requested_channels;
-         host->playback_left_channel = (unsigned)requested_left;
-         host->playback_right_channel = (unsigned)requested_right;
-         g_mutex_unlock(&host->sink_lock);
-         host->tx_endpoint[0] = 0;
-         /* A graph card owns the physical clock and external fwdsp worker. */
-         rr_audio_engine_set_idle_output(host->tx_hq, !graph_playback);
-         if (!graph_playback && !host->native_tx) {
-            g_mutex_lock(&host->sink_lock);
-            host->sink_fd = fwdsp_processor_dup_input(tx);
-            g_mutex_unlock(&host->sink_lock);
-         }
-      }
-      g_mutex_unlock(&server_audio_lock);
-   }
-   /* Keep actual selections with the host so a later graph edit only
-    * restarts the one physical rig whose Pulse/PipeWire endpoint changed. */
-   if ((rx || tx || graph_playback) && source_ok && sink_ok && server_audio_use_engine) {
-      g_mutex_lock(&server_audio_lock);
-      rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
-      if (host) {
-         g_strlcpy(host->rx_endpoint, synthetic_rx ? rx : "", sizeof(host->rx_endpoint));
-         host->tx_endpoint[0] = 0;
-         host->capture_side = capture_side;
-         g_strlcpy(host->capture_device, generated ? (capture_device && *capture_device ? capture_device : "default") : "legacy", sizeof(host->capture_device));
-         g_strlcpy(host->playback_device, generated ? (playback_device && *playback_device ? playback_device : "default") : "legacy",
-                   sizeof(host->playback_device));
-      }
-      g_mutex_unlock(&server_audio_lock);
-   }
-
-   Log(source_ok ? LOG_INFO : LOG_WARN, "audio.device",
-       "Rig %s PCM: RX=%s (%s), TX=%s (%s)", alias,
-       graph_capture ? "SrvRouting" : synthetic_rx ? rx : "none",
-       graph_capture ? "graph-wired" : synthetic_rx ? (source_ok ? "ready" : "failed") : "unwired",
-       graph_playback ? "SrvRouting" : "none",
-       graph_playback ? "graph-wired" : "unwired");
-
-   return !source_ok || !sink_ok;
+   g_mutex_unlock(&server_audio_lock);
+   Log(ready ? LOG_INFO : LOG_WARN, "audio.device",
+       "Rig %s PCM: RX=%s, TX=%s (physical endpoints require graph cables)",
+       alias ? alias : "(unknown)", capture_wired ? "graph-wired" : "unwired",
+       playback_wired ? "graph-wired" : "unwired");
+   return !ready;
 }
 
 /* Hot-added rigs need the same PCM initialization as startup.
@@ -2039,110 +1927,10 @@ bool rrserver_media_audio_start_rig(rr_server_rig_t *radio) {
    return ok;
 }
 
-/* Device changes are infrequent and explicitly confirmed. Stop the
- * old fwdsp workers before constructing the new recipe; preserve all
- * 16k/HQ mixer graph state and do not touch PTT ownership. */
+/* Device workers are graph-owned. Rebind mixer eligibility, then reopen
+ * the graph's physical capture and playback cards. */
 static bool reload_rig_audio(rr_server_rig_t *radio, void *user) {
-   (void)user;
-   if (!radio || !rr_server_rig_backend(radio) || !strcmp(rr_server_rig_backend(radio)->type->name, "bridge")) {
-      return false;
-   }
-   const char *alias = rr_rig_registry_alias(rig.rigs, radio);
-   char capture_override[256], playback_override[256];
-   const gboolean capture_selected = rrserver_audio_routing_device_for_rig(rr_server_rig_id(radio), true, capture_override, sizeof(capture_override));
-   const gboolean playback_selected = rrserver_audio_routing_device_for_rig(rr_server_rig_id(radio), false, playback_override, sizeof(playback_override));
-   const char *capture = capture_selected ? capture_override : rr_rig_config_get(alias, "audio.capture-device");
-   const char *playback = playback_selected ? playback_override : rr_rig_config_get(alias, "audio.playback-device");
-   if (!capture || !*capture) {
-      capture = "default";
-   }
-   if (!playback || !*playback) {
-      playback = "default";
-   }
-   const char *mode = rr_rig_config_get(alias, "audio.pipeline-mode");
-   if (!mode) {
-      mode = cfg_get("audio.pipeline-mode");
-   }
-   unsigned saved_width = 0, saved_left = 0, saved_right = 1;
-   const gboolean saved_layout = rrserver_audio_routing_playback_layout(rr_server_rig_id(radio), &saved_width, &saved_left, &saved_right);
-   const unsigned width = saved_layout ? saved_width : (unsigned)rr_rig_config_get_int(alias, "audio.playback-channels", 2);
-   const unsigned left = saved_layout ? saved_left : (unsigned)rr_rig_config_get_int(alias, "audio.playback-left-channel", 0);
-   const unsigned right = saved_layout ? saved_right : (unsigned)rr_rig_config_get_int(alias, "audio.playback-right-channel", 1);
-   const bool graph_playback = graph_playback_connected(rr_server_rig_id(radio));
-   const gboolean generated =
-      server_audio_use_engine && ((mode && !g_ascii_strcasecmp(mode, "generated")) || capture_selected || playback_selected || saved_layout || graph_playback ||
-                                  rrserver_audio_routing_capture_channel(rr_server_rig_id(radio)) >= 0);
-   if (!generated) {
-      capture = playback = "legacy";
-   }
-   const int capture_side = shared_rx_enabled(radio) ? shared_rx_side(radio) : -1;
-   const bool capture_graph_override = rrserver_audio_routing_capture_channel(rr_server_rig_id(radio)) >= 0;
-   char old_rx[128] = {0}, old_tx[128] = {0};
-   rr_audio_host_endpoint_t *old_native_rx = NULL, *old_native_tx = NULL;
-   /* Never acquire the routing document mutex while holding the audio
-    * host lock: the admin Apply path also uses these locks. */
-   g_mutex_lock(&server_audio_lock);
-   rr_server_audio_host_t *host = server_audio_hosts ? g_hash_table_lookup(server_audio_hosts, radio) : NULL;
-   if (host && host->graph_playback == graph_playback && host->capture_side == capture_side && !strcmp(host->capture_device, capture) &&
-       !strcmp(host->playback_device, playback) && host->playback_channels == width && host->playback_left_channel == left &&
-       host->playback_right_channel == right) {
-      g_mutex_unlock(&server_audio_lock);
-      return false;
-   }
-   /* Legacy rigs without a device override don't need a native pipeline
-    * restart just because a different rig was reconfigured. */
-   if (!host && !capture_selected && !playback_selected && !saved_layout && !graph_playback && !capture_graph_override) {
-      g_mutex_unlock(&server_audio_lock);
-      return false;
-   }
-   if (host) {
-      g_strlcpy(old_rx, host->rx_endpoint, sizeof(old_rx));
-      g_strlcpy(old_tx, host->tx_endpoint, sizeof(old_tx));
-      old_native_rx = host->native_rx;
-      host->native_rx = NULL;
-      g_mutex_lock(&host->sink_lock);
-      old_native_tx = host->native_tx;
-      host->native_tx = NULL;
-      if (host->sink_fd >= 0) {
-         close(host->sink_fd);
-      }
-      host->sink_fd = -1;
-      g_mutex_unlock(&host->sink_lock);
-      host->tx_native = false;
-      host->graph_playback = false;
-      if (host->tx_hq) {
-         rr_audio_engine_set_idle_output(host->tx_hq, false);
-      }
-   }
-   g_mutex_unlock(&server_audio_lock);
-   rr_audio_host_endpoint_close(old_native_rx);
-   rr_audio_host_endpoint_close(old_native_tx);
-   /* Stop the *previous* endpoint identity (possibly a configured
-    * legacy worker). Selecting a Pulse device now uses a private
-    * src.<alias>/sink.<alias> worker, never overwrites shared src.pink. */
-   if (*old_rx) {
-      fwdsp_processor_stop(old_rx);
-   } else if (!shared_rx_enabled(radio)) {
-      /* Shared graph capture has no per-rig worker to stop. */
-      const char *previous = rr_rig_config_get(alias, "audio.source");
-      if (previous && *previous && g_ascii_strcasecmp(previous, "none")) {
-         fwdsp_processor_stop(previous);
-      }
-   }
-   if (*old_tx) {
-      fwdsp_processor_stop(old_tx);
-   } else if (!graph_playback) {
-      const char *previous = rr_rig_config_get(alias, "audio.sink");
-      if (previous && *previous && g_ascii_strcasecmp(previous, "none")) {
-         fwdsp_processor_stop(previous);
-      }
-   }
-   Log(LOG_INFO, "audio.device", "Rig %s: reopening PCM endpoints (capture=%s, playback=%s, mode=%s)",
-       alias ? alias : "(unknown)", capture, playback, generated ? "generated" : "legacy");
-   const bool failed = start_rig_audio(radio, NULL);
-   Log(failed ? LOG_WARN : LOG_INFO, "audio.device", "Rig %s: PCM endpoint reopen %s",
-       alias ? alias : "(unknown)", failed ? "failed" : "completed");
-   return failed;
+   return start_rig_audio(radio, user);
 }
 bool rrserver_media_audio_reload_devices(void) {
    if (!rig.rigs || whos_talking() || g_atomic_int_get(&server_audio_stopping)) {
@@ -2176,18 +1964,16 @@ void rrserver_media_audio_routing_init(void) {
    if (selected != 44100 && selected != 48000) {
       Log(LOG_WARN, "routing", "Invalid audio.device-rate=%d; using 48000", selected);
    }
-   bool automatic = cfg_get_bool("audio.routing.auto", true);
-   rrserver_audio_load_result_t result = rrserver_audio_routing_load(automatic);
+   rrserver_audio_load_result_t result = rrserver_audio_routing_load();
    if (result == RR_SRV_AUDIO_ROUTE_INVALID || result == RR_SRV_AUDIO_ROUTE_DB_ERROR) {
       Log(LOG_WARN, "routing",
           "Server audio graph could not be restored (%s); "
-          "using configured defaults; saved graph has not been overwritten",
+          "using disconnected defaults; saved graph has not been overwritten",
           result == RR_SRV_AUDIO_ROUTE_INVALID ? "invalid snapshot" : "database error");
    } else {
       Log(LOG_INFO, "routing", "Server audio graph: %s",
           result == RR_SRV_AUDIO_ROUTE_SAVED ? "restored from SQLite"
-          : automatic                        ? "automatic first-boot RX routing"
-                                             : "manual first-boot RX routing");
+                                               : "disconnected until configured in SrvRouting");
    }
 }
 
