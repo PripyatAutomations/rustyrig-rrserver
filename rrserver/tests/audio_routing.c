@@ -48,6 +48,10 @@ static void server_ic_plan_test(void) {
    assert(!strcmp(host[0].definition_id,"user.fx.gain"));
    assert(host[0].definition_revision==1 &&
           host[1].definition_revision==1);
+   /* Replacing the active routing epoch retires its old IC host manifest.
+    * Actual worker stop/reconcile will consume this same revision change. */
+   assert(rrserver_audio_routing_apply(rrserver_audio_routing_default()));
+   assert(rrserver_audio_routing_ic_hosts(NULL,0)==0);
    rr_audio_route_addon_t saved=doc->addons[1];
    g_strlcpy(doc->addons[1].state,"definition-id=user.missing",
       sizeof(doc->addons[1].state));
