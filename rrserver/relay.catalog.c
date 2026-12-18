@@ -1242,6 +1242,69 @@ static void collect_service(dict *row, void *context) {
    dict_free(row);
 }
 
+/* GStreamer factory names are host capabilities, not executable remote
+ * service endpoints. Publish compact, bounded inventory batches instead
+ * of one mesh-signed descriptor per factory (which can exceed catalog
+ * budgets on modest servers). The same enumerator powers the GTK Add
+ * chooser; the server's own installed registry is authoritative here. */
+static bool collect_gst_factory(const rr_audio_gst_factory_info_t *info,void *context) {
+   GPtrArray *items=context;
+   if(info && info->factory && *info->factory)
+      g_ptr_array_add(items,g_strdup(info->factory));
+   return true;
+}
+static gint collect_gst_factory_order(gconstpointer a,gconstpointer b) {
+   return g_strcmp0(*(char *const *)a,*(char *const *)b);
+}
+static void collect_gstreamer_elements(void) {
+   GPtrArray *items=g_ptr_array_new_with_free_func(g_free);
+   const size_t enumerated=rr_audio_gst_factory_foreach(collect_gst_factory,items);
+   g_ptr_array_sort(items,collect_gst_factory_order);
+   size_t name_bytes=0;
+   for(guint i=0;i<items->len;i++)
+      name_bytes+=strlen(g_ptr_array_index(items,i))+1;
+   dict *summary=rr_inventory_row("",0,"gst-registry","GStreamer registry",NULL);
+   if(summary) {
+      char description[256],state[80];
+      snprintf(description,sizeof(description),
+         "Installed GStreamer factories: %zu; uncompressed factory-name text: %zu bytes; "
+         "published in bounded batches to avoid per-plugin mesh descriptors.",
+         enumerated,name_bytes);
+      snprintf(state,sizeof(state),"%zu factories",enumerated);
+      dict_add(summary,"inventory.description",description);
+      dict_add(summary,"inventory.state",enumerated?"available":"unavailable");
+      dict_add(summary,"inventory.access","read-only");
+      collect_service(summary,(void *)rrserver_links_node());
+   }
+   guint index=0,batch=0;
+   while(index<items->len) {
+      GString *names=g_string_sized_new(600);
+      guint count=0;
+      while(index<items->len && count<24) {
+         const char *name=g_ptr_array_index(items,index);
+         if(names->len && names->len+strlen(name)+1>700) break;
+         if(names->len) g_string_append_c(names,'\n');
+         g_string_append(names,name);
+         index++;count++;
+      }
+      char title[80],state[96];
+      snprintf(title,sizeof(title),"GStreamer elements %03u",++batch);
+      snprintf(state,sizeof(state),"%u factories (batch %u)",count,batch);
+      dict *row=rr_inventory_row("",0,"gst-element-page",title,NULL);
+      if(row) {
+         dict_add(row,"inventory.description",names->str);
+         dict_add(row,"inventory.state",state);
+         dict_add(row,"inventory.access","read-only");
+         collect_service(row,(void *)rrserver_links_node());
+      }
+      g_string_free(names,TRUE);
+   }
+   if(enumerated)
+      Log(LOG_DEBUG,"relay.catalog",
+          "Published %zu GStreamer element factories in %u bounded catalog records (%zu name bytes)",
+          enumerated,batch,name_bytes);
+   g_ptr_array_unref(items);
+}
 static void collect_audio_card(const char *name, bool selected, const char *profile, void *unused) {
    (void)unused;
    /* Device names/profiles are service metadata, NOT audio exports.
@@ -1473,6 +1536,7 @@ void rr_relay_collect_local(void) {
    add_object(rrserver_links_node(), "node", NULL, cfg_get("station.name"), ws_site_room());
    collect_services(rrserver_links_node(), "station");
    rrserver_audio_card_foreach(collect_audio_card, NULL);
+   collect_gstreamer_elements();
    char sdr_error[256] = {0};
    if (!rrserver_sdr_local_devices_foreach(collect_sdr_hardware, (void *)rrserver_links_node(), sdr_error, sizeof(sdr_error))) {
       Log(LOG_WARN, "relay.catalog", "SDR hardware discovery: %s", sdr_error);
