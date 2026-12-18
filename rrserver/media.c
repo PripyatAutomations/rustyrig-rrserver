@@ -557,6 +557,11 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
    g_mutex_lock(&server_audio_lock);
    for (guint i = 0; i < capture->lanes->len; i++) {
       const rr_graph_capture_lane_t *lane = g_ptr_array_index(capture->lanes, i);
+      /* A capture worker can outlive a graph revision until reload.
+       * Never deliver its old source lane to a newly wired RX mixer. */
+      if (!rrserver_audio_routing_capture_edge_live(lane->rig_uuid, capture->name,
+            lane->source_channel, lane->target_channel, lane->gain_percent))
+         continue;
       rr_server_rig_t *radio = rr_rig_registry_find_uuid(rig.rigs, lane->rig_uuid);
       if (!radio || (server_audio_detached && g_hash_table_contains(server_audio_detached, radio))) {
          continue;
@@ -762,6 +767,7 @@ typedef struct {
    int fd;
    rr_audio_host_endpoint_t *native;
    char worker[80];
+   char device[256]; /* Exact graph-owned physical endpoint identity. */
    rr_graph_sink_lane_t *lanes;
    bool observed_ready;
 } rr_graph_sink_t;
@@ -801,9 +807,13 @@ static gpointer graph_sink_clock(gpointer data) {
       }
       for (unsigned i = 0; i < sink->lane_count; i++) {
          rr_graph_sink_lane_t *lane = &sink->lanes[i];
-         if (!lane->ready) {
+         /* The publication writer gate excludes a concurrent graph swap.
+          * A stale sink worker can never replay an old TX edge after Apply. */
+         const bool live = epoch_valid && rrserver_audio_routing_sink_edge_live(
+            lane->rig_uuid, sink->device, lane->source_channel,
+            lane->sink_channel, lane->gain_percent);
+         if (!lane->ready || !live)
             memset(lane->samples, 0, sink->frames * sizeof(int16_t));
-         }
          lane->ready = false;
          edges[i] = (rr_audio_channel_edge_t){
             .pcm = lane->samples, .source_channels = 1, .source_channel = 0, .sink_channel = lane->sink_channel, .gain_percent = lane->gain_percent};
@@ -1059,6 +1069,7 @@ static bool graph_sinks_start(void) {
          break;
       }
       rr_graph_sink_t *sink = g_new0(rr_graph_sink_t, 1);
+      g_strlcpy(sink->device, node->name, sizeof(sink->device));
       sink->rate = node->sample_rate_hz;
       sink->channels = node->channels;
       sink->frames = sink->rate / 50u;
