@@ -644,9 +644,11 @@ bool rrserver_audio_routing_apply(const char *text) {
 rrserver_audio_route_t rrserver_audio_routing_current_rig(const char *uuid) {
    g_mutex_lock(&route_lock);
    rrserver_audio_route_t current = route_doc ? rr_audio_route_document_state(route_doc, uuid) : route_default_state();
-   /* Physical card cables are authoritative over retired rig-owned device
-    * flags. Enable the corresponding PCM input/output only for rigs whose
-    * graph actually contains a cable. No PTT state is changed. */
+   /* Physical I/O is exclusively controlled by explicit sound-card
+    * connections. Legacy rig-local flags must NEVER implicitly attach a
+    * microphone or speaker when no corresponding patch cable exists. */
+   current.capture_to_rx = false;
+   current.playback_to_device = false;
    if (route_doc && uuid) {
       for (unsigned i = 0; i < route_doc->capture_edge_count; i++) {
          if (!g_ascii_strcasecmp(route_doc->capture_edges[i].rig_uuid, uuid)) {
