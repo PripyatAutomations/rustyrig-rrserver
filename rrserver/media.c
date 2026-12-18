@@ -136,6 +136,11 @@ static bool server_pcm_output_begin(void) {
 static void server_pcm_output_end(void) {
    g_rw_lock_reader_unlock(&server_pcm_output_gate);
 }
+/* IC workers are exclusively reconciled on the server's GLib manager
+ * context, never inside PCM callbacks or under the routing epoch lock. */
+static gboolean server_ic_reconcile(gpointer unused);
+static void server_ic_schedule(void);
+static void server_ic_shutdown(void);
 static volatile gint server_audio_route_epoch;
 static void server_audio_rebind_hosts_locked(gint generation);
 void rrserver_media_audio_route_epoch_begin(void) {
@@ -152,6 +157,7 @@ void rrserver_media_audio_route_epoch_end(bool committed) {
    }
    g_mutex_unlock(&server_audio_lock);
    g_rw_lock_writer_unlock(&server_pcm_output_gate);
+   if(committed) server_ic_schedule();
 }
 /* Reuse for graph-owned capture lanes and script PCM sources. */
 static bool server_audio_stream_format_ready(rr_audio_engine_t *engine,
@@ -161,6 +167,203 @@ static GHashTable *server_audio_hosts;
 static GHashTable *server_audio_detached;
 static gint server_audio_stopping;
 static GHashTable *server_script_sources;
+static GHashTable *server_ic_workers; /* owned name -> definition/revision */
+static guint server_ic_reconcile_source;
+static guint server_ic_retry_source;
+typedef struct {
+   char definition[160];
+   uint64_t revision;
+} server_ic_running_t;
+static void server_ic_output_discard(const char *name,const void *pcm,
+                                    size_t bytes,void *unused) {
+   (void)name;(void)pcm;(void)bytes;(void)unused;
+   /* Until a typed output cable is explicitly provisioned, there is no
+    * destination. An IC must never implicitly connect to a radio or PTT. */
+}
+static char *server_ic_gst_pipeline(const rr_compound_catalog_t *catalog,
+                                   const char *definition,
+                                   unsigned *rate_out,
+                                   char *reason,size_t capacity) {
+   const rr_compound_graph_t *graph=rr_compound_catalog_graph(catalog,definition);
+   if(!graph || rr_compound_graph_page_type(graph)!=RR_COMPOUND_PAGE_GSTREAMER)
+      return NULL;
+   const size_t count=rr_compound_graph_node_count(graph);
+   const size_t wires=rr_compound_graph_wire_count(graph);
+   if(!count || count>128 || wires>=128) return NULL;
+   rr_compound_interface_view_t input={0},output={0};
+   unsigned inputs=0,outputs=0,rate=16000;
+   for(size_t i=0;i<rr_compound_graph_interface_count(graph);i++) {
+      rr_compound_interface_view_t p={0};
+      if(!rr_compound_graph_interface_at(graph,i,&p) || p.signal_type!=3)
+         return NULL;
+      if(p.output) { output=p; outputs++; }
+      else { input=p; inputs++; }
+   }
+   if(inputs!=1 || outputs!=1 || (input.rate_hz && output.rate_hz &&
+      input.rate_hz!=output.rate_hz)) return NULL;
+   if(input.rate_hz) rate=input.rate_hz;
+   else if(output.rate_hz) rate=output.rate_hz;
+   if(rate!=16000 && rate!=44100 && rate!=48000) return NULL;
+   rr_pipeline_graph_element_t elements[128]={0};
+   rr_pipeline_graph_edge_t edges[128]={0};
+   rr_compound_node_view_t nodes[128]={0};
+   for(size_t i=0;i<count;i++) {
+      if(!rr_compound_graph_node_at(graph,i,&nodes[i]) ||
+         nodes[i].compound || !nodes[i].plugin_id ||
+         !g_str_has_prefix(nodes[i].plugin_id,"gst:") ||
+         !nodes[i].provider || strcmp(nodes[i].provider,"gst"))
+         return NULL;
+      elements[i]=(rr_pipeline_graph_element_t){
+         .id=nodes[i].instance_id,
+         .factory=nodes[i].plugin_id+4,
+         .input_rate_hz=rate,.output_rate_hz=rate
+      };
+   }
+   for(size_t i=0;i<wires;i++) {
+      rr_compound_wire_view_t wire={0};
+      if(!rr_compound_graph_wire_at(graph,i,&wire)) return NULL;
+      size_t from=count,to=count;
+      for(size_t j=0;j<count;j++) {
+         if(!strcmp(nodes[j].instance_id,wire.source)) from=j;
+         if(!strcmp(nodes[j].instance_id,wire.target)) to=j;
+      }
+      if(from==count || to==count) return NULL;
+      edges[i]=(rr_pipeline_graph_edge_t){.source=(unsigned)from,
+                                           .target=(unsigned)to};
+   }
+   rr_pipeline_graph_recipe_t recipe={
+      .elements=elements,.element_count=count,.edges=edges,.edge_count=wires
+   };
+   char *chain=rr_pipeline_graph_recipe_compile(&recipe,reason,capacity);
+   if(!chain) return NULL;
+   /* Appsrc/appsink are private to the isolated child; graph inputs and
+    * outputs are deliberately NOT connected until boundary wires activate. */
+   char *pipeline=g_strdup_printf(
+      "appsrc name=processor-src is-live=true format=time do-timestamp=true "
+      "caps=audio/x-raw,format=S16LE,rate=%u,channels=1,layout=interleaved ! "
+      "queue max-size-buffers=8 max-size-time=100000000 leaky=downstream ! "
+      "%s ! audio/x-raw,format=S16LE,rate=%u,channels=1,layout=interleaved ! "
+      "appsink name=processor-sink sync=false max-buffers=8 drop=true",
+      rate,chain,rate);
+   g_free(chain);
+   if(rate_out) *rate_out=rate;
+   return pipeline;
+}
+static gboolean server_ic_reconcile(gpointer unused) {
+   (void)unused;
+   server_ic_reconcile_source=0;
+   if(g_atomic_int_get(&server_audio_stopping)) return G_SOURCE_REMOVE;
+   size_t count=rrserver_audio_routing_ic_hosts(NULL,0);
+   rrserver_ic_host_info_t *desired=g_new0(rrserver_ic_host_info_t,MAX(count,1));
+   count=rrserver_audio_routing_ic_hosts(desired,count);
+   rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
+   const gboolean have_doc=rrserver_audio_routing_sink_snapshot(doc);
+   rr_compound_catalog_t *catalog=have_doc && doc->compound_catalog[0] ?
+      rr_compound_catalog_parse(doc->compound_catalog,NULL,0):NULL;
+   if(!have_doc) {
+      g_free(doc);g_free(desired);
+      return G_SOURCE_REMOVE;
+   }
+   if(!server_ic_workers)
+      server_ic_workers=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,g_free);
+   /* Retire only workers whose exact instance and definition no longer
+    * exist in the active graph. Unrelated media processors are untouched. */
+   GHashTableIter it;
+   gpointer key,value;
+   g_hash_table_iter_init(&it,server_ic_workers);
+   while(g_hash_table_iter_next(&it,&key,&value)) {
+      const char *name=key;
+      const server_ic_running_t *running=value;
+      gboolean keep=FALSE;
+      for(size_t j=0;j<count;j++)
+         if(!strcmp(desired[j].instance_path,name) &&
+            !strcmp(desired[j].definition_id,running->definition) &&
+            desired[j].definition_revision==running->revision &&
+            !strcmp(desired[j].provider,"gst-host")) keep=TRUE;
+      if(!keep) {
+         (void)fwdsp_processor_stop(name);
+         g_hash_table_iter_remove(&it);
+         Log(LOG_INFO,"ic.worker","Retired IC processor %s",name);
+      }
+   }
+   for(size_t i=0;i<count;i++) {
+      const rrserver_ic_host_info_t *host=&desired[i];
+      if(strcmp(host->provider,"gst-host") ||
+         g_hash_table_contains(server_ic_workers,host->instance_path))
+         continue;
+      if(strlen(host->instance_path)>=64 ||
+         strchr(host->instance_path,'/')) {
+         Log(LOG_WARN,"ic.worker","IC worker path cannot be represented by fwdsp: %s",
+             host->instance_path);
+         continue;
+      }
+      char reason[256]={0};
+      unsigned rate=0;
+      char *pipeline=catalog?server_ic_gst_pipeline(catalog,
+         host->definition_id,&rate,reason,sizeof(reason)):NULL;
+      if(!pipeline) {
+         Log(LOG_WARN,"ic.worker","IC %s not started: %s",
+             host->instance_path,*reason?reason:
+             "requires one PCM input/output and a connected linear GStreamer chain");
+         continue;
+      }
+      gboolean started=rate==16000?
+         fwdsp_processor_start(host->instance_path,pipeline,
+                              server_ic_output_discard,NULL):
+         fwdsp_audio_native_processor_start(host->instance_path,pipeline,
+                                           server_ic_output_discard,NULL);
+      if(started) {
+         server_ic_running_t *running=g_new0(server_ic_running_t,1);
+         g_strlcpy(running->definition,host->definition_id,sizeof(running->definition));
+         running->revision=host->definition_revision;
+         g_hash_table_insert(server_ic_workers,g_strdup(host->instance_path),running);
+         Log(LOG_INFO,"ic.worker","Started isolated %u Hz GStreamer IC %s (%s rev 0x%llx); pins disconnected",
+             rate,host->instance_path,host->definition_id,
+             (unsigned long long)host->definition_revision);
+      } else {
+         Log(LOG_WARN,"ic.worker","Could not start GStreamer IC worker %s",
+             host->instance_path);
+      }
+      g_free(pipeline);
+   }
+   rr_compound_catalog_free(catalog);
+   g_free(doc);
+   g_free(desired);
+   return G_SOURCE_REMOVE;
+}
+static void server_ic_schedule(void) {
+   if(!g_atomic_int_get(&server_audio_stopping) && !server_ic_reconcile_source)
+      server_ic_reconcile_source=g_idle_add(server_ic_reconcile,NULL);
+}
+static gboolean server_ic_retry(gpointer unused) {
+   (void)unused;
+   if(g_atomic_int_get(&server_audio_stopping)) {
+      server_ic_retry_source=0;
+      return G_SOURCE_REMOVE;
+   }
+   server_ic_schedule();
+   return G_SOURCE_CONTINUE;
+}
+static void server_ic_shutdown(void) {
+   if(server_ic_retry_source) {
+      g_source_remove(server_ic_retry_source);
+      server_ic_retry_source=0;
+   }
+   if(server_ic_reconcile_source) {
+      g_source_remove(server_ic_reconcile_source);
+      server_ic_reconcile_source=0;
+   }
+   if(server_ic_workers) {
+      GHashTableIter it;
+      gpointer key,value;
+      g_hash_table_iter_init(&it,server_ic_workers);
+      while(g_hash_table_iter_next(&it,&key,&value))
+         (void)fwdsp_processor_stop((const char *)key);
+      g_hash_table_destroy(server_ic_workers);
+      server_ic_workers=NULL;
+   }
+}
+
 /* The server's admitted talker owns one rig/VFO. Shared RX follows that rig's TX. */
 static bool media_rx_has_talker(rr_server_rig_t *radio, const struct rr_mediachan *channel) {
    rrconn_t *talker = whos_talking();
@@ -1621,6 +1824,8 @@ void rrserver_media_audio_detach_rig(rr_server_rig_t *radio) {
    rrserver_audio_routing_tone_reset(rr_server_rig_id(radio));
 }
 void rrserver_media_audio_shutdown(void) {
+   g_atomic_int_set(&server_audio_stopping, 1);
+   server_ic_shutdown();
    if (server_script_sources) {
       g_hash_table_remove_all(server_script_sources);
    }
@@ -1861,6 +2066,9 @@ bool rrserver_media_audio_init(void) {
    const bool captures_ok = shared_rx_start();
    const bool graph_caps_ok = graph_capture_start();
    const bool sinks_ok = graph_sinks_start();
+   if(!server_ic_retry_source)
+      server_ic_retry_source=g_timeout_add_seconds(2,server_ic_retry,NULL);
+   server_ic_schedule();
    Log((virtual_ok && rigs_ok && captures_ok && graph_caps_ok && sinks_ok) ? LOG_INFO : LOG_WARN,
        "audio.device", "Server audio startup: virtual=%s rig_pcm=%s shared_capture=%s graph_mics=%s graph_speakers=%s",
        virtual_ok ? "ready" : "failed", rigs_ok ? "ready" : "failed",
