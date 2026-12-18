@@ -647,7 +647,9 @@ rrserver_audio_route_t rrserver_audio_routing_current_rig(const char *uuid) {
    /* Physical I/O is exclusively controlled by explicit sound-card
     * connections. Legacy rig-local flags must NEVER implicitly attach a
     * microphone or speaker when no corresponding patch cable exists. */
-   current.capture_to_rx = false;
+   /* A saved per-rig input edge is a real graph cable for backend PCM,
+    * not a reason to open a sound card. Physical source ownership remains
+    * exclusively in capture_edges. Unknown rigs have no inherited audio. */
    current.playback_to_device = false;
    if (route_doc && uuid) {
       for (unsigned i = 0; i < route_doc->capture_edge_count; i++) {
@@ -868,6 +870,21 @@ bool rrserver_audio_routing_has_physical_cards(void) {
    const bool present = route_doc && (route_doc->capture_count || route_doc->sink_count);
    g_mutex_unlock(&route_lock);
    return present;
+}
+bool rrserver_audio_routing_backend_rx_connected(const char *uuid) {
+   if (!uuid || !*uuid)
+      return false;
+   bool connected = false;
+   g_mutex_lock(&route_lock);
+   for (unsigned i = 0; route_doc && i < route_doc->rig_count; i++) {
+      const rr_audio_route_rig_t *rig = &route_doc->rigs[i];
+      if (!g_ascii_strcasecmp(rig->uuid, uuid)) {
+         connected = rig->state.capture_to_rx;
+         break;
+      }
+   }
+   g_mutex_unlock(&route_lock);
+   return connected;
 }
 bool rrserver_audio_routing_capture_edge_live(const char *uuid, const char *device,
                                                unsigned rate_hz, unsigned channels, unsigned source_channel, unsigned target_channel,
