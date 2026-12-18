@@ -51,32 +51,34 @@ PCM/PTT routes. The name is unique within that server identity. See
 [`routing.server.rig_group.list/get`](routing-script-api.md) for
 read-only scripting access.
 
-## Rig audio ownership and legacy migration
+## Rig audio ownership — explicitly connected paths only
 
-With persistent SQLite configuration (`core.dynamic-config=true`), a fresh
-rrserver instance without a saved routing graph imports the configured rigs
-once. Each rig receives its own SrvRouting page and default connected
-RX/TX/control chain. Explicit `audio.source` and `audio.sink` values
-become graph-owned endpoint references; named fwdsp generators such as
-`src.pink` and sinks such as `sink.null` appear as blocks on that rig's
-page without creating duplicate DSP processes. Generated physical-device
-selections become independently routed sound-card blocks. Shared cards are
-represented once, rather than opened once per rig.
+A new rig gets its backend and visible Routing/SrvRouting blocks, but **no
+connected audio cables**. Neither adding a rig nor starting rrserver opens
+a microphone, creates a speaker output, feeds the network codec, or enables
+a transport feedback path. Connect each desired RX and TX edge in
+SrvRouting, then **Apply Routing** to publish the versioned graph.
 
-The imported graph is validated, activated and persisted as revision 1 only
-if no saved graph exists; existing saved graphs or explicit
-`audio.routing.file` documents are never overwritten. The old configuration
-file remains unchanged. On subsequent startups, imported audio endpoint
-settings are ignored in favor of the graph, with a `LOG_WARN` message
-naming the rig, legacy setting and authoritative graph endpoint. Rig backend,
-CAT, and radio hardware configuration are **not** ignored.
+A capture input reaches a rig RX bus only via a sound-device capture edge;
+a rig TX mixer reaches a physical output only via a sound-device sink edge.
+The server graph owns these endpoints, not rig-local fallback workers.
+Disconnected pins are silent. An unconfigured rig is silent even when old
+document-wide defaults contain enabled routing flags. Modem PCM similarly
+needs explicit per-worker routes rather than inheriting a rig's aux links.
 
-If validation, graph activation or SQLite persistence fails, startup keeps
-the previous runtime routing and the legacy configuration path. In
-`core.dynamic-config=false` mode, the temporary in-memory database cannot
-make an import persistent, so automatic import is skipped rather than
-claiming that the conversion survived a restart.
+Former beta keys `audio.source`, `audio.sink`, `audio.capture-device`,
+`audio.playback-device`, `audio.pipeline-mode`, and `audio.routing.auto`
+do not authorize device creation or automatic PCM connections. No first-boot
+auto-plumbing or physical-device import occurs. Existing saved graph edges
+remain authoritative and should be reviewed before enabling TX. A missing
+or invalid graph starts disconnected. CAT, rig control and PTT policy are
+independent of audio wiring.
 
+PCM queues are flushed when a routing generation is committed. Hardware
+capture and playback workers verify their current device, rate, channel and
+gain edge before processing each buffer, blocking stale routes during reload.
+A physical TX request still requires existing ACLs, talker arbitration and
+PTT interlocks. An audio cable never grants PTT permission.
 
 ## Host sound-card catalog and SrvRouting discovery
 
@@ -140,37 +142,10 @@ CAT, VFOs, PTT authorization and hardware control, *not* for choosing a
 physical microphone or speaker. An unconnected PCM pin is not a disabled
 rig and does not grant or revoke TX permission.
 
-`[rig:*] audio.source` and `audio.sink` are **legacy custom fwdsp
-pipeline selectors** only. New configurations should not use them; old
-`src.*`/`sink.*` definitions remain loadable for compatibility. When a
-graph-owned physical sound device is selected for a rig, its presence
-overrides an old `audio.source=none` or `audio.sink=none` for patchbay
-RX/TX availability reporting. Neither discovery nor graph pin visibility
-starts transmission or bypasses the usual server ACL/PTT interlocks.
-
-At startup, the existing `migrate_physical_devices()` compatibility
-routine can populate an empty graph from eligible generated legacy
-device settings. It does **not** replace custom fwdsp pipelines or
-rewrite the original INI file. The administrator must inspect and
-**Apply Routing** to persist the migrated graph; do not delete old
-configuration until capture, playback and transmit safety have been
-verified in the live graph. A saved graph with existing physical
-sound-card blocks is not silently re-imported from INI settings.
-
-**Runtime migration (December 6):** when the live routing graph contains
-physical sound-card blocks, a rig with no explicit graph connection no longer
-opens an **implicit** `src.<alias>` or `sink.<alias>` fallback device.
-Explicitly named legacy sources/sinks and rigs using
-`audio.pipeline-mode=configured` are still honored for compatibility.
-No graph-owned hardware is present on older installations, so their previous
-implicit endpoint behavior is preserved. The server reports `graph-wired`
-or `unwired` instead of mislabeling an empty rig route as an audio fault.
-
-**Migration remaining:** finish verification of custom, mixed-mode and
-previously saved graphs, add hardware integration coverage for RX/TX and
-remove legacy defaults once the graph path has been exercised in production.
-Neither the legacy execution path nor the original INI source is deleted by
-these changes.
+The per-rig fwdsp physical capture/speaker fallback is retired.
+Synthetic test generators are not automatically attached to rigs; they
+must be deliberately connected as supported graph sources. Hardware
+discovery alone does not open devices.
 
 **Srv Routing** uses one interactive, scrollable GTK patchbay canvas instead
 of the old stacked diagrams, checkboxes and source-text editor. It uses the
@@ -353,10 +328,9 @@ Connections never assert PTT on their own.
 The server enumerates named `modem.<name>` PCM endpoints for each
 configured worker; its existing `ttyMODEM` data/control connection remains
 separate. Version-5 server snapshots support per-worker network and playback
-PCM overrides. A worker without explicit audio overrides inherits the rig's
-`aux_to_transport` and `aux_to_playback` policy. Position-only entries
-set `inherit_routing=true`, so rearranging an SDR or modem cannot silently
-freeze or modify its executable PCM wiring.
+PCM overrides. A worker without explicit outputs is disconnected. The old
+`inherit_routing=true` flag retains layout metadata, not an audio cable.
+New modem blocks default to disconnected network, playback and HQ inputs.
 
 A modem block uses the **same typed PCM_IN/PCM_OUT descriptors** as
 any other audio processor. Multiple consumers may receive a source; neither
@@ -436,16 +410,12 @@ and a retry can restore it without restarting rrserver.
 
 **Add Rig now hot-provisions new rigs**: a committed SQLite backend definition
 gets a stable UUID, its own VFOs/room and isolated backend worker immediately.
-The server simultaneously commits a new default RX/TX/authorized-PTT chain
-to the **single server-wide** routing graph with a new organizational page.
-SrvRouting refetches the authoritative document and opens that page; the
-operator can then move, reconnect or disable individual blocks. No physical
-ALSA/Pulse sound card is automatically opened or connected, and no PTT is
-asserted by graph provisioning. If graph provisioning or backend startup fails,
-the reply includes a warning and a restart fallback; it must not claim the
-rig was activated. Existing backend-type changes and VFO topology swaps use the same
-PTT-gated in-place replacement path; no daemon restart is required for
-successful reconfiguration.
+The server provisions **12 visible rig blocks** on the existing
+server-wide routing page, but does not connect any audio pins. SrvRouting
+refetches the graph so the operator can wire the desired paths.
+No sound card is automatically opened and no PTT is asserted. Failed
+backend/provisioning operations are reported and cannot enable TX.
+
 The UI distinguishes live activation from configuration that was only saved.
 
 Backend settings are deliberately **not PCM wires**. The rig's backend
@@ -607,47 +577,16 @@ headless host does not automatically expose Bluetooth sound devices.
 
 ## Headless ALSA audio backend (initial support)
 
-For servers without a user-session PulseAudio or PipeWire daemon, use the
-GStreamer ALSA backend in the same fwdsp worker and 44.1/48 kHz server PCM
-mixer. The configuration is:
+A headless server can use the RustyAxe ALSA provider without a
+PulseAudio/PipeWire user session. Select an ALSA sound-device block in
+SrvRouting, wire its PCM pins, and Apply Routing. No rig-local ALSA
+capture or playback worker is spawned from old configuration keys.
 
-```ini
-[audio]
-device-backend=alsa
-pipeline-mode=generated
-routing.use-engine=true
-
-[rig.rig0]
-audio.capture-device=default
-audio.playback-device=default
-```
-
-The equivalent flat keys are `audio.device-backend=alsa` and
-`audio.pipeline-mode=generated`. Per-rig `audio.device-backend` may
-override the global backend. `pulse` is still the default.
-
-ALSA device selectors are ALSA PCM names such as `default`, `plughw:1,0`
-or a stable card-ID alias; they are **not** PulseAudio names such as
-`alsa_input.usb-...`. The server's generated fwdsp recipe uses
-`alsasrc`/`alsasink`, maintaining native HQ RX/TX sample boundaries and
-the existing 16 kHz codec mix. Install `gstreamer1.0-alsa` (included as an
-fwdsp Debian dependency). Check `gst-inspect-1.0 alsasrc alsasink` and
-`sudo -u rustyrig aplay -l` when diagnosing access; the service account
-also needs read/write access to the selected ALSA device, usually via
-the `audio` group or a suitable udev rule.
-
-ALSA uses exclusive hardware access for `hw:` devices. Prefer
-`plughw:` or a configured ALSA `dmix`/`dsnoop` PCM for compatible
-format/rate behavior and multiple consumers. The generated ALSA path
-initially applies to *per-rig physical fwdsp capture/playback workers*.
-The server now enumerates ALSA capture/playback PCM hints into the signed
-hardware catalog and Srv Routing audio-device list, with live refresh on
-kernel sound/USB hotplug. ALSA names are selectable in the per-rig device
-picker, but Pulse card profiles and graph-owned multichannel speaker blocks
-remain Pulse-oriented; the latter do not yet offer independent shared ALSA
-card ownership. Select audio.device-backend=alsa before using ALSA PCM names. Remote
-RTL-SDR PCM, which already enters the 16 kHz graph directly, does not need
-an ALSA capture device at all.
+Select `hw:`, `plughw:` or a stable card-ID alias according to ALSA
+availability. Exclusive `hw:` devices must be shared through the
+graph-owned sound-card block rather than opened once per rig. The
+server's service account needs permission to access the device.
+A disconnected card remains unopened.
 
 ## Pulse/PipeWire device selection
 
@@ -659,31 +598,16 @@ reports selected devices individually as `selected-device` inventory rows,
 including their direction and primary status, so more than two choices are
 no longer silently omitted from inventory.
 
-**Execution limitation:** rigs without graph-owned or shared physical endpoints
-can still use their configured per-rig capture/playback workers. Reporting an extra selected device
-does not claim the server has opened or connected it. A later executable graph
-extension must register extra server device endpoints, persist independent
-cables, and activate their fwdsp workers only when connected, as the client
-already does. Server codec fan-out is separate: the existing subscriber-aware
-PCM transport can feed multiple codec workers without being tied to the
-number of physical sound cards.
+Hardware capture and playback are driven exclusively by graph-owned
+sound-card edges. Catalog selection and historical per-rig metadata
+never open devices. Shared cards use the graph's explicit channel
+indices and gains. Invalid or disconnected workers fail closed instead
+of activating a default ALSA/Pulse device.
 
-Choose **Refresh Devices** to query the selected server's existing
-PulseAudio/PipeWire-Pulse enumeration. Right-click a capture or playback
-device block to choose a discovered name, the host default, or to inherit
-the rig's configured setting. Selected names are persisted by rig UUID.
-When a name changes, rrserver rebuilds the affected fwdsp physical worker
-with the shared generated Pulse/PipeWire recipe, without replacing its
-mixers or negotiated codec hub. The server refuses device changes during
-an active transmission. Device reload failure is reported, and rrserver
-logs the failure; restarting the server may be necessary to recover.
-
-New installations default to `audio.pipeline-mode=generated`, so no
-handwritten GStreamer strings should be necessary to connect default Pulse
-devices. Existing installations that explicitly specify
-`audio.pipeline-mode=configured` keep their custom fwdsp pipeline mode
-unless an admin picks a physical device in the patchbay. Generated physical
-audio requires `audio.routing.use-engine=true`.
+Use **Refresh Devices** to rescan the selected server's ALSA/Pulse/PipeWire
+inventory. Choose the endpoint in the sound-device block's Properties,
+connect its PCM pins, and Apply Routing. Changes while TX is active
+remain disallowed; audio wiring cannot key the transmitter.
 
 Device selection names are not a general Pulse module manager: selecting
 an endpoint does not export client-local sound devices or grant access to
@@ -1033,8 +957,9 @@ into automatically created sound-card blocks is retired. Existing saved
 SrvRouting graph device nodes and edges remain authoritative; add any
 new ALSA/Pulse physical source/sink as explicit graph devices.
 
-The non-hardware `src.pink`, `src.tone`, and `src.tone660`
-test generators remain available. Rig and network transports retain their
+Historical `src.pink`, `src.tone`, and `src.tone660` configuration
+selectors are no longer rig auto-plumbing; synthetic sources require
+an explicit graph audio route. Rig and network transports retain their
 codec/PTT permission checks independently of physical playback.
 Disconnecting all physical sink graph cables cannot open an implicit
 default speaker pipeline.
