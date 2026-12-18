@@ -3596,6 +3596,13 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
       dict_add(row, "revision", num);
       dict_add_bool(row, "saved", write);
       dict_add_bool(row, "applied", !write || runtime_ok);
+      if (audio) {
+         g_mutex_lock(&admin_graph_lease_mutex);
+         gboolean held=admin_graph_lease_live();
+         dict_add_bool(row,"lock.mine",held && admin_graph_lease.connection==client);
+         admin_graph_lease_row(row,held);
+         g_mutex_unlock(&admin_graph_lease_mutex);
+      }
       if (write && !runtime_ok)
          dict_add(row, "warning", "Routing saved, but the live PCM graph or audio devices could not be activated; inspect server routing/audio.device logs");
       /* The running graph may have transparently converted old per-rig
