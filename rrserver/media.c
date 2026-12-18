@@ -323,7 +323,7 @@ static bool server_audio_bind_fixed_dsp(rr_server_audio_host_t *host,
       if (node->type != RR_AG_PROCESSOR ||
           !g_str_has_prefix(node->id, prefix)) continue;
       const char *suffix = node->id + strlen(prefix);
-      if (!strcmp(suffix, "capture.src.16") ||
+      if (!strcmp(suffix, "capture.src.lq") ||
           !strcmp(suffix, "playback.src.hq")) continue; /* Bound to live engine FIRs. */
       /* Other executable processors need an explicit prepare, process and
        * retire adapter before publication; don't invent a live binding. */
