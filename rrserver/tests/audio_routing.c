@@ -18,6 +18,9 @@ void Log(logpriority_t priority, const char *subsys, const char *fmt, ...) {
 static void graph_parser_diagnostics_test(void) {
    rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
    char error[256]={0};
+   assert(!rr_audio_route_document_parse("",doc,error,sizeof(error)));
+   assert(strstr(error,"empty routing payload"));
+   error[0]=0;
    assert(!rr_audio_route_document_parse("[audio-routing\nversion=7\n",
                                          doc,error,sizeof(error)));
    assert(strstr(error,"keyfile syntax"));
