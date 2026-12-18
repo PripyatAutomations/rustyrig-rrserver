@@ -706,6 +706,34 @@ bool rrserver_audio_routing_apply(const char *text) {
    rr_compound_plan_free(old_ic);
    return true;
 }
+size_t rrserver_audio_routing_ic_hosts(rrserver_ic_host_info_t *out,
+                                        size_t capacity) {
+   size_t total=0;
+   g_mutex_lock(&route_lock);
+   if(active_ic_plan) {
+      const size_t nodes=rr_compound_plan_node_count(active_ic_plan);
+      for(size_t i=0;i<nodes;i++) {
+         const rr_compound_plan_node_t *node=rr_compound_plan_node(active_ic_plan,i);
+         if(!node || node->page_type==RR_COMPOUND_PAGE_GRAPH ||
+            (strcmp(node->provider,"gst-host") &&
+             strcmp(node->provider,"gr-host") &&
+             strcmp(node->provider,"lv2-host")))
+            continue;
+         if(out && total<capacity) {
+            rrserver_ic_host_info_t *host=&out[total];
+            *host=(rrserver_ic_host_info_t){0};
+            g_strlcpy(host->instance_path,node->path,sizeof(host->instance_path));
+            g_strlcpy(host->provider,node->provider,sizeof(host->provider));
+            g_strlcpy(host->definition_id,node->plugin_id,sizeof(host->definition_id));
+            host->definition_revision=node->definition_revision;
+            host->page_type=node->page_type;
+         }
+         total++;
+      }
+   }
+   g_mutex_unlock(&route_lock);
+   return total;
+}
 rrserver_audio_route_t rrserver_audio_routing_current_rig(const char *uuid) {
    g_mutex_lock(&route_lock);
    rrserver_audio_route_t current = route_doc ? rr_audio_route_document_state(route_doc, uuid) : route_default_state();
