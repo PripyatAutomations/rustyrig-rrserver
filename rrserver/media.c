@@ -252,16 +252,7 @@ typedef struct {
    gint execution_generation;
    bool execution_bound;
    unsigned hq_rate;
-   unsigned playback_channels; /* Native device output width, 2/4/6/8 */
-   unsigned playback_left_channel, playback_right_channel;
-   bool tx_native, graph_playback;
-   int capture_side;
-   char rx_endpoint[128], tx_endpoint[128];
-   char capture_device[256], playback_device[256];
-   rr_audio_host_endpoint_t *native_rx, *native_tx;
-   GMutex sink_lock;
-   int sink_fd;
-   gint64 tx_submit_warned_us;
+
 } rr_server_audio_host_t;
 /* A physical sound-card node owns ONE fwdsp playback worker and one
  * native-rate clock, regardless of how many rigs feed its speaker pins.
@@ -720,7 +711,6 @@ static bool graph_capture_start(void) {
    }
    return ok;
 }
-static void server_audio_native_hosts_poll(void);
 static void native_shared_rx_pcm(const int16_t *pcm, size_t frames, void *user) {
    shared_rx_card_t *card = user;
    shared_rx_pcm(NULL, pcm, frames * 2 * sizeof(*pcm), card);
@@ -751,7 +741,7 @@ void rrserver_media_host_audio_poll(void) {
          rr_audio_host_endpoint_drain(card->native, native_shared_rx_pcm, card, 8);
       }
    }
-   server_audio_native_hosts_poll();
+
 }
 typedef struct {
    char rig_uuid[64];
@@ -1386,7 +1376,7 @@ static void server_audio_host_free(rr_server_audio_host_t *host) {
    if (!host) {
       return;
    }
-    /* Stop producers before downstream sinks: RX HQ -> RX 16k ->
+   /* Stop producers before downstream sinks: RX HQ -> RX 16k ->
     * serial mixer and TX HQ. Each engine joins its callbacks on free. */
    if (host->rx_hq) {
       rr_audio_engine_free(host->rx_hq);
@@ -1403,13 +1393,7 @@ static void server_audio_host_free(rr_server_audio_host_t *host) {
    if (host->tx_hq) {
       rr_audio_engine_free(host->tx_hq);
    }
-   if (host->sink_fd >= 0) {
-      close(host->sink_fd);
-   }
-   rr_audio_host_endpoint_close(host->native_rx);
-   rr_audio_host_endpoint_close(host->native_tx);
    rr_audio_graph_rate_transition_free(host->execution_graph);
-   g_mutex_clear(&host->sink_lock);
    g_free(host);
 }
 /* Caller owns server_audio_lock through submission. Detach waits for that
@@ -1427,11 +1411,7 @@ static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *rad
       host = g_new0(rr_server_audio_host_t, 1);
       host->radio = radio;
       host->hq_rate = server_audio_rate(radio);
-      host->playback_channels = 2;
-      host->playback_left_channel = 0;
-      host->playback_right_channel = 1;
-      host->sink_fd = -1;
-      g_mutex_init(&host->sink_lock);
+
       host->engine = rr_audio_engine_new(server_audio_render, host);
       rr_audio_engine_set_pre_gain_tap(host->engine, server_audio_tone_tap, host);
       host->transport_mix = rr_audio_engine_new(server_audio_transport_output, host);
@@ -1457,32 +1437,6 @@ static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *rad
       }
    }
    return host;
-}
-/* Physical capture is copied from RustyAxe's bounded worker queue onto
- * this core tick. Holding the host lock also guards rig hot-removal. */
-static void server_native_host_pcm(const int16_t *pcm, size_t frames, void *userdata) {
-   rr_server_audio_host_t *host = userdata;
-   if (!host || !host->radio || !host->rx_hq || !pcm || !frames ||
-       !host->execution_bound || !host->execution_route.capture_to_rx) {
-      return;
-   }
-   server_audio_sync_rx_gains(host);
-   rr_audio_engine_push_pcm(host->rx_hq, "soundcard.rx", pcm, frames);
-}
-static void server_audio_native_hosts_poll(void) {
-   g_mutex_lock(&server_audio_lock);
-   if (server_audio_hosts && !g_atomic_int_get(&server_audio_stopping)) {
-      GHashTableIter iter;
-      gpointer value;
-      g_hash_table_iter_init(&iter, server_audio_hosts);
-      while (g_hash_table_iter_next(&iter, NULL, &value)) {
-         rr_server_audio_host_t *host = value;
-         if (host->native_rx) {
-            rr_audio_host_endpoint_drain(host->native_rx, server_native_host_pcm, host, 8);
-         }
-      }
-   }
-   g_mutex_unlock(&server_audio_lock);
 }
 /* Worker fd5 is an ordinary graph PCM producer. It may feed the
  * subscribed network transport only when an administrator connected that
@@ -1521,7 +1475,7 @@ static void server_audio_modem_source(const char *name, const char *rig_alias, c
       if (to_network && host->transport_mix && rr_audio_engine_add_stream(host->transport_mix, source)) {
          rr_audio_engine_push(host->transport_mix, source, pcm, bytes / sizeof(int16_t));
       }
-      native_sink = to_playback && host->tx_native;
+      native_sink = to_playback && host->execution_route.playback_to_device;
        /* Normal 16k PCM producer -> HQ playback engine. Its existing
        * per-producer FIR converts once and its HQ device is the only sink.
        * Never write unconverted 16k samples to a native-rate fwdsp input. */
@@ -1583,7 +1537,7 @@ void rrserver_media_audio_script_source(const char *id, const char *rig_alias, c
       if (network && host->transport_mix && server_audio_stream_format_ready(host->transport_mix, id, &format)) {
          rr_audio_engine_push_pcm(host->transport_mix, id, pcm, frames);
       }
-      if (playback && host->tx_hq && host->tx_native && server_audio_stream_format_ready(host->tx_hq, id, &format)) {
+      if (playback && host->tx_hq && host->execution_route.playback_to_device && server_audio_stream_format_ready(host->tx_hq, id, &format)) {
          rr_audio_engine_push_pcm(host->tx_hq, id, pcm, frames);
       }
     }
@@ -1743,7 +1697,7 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
    if (play && server_audio_use_engine) {
       g_mutex_lock(&server_audio_lock);
       rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
-      if (host && host->execution_bound && host->tx_native &&
+      if (host && host->execution_bound &&
           host->execution_route.playback_to_device && host->tx_hq) {
          sent = rr_audio_engine_push(host->tx_hq, "rig.tx.16",
                                      samples, len / sizeof(int16_t));
@@ -1807,27 +1761,8 @@ static bool start_rig_audio(rr_server_rig_t *radio, void *user) {
       host = server_audio_host_get_locked(radio);
    if ((capture_wired || playback_wired) && !host)
       ready = false;
-   if (host) {
-      /* Only graph cards open physical hardware. Never reuse a stale
-       * microphone, speaker FD or synthetic fwdsp generator. */
-      host->tx_native = playback_wired;
-      host->graph_playback = playback_wired;
-      host->rx_endpoint[0] = 0;
-      host->tx_endpoint[0] = 0;
-      host->capture_device[0] = 0;
-      host->playback_device[0] = 0;
-      host->capture_side = -1;
-      g_mutex_lock(&host->sink_lock);
-      if (host->sink_fd >= 0)
-         close(host->sink_fd);
-      host->sink_fd = -1;
-      host->playback_channels = 2;
-      host->playback_left_channel = 0;
-      host->playback_right_channel = 1;
-      g_mutex_unlock(&host->sink_lock);
-      if (host->tx_hq)
-         rr_audio_engine_set_idle_output(host->tx_hq, !playback_wired);
-   }
+   if (host && host->tx_hq)
+      rr_audio_engine_set_idle_output(host->tx_hq, !playback_wired);
    g_mutex_unlock(&server_audio_lock);
    Log(ready ? LOG_INFO : LOG_WARN, "audio.device",
        "Rig %s PCM: RX=%s, TX=%s (physical endpoints require graph cables)",
