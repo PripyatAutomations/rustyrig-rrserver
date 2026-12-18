@@ -231,6 +231,40 @@ static char *server_ic_gst_pipeline(const rr_compound_catalog_t *catalog,
       edges[i]=(rr_pipeline_graph_edge_t){.source=(unsigned)from,
                                            .target=(unsigned)to};
    }
+   /* The external A/B trunk ports must terminate at the actual first
+    * and last elements. Otherwise a pipeline could start successfully
+    * while silently ignoring its public IC pins. */
+   unsigned indegree[128]={0},outdegree[128]={0};
+   for(size_t i=0;i<wires;i++) {
+      indegree[edges[i].target]++;
+      outdegree[edges[i].source]++;
+   }
+   size_t first=count,last=count;
+   for(size_t i=0;i<count;i++) {
+      if(!indegree[i]) {
+         if(first!=count) return NULL;
+         first=i;
+      }
+      if(!outdegree[i]) {
+         if(last!=count) return NULL;
+         last=i;
+      }
+   }
+   if(first==count || last==count ||
+      rr_compound_graph_binding_count(graph)!=2) return NULL;
+   gboolean input_bound=FALSE,output_bound=FALSE;
+   for(size_t i=0;i<rr_compound_graph_binding_count(graph);i++) {
+      rr_compound_binding_view_t binding={0};
+      if(!rr_compound_graph_binding_at(graph,i,&binding)) return NULL;
+      if(!strcmp(binding.external_id,input.id) && !binding.output &&
+         !strcmp(binding.node_id,nodes[first].instance_id))
+         input_bound=TRUE;
+      else if(!strcmp(binding.external_id,output.id) && binding.output &&
+         !strcmp(binding.node_id,nodes[last].instance_id))
+         output_bound=TRUE;
+      else return NULL;
+   }
+   if(!input_bound || !output_bound) return NULL;
    rr_pipeline_graph_recipe_t recipe={
       .elements=elements,.element_count=count,.edges=edges,.edge_count=wires
    };
