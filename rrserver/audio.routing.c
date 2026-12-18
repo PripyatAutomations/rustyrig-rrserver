@@ -869,6 +869,51 @@ bool rrserver_audio_routing_has_physical_cards(void) {
    g_mutex_unlock(&route_lock);
    return present;
 }
+bool rrserver_audio_routing_capture_edge_live(const char *uuid, const char *device,
+                                               unsigned source_channel, unsigned target_channel,
+                                               unsigned gain_percent) {
+   if (!uuid || !*uuid || !device || !*device)
+      return false;
+   bool found = false;
+   g_mutex_lock(&route_lock);
+   for (unsigned i = 0; route_doc && i < route_doc->capture_edge_count; i++) {
+      const rr_audio_route_capture_edge_t *edge = &route_doc->capture_edges[i];
+      if (edge->capture_index >= route_doc->capture_count)
+         continue;
+      const rr_audio_route_capture_node_t *card = &route_doc->captures[edge->capture_index];
+      if (!g_ascii_strcasecmp(edge->rig_uuid, uuid) &&
+          !strcmp(card->name, device) && edge->source_channel == source_channel &&
+          edge->target_channel == target_channel && edge->gain_percent == gain_percent) {
+         found = true;
+         break;
+      }
+   }
+   g_mutex_unlock(&route_lock);
+   return found;
+}
+bool rrserver_audio_routing_sink_edge_live(const char *uuid, const char *device,
+                                            unsigned source_channel, unsigned sink_channel,
+                                            unsigned gain_percent) {
+   if (!uuid || !*uuid || !device || !*device)
+      return false;
+   bool found = false;
+   g_mutex_lock(&route_lock);
+   for (unsigned i = 0; route_doc && i < route_doc->sink_edge_count; i++) {
+      const rr_audio_route_sink_edge_t *edge = &route_doc->sink_edges[i];
+      if (edge->sink_index >= route_doc->sink_count)
+         continue;
+      const rr_audio_route_sink_node_t *card = &route_doc->sinks[edge->sink_index];
+      if (!g_ascii_strcasecmp(edge->rig_uuid, uuid) &&
+          !strcmp(card->name, device) && edge->source_channel == source_channel &&
+          edge->sink_channel == sink_channel && edge->gain_percent == gain_percent) {
+         found = true;
+         break;
+      }
+   }
+   g_mutex_unlock(&route_lock);
+   return found;
+}
+
 bool rrserver_audio_routing_sink_snapshot(rr_audio_route_document_t *out) {
    if (!out) {
       return false;
