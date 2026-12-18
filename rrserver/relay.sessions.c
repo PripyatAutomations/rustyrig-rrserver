@@ -815,6 +815,12 @@ void rr_relay_execute(const char *origin, const char *id, const char *username, 
    bool files = !strcmp(dict_get(d, "msg.type", ""), "file");
    bool sdr = !strcmp(dict_get(d, "msg.type", ""), "sdr") && rr_relay_permitted_message(d) && !strcmp(dict_get(d, "sdr.owner", ""), rrserver_links_node());
    bool administration = !strcmp(dict_get(d, "msg.type", ""), "talk") && !strcmp(dict_get(d, "talk.cmd", ""), "admin");
+   if (administration)
+      Log(LOG_INFO, "relay.admin",
+          "Execute remote admin action=%s on-node=%s from-origin=%s user=%s session-present=%s",
+          dict_get(d, "talk.action", "admin"), rrserver_links_node(),
+          origin ? origin : "(unknown)", username ? username : "(unknown)",
+          r ? "yes" : "no");
    /* Authentication of the originating link is not an authorization grant. Remote subjects need explicit resource grants on the owning server;
     * they must never be mapped to a local login merely to get a UID. */
    bool scoped = false;
