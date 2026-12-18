@@ -174,6 +174,22 @@ typedef struct {
    char definition[160];
    uint64_t revision;
 } server_ic_running_t;
+/* fwdsp has a short flat processor namespace. Preserve human-readable
+ * IDs for ordinary ic.N instances; encode nested instance paths with a
+ * stable digest, never truncate (which could alias unrelated workers). */
+static void server_ic_processor_name(const char *path,char out[80]) {
+   gboolean plain=path && *path && strlen(path)<59;
+   for(const unsigned char *p=(const unsigned char *)path;plain && *p;p++)
+      if(!g_ascii_isalnum(*p) && *p!='_' && *p!='-' && *p!='.')
+         plain=FALSE;
+   if(plain) g_snprintf(out,80,"proc.%s",path);
+   else {
+      gchar *digest=g_compute_checksum_for_string(G_CHECKSUM_SHA256,
+         path?path:"",path?-1:0);
+      g_snprintf(out,80,"proc.ic_%.*s",32,digest?digest:"00000000");
+      g_free(digest);
+   }
+}
 static void server_ic_output_discard(const char *name,const void *pcm,
                                     size_t bytes,void *unused) {
    (void)name;(void)pcm;(void)bytes;(void)unused;
@@ -318,7 +334,7 @@ static gboolean server_ic_reconcile(gpointer unused) {
       const server_ic_running_t *running=value;
       gboolean keep=FALSE,alive=FALSE;
       char worker_name[80];
-      g_snprintf(worker_name,sizeof(worker_name),"proc.%s",name);
+      server_ic_processor_name(name,worker_name);
       for(size_t j=0;j<live_count;j++)
          if(!strcmp(live[j].name,worker_name)) alive=TRUE;
       for(size_t j=0;j<count;j++)
@@ -327,8 +343,8 @@ static gboolean server_ic_reconcile(gpointer unused) {
             desired[j].definition_revision==running->revision &&
             !strcmp(desired[j].provider,"gst-host")) keep=TRUE;
       if(!keep || !alive) {
-         char worker[72];
-         g_snprintf(worker,sizeof(worker),"proc.%s",name);
+         char worker[80];
+         server_ic_processor_name(name,worker);
          (void)fwdsp_processor_stop(worker);
          g_hash_table_iter_remove(&it);
          Log(LOG_INFO,"ic.worker","Retired IC processor %s",name);
@@ -339,12 +355,6 @@ static gboolean server_ic_reconcile(gpointer unused) {
       if(strcmp(host->provider,"gst-host") ||
          g_hash_table_contains(server_ic_workers,host->instance_path))
          continue;
-      if(strlen(host->instance_path)+strlen("proc.")>=64 ||
-         strchr(host->instance_path,'/')) {
-         Log(LOG_WARN,"ic.worker","IC worker path cannot be represented by fwdsp: %s",
-             host->instance_path);
-         continue;
-      }
       char reason[256]={0};
       unsigned rate=0;
       char *pipeline=catalog?server_ic_gst_pipeline(catalog,
@@ -355,8 +365,8 @@ static gboolean server_ic_reconcile(gpointer unused) {
              "requires one PCM input/output and a connected linear GStreamer chain");
          continue;
       }
-      char worker[72];
-      g_snprintf(worker,sizeof(worker),"proc.%s",host->instance_path);
+      char worker[80];
+      server_ic_processor_name(host->instance_path,worker);
       gboolean started=rate==16000?
          fwdsp_processor_start(worker,pipeline,
                               server_ic_output_discard,NULL):
@@ -409,8 +419,8 @@ static void server_ic_shutdown(void) {
       gpointer key,value;
       g_hash_table_iter_init(&it,server_ic_workers);
       while(g_hash_table_iter_next(&it,&key,&value)) {
-         char worker[72];
-         g_snprintf(worker,sizeof(worker),"proc.%s",(const char *)key);
+         char worker[80];
+         server_ic_processor_name((const char *)key,worker);
          (void)fwdsp_processor_stop(worker);
       }
       g_hash_table_destroy(server_ic_workers);
