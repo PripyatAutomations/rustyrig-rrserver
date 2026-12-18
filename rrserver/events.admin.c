@@ -3365,6 +3365,18 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
    if (write) {
       const char *data = dict_get(request, "talk.data", "");
       const char *expect = dict_get(request, "talk.target", "");
+      if (audio) {
+         GKeyFile *header = g_key_file_new();
+         gint schema = -1;
+         if (g_key_file_load_from_data(header, data, -1, G_KEY_FILE_NONE, NULL))
+            schema = g_key_file_get_integer(header, "audio-routing", "version", NULL);
+         char *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, data, -1);
+         Log(LOG_INFO, "routing",
+             "SrvRouting PUT payload: actor=%s expected-revision=%s schema=%d bytes=%zu sha256=%s",
+             client->chatname, expect, schema, strlen(data), digest ? digest : "(unavailable)");
+         g_free(digest);
+         g_key_file_unref(header);
+      }
       char *end = NULL;
       errno = 0;
       gint64 requested = g_ascii_strtoll(expect, &end, 10);
