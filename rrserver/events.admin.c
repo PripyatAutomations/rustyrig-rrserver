@@ -1308,9 +1308,30 @@ static void admin_graph_lock(rrconn_t *client,const char *action) {
    const gboolean acquire=!strcmp(action,"audio-routing-lock-acquire");
    const gboolean renew=!strcmp(action,"audio-routing-lock-renew");
    const gboolean release=!strcmp(action,"audio-routing-lock-release");
-   if ((acquire||renew||release) &&
-       !admin_actor_has_priv(client,"owner|superadmin")) {
-      admin_routing_failed(client,true,"Only owner or superadmin may lock Server Routing");
+   /* Always return a structured lease status, including a permission
+    * denial. A relayed caller must not be stranded at "Requesting edit
+    * lease" just because the destination declined authorization. */
+   const gboolean authorized=admin_actor_has_priv(client,"owner|superadmin");
+   Log(LOG_INFO,"routing",
+       "Server graph lease request: action=%s actor=%s relayed=%d authorized=%d",
+       action,client->chatname,rr_relay_remote_for(client)!=NULL,authorized);
+   if ((acquire||renew||release) && !authorized) {
+      dict *denied=dict_new();
+      g_mutex_lock(&admin_graph_lease_mutex);
+      gboolean existing=admin_graph_lease_live();
+      if (denied) {
+         dict_add(denied,"result","denied");
+         dict_add(denied,"reason","Destination requires an explicit owner or superadmin site grant");
+         dict_add_bool(denied,"lock.mine",FALSE);
+         admin_graph_lease_row(denied,existing);
+      }
+      g_mutex_unlock(&admin_graph_lease_mutex);
+      Log(LOG_WARN,"routing","Server graph lease denied: actor=%s relayed=%d",
+          client->chatname,rr_relay_remote_for(client)!=NULL);
+      if (denied) {
+         rrserver_admin_send(client,"audio-routing-lock","status",denied);
+         dict_free(denied);
+      }
       return;
    }
    g_mutex_lock(&admin_graph_lease_mutex);
