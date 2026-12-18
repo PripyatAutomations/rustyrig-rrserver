@@ -1340,6 +1340,10 @@ static void admin_graph_lock(rrconn_t *client,const char *action) {
       admin_graph_lease_row(row,held);
    }
    g_mutex_unlock(&admin_graph_lease_mutex);
+   Log(LOG_INFO,"routing",
+       "Server graph lease %s: actor=%s relayed=%d held=%d mine=%d",
+       result,client->chatname,rr_relay_remote_for(client)!=NULL,
+       held,own && held);
    if (row) {rrserver_admin_send(client,"audio-routing-lock","status",row);dict_free(row);}
 }
 
