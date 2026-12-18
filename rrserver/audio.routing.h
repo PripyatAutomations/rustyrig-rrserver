@@ -45,10 +45,10 @@ bool rrserver_audio_routing_has_physical_cards(void);
 /* Revalidate the exact physical cable against the ACTIVE revision. Device
  * workers must never deliver PCM through a stale edge after Apply Routing. */
 bool rrserver_audio_routing_capture_edge_live(const char *uuid, const char *device,
-                                               unsigned source_channel, unsigned target_channel,
+                                               unsigned rate_hz, unsigned channels, unsigned source_channel, unsigned target_channel,
                                                unsigned gain_percent);
 bool rrserver_audio_routing_sink_edge_live(const char *uuid, const char *device,
-                                            unsigned source_channel, unsigned sink_channel,
+                                            unsigned rate_hz, unsigned channels, unsigned source_channel, unsigned sink_channel,
                                             unsigned gain_percent);
 /* Read-only, bounded PCM topology for one physical rig's current server
  * routing policy (including inherited defaults). The caller validates the
