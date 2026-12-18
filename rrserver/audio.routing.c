@@ -725,8 +725,10 @@ bool rrserver_audio_routing_plan_modem(const char *uuid, const char *name, rr_au
    if (!out || !uuid || !name) {
       return false;
    }
+   /* The modem matrix consumes the same explicitly wired physical I/O
+    * state as the rig's PCM executor, never stale rig-local defaults. */
+   rrserver_audio_route_t state = rrserver_audio_routing_current_rig(uuid);
    g_mutex_lock(&route_lock);
-   rrserver_audio_route_t state = route_doc ? rr_audio_route_document_state(route_doc, uuid) : route_default_state();
    if (route_doc) {
       rr_audio_route_document_modem_state(route_doc, uuid, name, &state.aux_to_transport, &state.aux_to_playback);
    }
@@ -920,10 +922,7 @@ bool rrserver_audio_routing_graph_snapshot_rig(const char *rig_uuid, rr_audio_gr
    if (!rig_uuid || !*rig_uuid || strlen(rig_uuid) >= 64 || !out) {
       return false;
    }
-   rr_audio_route_state_t state;
-   g_mutex_lock(&route_lock);
-   state = route_doc ? rr_audio_route_document_state(route_doc, rig_uuid) : route_default_state();
-   g_mutex_unlock(&route_lock);
+   rr_audio_route_state_t state = rrserver_audio_routing_current_rig(rig_uuid);
    rr_audio_graph_t *graph = rr_audio_route_fabric_create(&state);
    if (!graph) {
       return false;
