@@ -1557,7 +1557,10 @@ void rrserver_media_rx_pcm(rr_server_rig_t *radio, const void *samples, size_t l
       return;
    }
    rrserver_audio_route_t route = rrserver_audio_routing_current_rig(rr_server_rig_id(radio));
-   if (!route.capture_to_rx) {
+   /* Physical capture edges never license a second, invisible bridge or
+    * legacy fwdsp input. Only this backend's saved PCM cable may feed RX. */
+   if (!route.capture_to_rx ||
+       !rrserver_audio_routing_backend_rx_connected(rr_server_rig_id(radio))) {
       g_mutex_unlock(&server_audio_lock);
       return;
    }
