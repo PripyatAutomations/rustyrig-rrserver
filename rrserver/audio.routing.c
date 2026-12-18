@@ -1233,24 +1233,15 @@ bool rrserver_audio_routing_import_save(const char *snapshot) {
    return false;
 #endif
 }
-rrserver_audio_load_result_t rrserver_audio_routing_load(bool automatic) {
-   /* First boot uses the configured auto-plumb policy. Do not persist
-    * generated defaults: a human edit becomes authoritative only on Save. */
+rrserver_audio_load_result_t rrserver_audio_routing_load(void) {
+   /* First boot is silent. Only an explicitly saved graph contains audio
+    * cables; no config switch may generate microphone, TX or codec routes. */
    const char *defaults = rr_audio_route_default();
    rr_audio_route_document_t *initial = g_new0(rr_audio_route_document_t, 1);
    if (!rr_audio_route_document_parse(defaults, initial, NULL, 0)) {
       Log(LOG_CRIT,"routing","Builtin default SrvRouting graph failed to parse; audio routing unavailable");
       g_free(initial);
       return RR_SRV_AUDIO_ROUTE_INVALID;
-   }
-   if (!automatic) {
-      initial->defaults.remote_rx = false;
-      initial->defaults.serial_rx = false;
-      initial->defaults.capture_to_rx = false;
-      initial->defaults.tx_playback = false;
-      initial->defaults.talkback_to_codec = false;
-      initial->defaults.talkback_to_serial = false;
-      initial->defaults.capture_monitor = false;
    }
    char *snapshot = rr_audio_route_document_format(initial);
    g_free(initial);
@@ -1387,7 +1378,7 @@ rrserver_audio_load_result_t rrserver_audio_routing_load(bool automatic) {
    }
    sqlite3_finalize(statement);
    if (result == RR_SRV_AUDIO_ROUTE_DEFAULT)
-      Log(LOG_INFO,"routing","SrvRouting initialized with default graph (auto-plumb=%s)",automatic ? "enabled" : "disabled");
+      Log(LOG_INFO,"routing","SrvRouting initialized with disconnected default graph (no auto-plumbing)");
    else if (result == RR_SRV_AUDIO_ROUTE_SAVED)
       Log(LOG_INFO,"routing","SrvRouting saved graph applied successfully");
    return result;
