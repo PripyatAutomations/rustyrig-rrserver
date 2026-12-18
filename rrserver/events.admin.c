@@ -1222,7 +1222,7 @@ static void admin_routing_failed(rrconn_t *client, bool audio, const char *reaso
  * A connection's session UUID is an opaque display identifier, not a token. */
 typedef struct {
    rrconn_t *connection;
-   char *uuid, *username, *host;
+   char *uuid, *username, *host, *fingerprint;
    gint64 expires_us;
 } admin_graph_lease_t;
 static GMutex admin_graph_lease_mutex;
@@ -1232,14 +1232,32 @@ static void admin_graph_lease_clear(void) {
    g_clear_pointer(&admin_graph_lease.uuid,g_free);
    g_clear_pointer(&admin_graph_lease.username,g_free);
    g_clear_pointer(&admin_graph_lease.host,g_free);
+   g_clear_pointer(&admin_graph_lease.fingerprint,g_free);
    admin_graph_lease.connection=NULL;
    admin_graph_lease.expires_us=0;
 }
 static gboolean admin_graph_lease_live(void) {
-   if (admin_graph_lease.connection &&
-       admin_graph_lease.expires_us<=g_get_monotonic_time())
+   if (!admin_graph_lease.connection) return FALSE;
+   if (admin_graph_lease.expires_us<=g_get_monotonic_time()) {
       admin_graph_lease_clear();
-   return admin_graph_lease.connection!=NULL;
+      return FALSE;
+   }
+   /* Do not dereference a stale rrconn. First locate its address in the
+    * active session list, then verify the authentication fingerprint:
+    * malloc can reuse addresses immediately following disconnect. */
+   gboolean active=FALSE;
+   for (rrconn_t *session=http_client_list;session;session=session->next) {
+      if (session!=admin_graph_lease.connection) continue;
+      if (session->is_ws && session->authenticated) {
+         char *fingerprint=admin_session_id(session);
+         active=fingerprint &&
+                !g_strcmp0(fingerprint,admin_graph_lease.fingerprint);
+         g_free(fingerprint);
+      }
+      break;
+   }
+   if (!active) admin_graph_lease_clear();
+   return active;
 }
 static gboolean admin_graph_lease_owned(rrconn_t *client) {
    gboolean owned;
@@ -1282,6 +1300,7 @@ static void admin_graph_lock(rrconn_t *client,const char *action) {
       admin_graph_lease.connection=client;
       admin_graph_lease.uuid=g_uuid_string_random();
       admin_graph_lease.username=g_strdup(client->chatname);
+      admin_graph_lease.fingerprint=admin_session_id(client);
       admin_graph_lease.host=g_strdup(cfg_get("station.name")?cfg_get("station.name"):"Local");
       admin_graph_lease.expires_us=g_get_monotonic_time()+ADMIN_GRAPH_LEASE_US;
       held=TRUE;own=TRUE;result="acquired";
