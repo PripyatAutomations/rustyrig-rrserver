@@ -118,8 +118,8 @@ bool rrserver_audio_routing_key_edges(const char *uuid, gint64 now_us,
 bool rrserver_audio_routing_tone_status(const char *id, gint64 now_us, bool *valid, bool *detected);
 void rrserver_audio_routing_tone_reset(const char *rig_uuid);
 const void *rrserver_audio_routing_process(const void *pcm, size_t bytes, unsigned gain_percent);
-/* Missing row => configured initial routing; saved row always overrides it.
+/* Missing row => disconnected initial routing; saved row always overrides it.
  * INVALID and DB_ERROR are reported, not silently treated as defaults. */
 typedef enum { RR_SRV_AUDIO_ROUTE_DEFAULT, RR_SRV_AUDIO_ROUTE_SAVED, RR_SRV_AUDIO_ROUTE_INVALID, RR_SRV_AUDIO_ROUTE_DB_ERROR } rrserver_audio_load_result_t;
-rrserver_audio_load_result_t rrserver_audio_routing_load(bool automatic);
+rrserver_audio_load_result_t rrserver_audio_routing_load(void);
 #endif
