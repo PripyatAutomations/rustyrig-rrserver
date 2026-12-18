@@ -1215,6 +1215,90 @@ static void handle_script_admin(rrconn_t *client, dict *request, const char *act
 
 #ifdef USE_SQLITE
 static void admin_routing_config(rrconn_t *client, dict *request, const char *action);
+/* A server graph has one editor at a time, regardless of which routed
+ * transport carried the request. Never trust client-supplied lock ownership.
+ * Leases expire even if a disconnected connection remains on the client list.
+ * A connection's session UUID is an opaque display identifier, not a token. */
+typedef struct {
+   rrconn_t *connection;
+   char *uuid, *username, *host;
+   gint64 expires_us;
+} admin_graph_lease_t;
+static GMutex admin_graph_lease_mutex;
+static admin_graph_lease_t admin_graph_lease;
+#define ADMIN_GRAPH_LEASE_US (90 * G_USEC_PER_SEC)
+static void admin_graph_lease_clear(void) {
+   g_clear_pointer(&admin_graph_lease.uuid,g_free);
+   g_clear_pointer(&admin_graph_lease.username,g_free);
+   g_clear_pointer(&admin_graph_lease.host,g_free);
+   admin_graph_lease.connection=NULL;
+   admin_graph_lease.expires_us=0;
+}
+static gboolean admin_graph_lease_live(void) {
+   if (admin_graph_lease.connection &&
+       admin_graph_lease.expires_us<=g_get_monotonic_time())
+      admin_graph_lease_clear();
+   return admin_graph_lease.connection!=NULL;
+}
+static gboolean admin_graph_lease_owned(rrconn_t *client) {
+   gboolean owned;
+   g_mutex_lock(&admin_graph_lease_mutex);
+   owned=admin_graph_lease_live() && admin_graph_lease.connection==client;
+   g_mutex_unlock(&admin_graph_lease_mutex);
+   return owned;
+}
+static void admin_graph_lease_row(dict *row, gboolean held) {
+   dict_add_bool(row,"lock.held",held);
+   dict_add(row,"lock.username",held?admin_graph_lease.username:"");
+   dict_add(row,"lock.session_uuid",held?admin_graph_lease.uuid:"");
+   dict_add(row,"lock.server",held?admin_graph_lease.host:"");
+   if (held) {
+      char seconds[32];
+      g_snprintf(seconds,sizeof(seconds),"%" G_GINT64_FORMAT,
+                 MAX(0,(admin_graph_lease.expires_us-g_get_monotonic_time())/G_USEC_PER_SEC));
+      dict_add(row,"lock.expires_in",seconds);
+   }
+}
+/* status, acquire, renew, release: a lease is never acquired as a side
+ * effect of a read or an attempted graph modification. */
+static void admin_graph_lock(rrconn_t *client,const char *action) {
+   const gboolean acquire=!strcmp(action,"audio-routing-lock-acquire");
+   const gboolean renew=!strcmp(action,"audio-routing-lock-renew");
+   const gboolean release=!strcmp(action,"audio-routing-lock-release");
+   if ((acquire||renew||release) &&
+       !admin_actor_has_priv(client,"owner|superadmin")) {
+      admin_routing_failed(client,true,"Only owner or superadmin may lock Server Routing");
+      return;
+   }
+   g_mutex_lock(&admin_graph_lease_mutex);
+   gboolean held=admin_graph_lease_live();
+   gboolean own=held && admin_graph_lease.connection==client;
+   const char *result="status";
+   if (release) {
+      if (own) {admin_graph_lease_clear();held=FALSE;result="released";}
+      else result="not-owner";
+   } else if (acquire && !held) {
+      admin_graph_lease.connection=client;
+      admin_graph_lease.uuid=g_uuid_string_random();
+      admin_graph_lease.username=g_strdup(client->chatname);
+      admin_graph_lease.host=g_strdup(cfg_get("station.name")?cfg_get("station.name"):"Local");
+      admin_graph_lease.expires_us=g_get_monotonic_time()+ADMIN_GRAPH_LEASE_US;
+      held=TRUE;own=TRUE;result="acquired";
+   } else if ((acquire||renew) && own) {
+      admin_graph_lease.expires_us=g_get_monotonic_time()+ADMIN_GRAPH_LEASE_US;
+      result="renewed";
+   } else if (acquire) result="busy";
+   else if (renew) result="not-owner";
+   dict *row=dict_new();
+   if (row) {
+      dict_add(row,"result",result);
+      dict_add_bool(row,"lock.mine",own && held);
+      admin_graph_lease_row(row,held);
+   }
+   g_mutex_unlock(&admin_graph_lease_mutex);
+   if (row) {rrserver_admin_send(client,"audio-routing-lock","status",row);dict_free(row);}
+}
+
 /* Rig backend configuration is declarative. New instances and changed
  * hardware parameters are constructed at next rrserver restart, never in
  * the middle of a live PTT/CAT transaction. */
@@ -2408,6 +2492,14 @@ static void admin_access_requests(rrconn_t *client, dict *request) {
       admin_graph_property(client, request, !strcmp(action,"audio-routing-property-put") ? 1 : !strcmp(action,"audio-routing-property-list") ? 2 : 0);
       return;
    }
+   if (g_str_has_prefix(action,"audio-routing-lock-")) {
+      if (!strcmp(action,"audio-routing-lock-status") ||
+          !strcmp(action,"audio-routing-lock-acquire") ||
+          !strcmp(action,"audio-routing-lock-renew") ||
+          !strcmp(action,"audio-routing-lock-release"))
+         admin_graph_lock(client,action);
+      return;
+   }
    if (!strcmp(action, "routing-get") || !strcmp(action, "routing-put") || !strcmp(action, "audio-routing-get") || !strcmp(action, "audio-routing-put")) {
       admin_routing_config(client, request, action);
       return;
@@ -3319,6 +3411,11 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
    const gboolean editable = admin_actor_has_priv(client, "owner|superadmin");
    if (write && !editable) {
       admin_routing_failed(client, audio, "Only owner or superadmin may edit Server Routing");
+      return;
+   }
+   if (write && audio && !admin_graph_lease_owned(client)) {
+      admin_routing_failed(client,true,
+         "Server graph is locked: acquire its exclusive editing lease before applying changes");
       return;
    }
    const gboolean dynamic_config = cfg_get_bool("core.dynamic-config", true);
@@ -4624,7 +4721,8 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
     * inventory are available to authenticated viewers; writes and legacy
     * control graphs enforce their own role checks in admin_routing_config.
     * The dispatcher owns the request and frees it exactly once. */
-   if (!strncmp(action, "access-request-", 15) || !strcmp(action, "routing-get") || !strcmp(action, "routing-put") || !strcmp(action, "audio-routing-get") ||
+   if (!strncmp(action, "access-request-", 15) ||
+       g_str_has_prefix(action,"audio-routing-lock-") || !strcmp(action, "routing-get") || !strcmp(action, "routing-put") || !strcmp(action, "audio-routing-get") ||
        !strcmp(action, "audio-routing-put") || !strcmp(action, "audio-routing-property-get") || !strcmp(action, "audio-routing-property-put") || !strcmp(action, "audio-routing-property-list") || !strcmp(action, "pipeline-inventory") ||
        !strcmp(action, "rig-backend-stage") || !strcmp(action, "rig-backend-probe")) {
       admin_access_requests(client, request);
