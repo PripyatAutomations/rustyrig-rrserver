@@ -870,7 +870,7 @@ bool rrserver_audio_routing_has_physical_cards(void) {
    return present;
 }
 bool rrserver_audio_routing_capture_edge_live(const char *uuid, const char *device,
-                                               unsigned source_channel, unsigned target_channel,
+                                               unsigned rate_hz, unsigned channels, unsigned source_channel, unsigned target_channel,
                                                unsigned gain_percent) {
    if (!uuid || !*uuid || !device || !*device)
       return false;
@@ -882,7 +882,8 @@ bool rrserver_audio_routing_capture_edge_live(const char *uuid, const char *devi
          continue;
       const rr_audio_route_capture_node_t *card = &route_doc->captures[edge->capture_index];
       if (!g_ascii_strcasecmp(edge->rig_uuid, uuid) &&
-          !strcmp(card->name, device) && edge->source_channel == source_channel &&
+          !strcmp(card->name, device) && card->sample_rate_hz == rate_hz &&
+          card->channels == channels && edge->source_channel == source_channel &&
           edge->target_channel == target_channel && edge->gain_percent == gain_percent) {
          found = true;
          break;
@@ -892,7 +893,7 @@ bool rrserver_audio_routing_capture_edge_live(const char *uuid, const char *devi
    return found;
 }
 bool rrserver_audio_routing_sink_edge_live(const char *uuid, const char *device,
-                                            unsigned source_channel, unsigned sink_channel,
+                                            unsigned rate_hz, unsigned channels, unsigned source_channel, unsigned sink_channel,
                                             unsigned gain_percent) {
    if (!uuid || !*uuid || !device || !*device)
       return false;
@@ -904,7 +905,8 @@ bool rrserver_audio_routing_sink_edge_live(const char *uuid, const char *device,
          continue;
       const rr_audio_route_sink_node_t *card = &route_doc->sinks[edge->sink_index];
       if (!g_ascii_strcasecmp(edge->rig_uuid, uuid) &&
-          !strcmp(card->name, device) && edge->source_channel == source_channel &&
+          !strcmp(card->name, device) && card->sample_rate_hz == rate_hz &&
+          card->channels == channels && edge->source_channel == source_channel &&
           edge->sink_channel == sink_channel && edge->gain_percent == gain_percent) {
          found = true;
          break;
