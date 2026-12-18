@@ -374,9 +374,15 @@ static void server_audio_rebind_hosts_locked(gint generation) {
    g_hash_table_iter_init(&iter, server_audio_hosts);
    while (g_hash_table_iter_next(&iter, &key, &value)) {
       rr_server_audio_host_t *host = value;
-      if (!server_audio_bind_host_locked(host, generation)) {
+      const bool bound = server_audio_bind_host_locked(host, generation);
+      /* Drop pre-publication PCM before any new route can play. */
+      rr_audio_engine_reset_all(host->engine);
+      rr_audio_engine_reset_all(host->rx_hq);
+      rr_audio_engine_reset_all(host->transport_mix);
+      rr_audio_engine_reset_all(host->aux_mix);
+      rr_audio_engine_reset_all(host->tx_hq);
+      if (!bound)
          Log(LOG_WARN, "audio.graph", "Rig host failed to bind PCM routing generation %d", generation);
-      }
    }
 }
 
