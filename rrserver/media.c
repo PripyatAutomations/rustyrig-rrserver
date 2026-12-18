@@ -168,6 +168,7 @@ static GHashTable *server_audio_detached;
 static gint server_audio_stopping;
 static GHashTable *server_script_sources;
 static GHashTable *server_ic_workers; /* owned name -> definition/revision */
+static GHashTable *server_ic_attempts; /* identity+revision -> last attempt usec */
 static guint server_ic_reconcile_source;
 static guint server_ic_retry_source;
 typedef struct {
@@ -355,6 +356,23 @@ static gboolean server_ic_reconcile(gpointer unused) {
       if(strcmp(host->provider,"gst-host") ||
          g_hash_table_contains(server_ic_workers,host->instance_path))
          continue;
+      /* A broken plugin or unavailable fwdsp must not spawn/exit in a
+       * 2-second tight loop. A changed definition revision gets an
+       * independent retry key and can be attempted immediately. */
+      if(!server_ic_attempts)
+         server_ic_attempts=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,g_free);
+      gchar *attempt_key=g_strdup_printf("%s:%s:0x%llx",
+          host->instance_path,host->definition_id,
+          (unsigned long long)host->definition_revision);
+      gint64 *attempted=g_hash_table_lookup(server_ic_attempts,attempt_key);
+      const gint64 tick=g_get_monotonic_time();
+      if(attempted && tick-*attempted<15*G_TIME_SPAN_SECOND) {
+         g_free(attempt_key);
+         continue;
+      }
+      gint64 *stamp=g_new(gint64,1);
+      *stamp=tick;
+      g_hash_table_replace(server_ic_attempts,attempt_key,stamp);
       char reason[256]={0};
       unsigned rate=0;
       char *pipeline=catalog?server_ic_gst_pipeline(catalog,
@@ -413,6 +431,10 @@ static void server_ic_shutdown(void) {
    if(server_ic_reconcile_source) {
       g_source_remove(server_ic_reconcile_source);
       server_ic_reconcile_source=0;
+   }
+   if(server_ic_attempts) {
+      g_hash_table_destroy(server_ic_attempts);
+      server_ic_attempts=NULL;
    }
    if(server_ic_workers) {
       GHashTableIter it;
