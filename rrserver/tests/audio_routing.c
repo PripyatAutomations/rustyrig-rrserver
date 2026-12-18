@@ -81,13 +81,23 @@ static void new_rig_default_chain_test(void) {
    assert(doc && parsed);
    rr_audio_route_document_init(doc);
    unsigned page1 = 0, page2 = 0;
+   /* Even a historical document default with live links must never
+    * automatically connect newly created rig blocks. */
+   doc->defaults.remote_rx = true;
+   doc->defaults.serial_rx = true;
+   doc->defaults.tx_playback = true;
+   doc->defaults.aux_to_playback = true;
+   doc->defaults.talkback_to_codec = true;
+   rr_audio_route_state_t absent = rr_audio_route_document_state(doc, a);
+   assert(!absent.remote_rx && !absent.tx_playback && !absent.aux_to_playback);
+   assert(absent.ptt_control_enabled);
    assert(rr_audio_route_document_provision_rig(doc, a, "rig1", &page1));
    assert(page1 == 1 && doc->rig_count == 1 && doc->page_count == 1);
    assert(doc->page_block_count == 0); /* Page 1 is the implicit default. */
    assert(doc->rigs[0].state.ptt_control_enabled);
    assert(!doc->rigs[0].state.capture_to_rx && !doc->rigs[0].state.remote_rx);
    assert(!doc->rigs[0].state.tx_playback && !doc->rigs[0].state.serial_rx);
-   assert(!doc->rigs[0].state.talkback_to_codec);
+   assert(!doc->rigs[0].state.talkback_to_codec && !doc->rigs[0].state.aux_to_playback);
    /* PTT authorization must not depend on PCM connectivity. */
    assert(doc->rigs[0].state.ptt_control_enabled);
    for (unsigned i = 0; i < RR_AUDIO_ROUTE_RIG_BLOCKS; i++)
@@ -122,6 +132,14 @@ static void new_rig_default_chain_test(void) {
    assert(combined && rr_audio_graph_node_count(combined) == 20);
    assert(rr_audio_graph_link_count(combined) == 0);
    rr_audio_graph_free(combined);
+   rr_audio_route_modem_t *unwired_modem = rr_audio_route_document_modem(doc, a, "new-decoder", true);
+   assert(unwired_modem && !unwired_modem->network && !unwired_modem->playback && !unwired_modem->hq_input);
+   bool to_network = true, to_playback = true;
+   rr_audio_route_document_modem_state(doc, a, "not-installed", &to_network, &to_playback);
+   assert(!to_network && !to_playback);
+   rr_audio_route_document_modem_state(doc, a, "new-decoder", &to_network, &to_playback);
+   assert(!to_network && !to_playback);
+   assert(!rr_audio_route_document_modem_hq_input(doc, a, "not-installed"));
    g_free(snapshot);
    g_free(parsed);
    g_free(doc);
@@ -428,7 +446,7 @@ static void live_per_rig_routes(void) {
    rr_audio_route_document_modem_state(position_parsed, first, "test-fwdsp", &network, &playback);
    assert(!network && playback);
    assert(!rr_audio_route_document_modem_hq_input(position_parsed, first, "test-fwdsp"));
-   assert(rr_audio_route_document_modem_hq_input(position_parsed, first, "nonexistent-worker"));
+   assert(!rr_audio_route_document_modem_hq_input(position_parsed, first, "nonexistent-worker"));
    roundtrip->x = 100001.;
    assert(rr_audio_route_document_format(position_parsed) == NULL);
    roundtrip->x = 1730.5;
@@ -501,6 +519,17 @@ static void live_per_rig_routes(void) {
    assert(rrserver_audio_routing_devices_changed(text));
    assert(rrserver_audio_routing_apply(text));
    assert(rrserver_audio_routing_has_physical_cards());
+   /* Exact active edge identity, format, direction, channel and gain must
+    * agree with the saved graph, never an old worker's stale definition. */
+   assert(rrserver_audio_routing_capture_edge_live(first, "alsa:hw:2,0", 48000, 2, 0, 0, 100));
+   assert(rrserver_audio_routing_capture_edge_live(first, "alsa:hw:2,0", 48000, 2, 1, 1, 100));
+   assert(!rrserver_audio_routing_capture_edge_live(first, "alsa:hw:2,0", 44100, 2, 0, 0, 100));
+   assert(!rrserver_audio_routing_capture_edge_live(first, "alsa:hw:2,0", 48000, 2, 0, 1, 100));
+   assert(rrserver_audio_routing_sink_edge_live(first, "alsa_output.shared_51", 48000, 6, 0, 4, 100));
+   assert(rrserver_audio_routing_sink_edge_live(first, "alsa_output.shared_51", 48000, 6, 1, 5, 100));
+   assert(!rrserver_audio_routing_sink_edge_live(first, "alsa_output.shared_51", 48000, 2, 0, 4, 100));
+   assert(!rrserver_audio_routing_sink_edge_live(first, "alsa_output.shared_51", 48000, 6, 0, 5, 100));
+   assert(!rrserver_audio_routing_sink_edge_live(first, "alsa_output.shared_51", 48000, 6, 0, 4, 150));
    /* A configured but disconnected sound card still makes the graph the
     * owner of hardware. No implicit physical path is created for a rig. */
    rr_audio_route_document_t *unwired = g_new0(rr_audio_route_document_t, 1);
@@ -509,6 +538,8 @@ static void live_per_rig_routes(void) {
    char *unwired_text = rr_audio_route_document_format(unwired);
    assert(unwired_text && rrserver_audio_routing_apply(unwired_text));
    assert(rrserver_audio_routing_has_physical_cards());
+   assert(!rrserver_audio_routing_capture_edge_live(first, "alsa:hw:2,0", 48000, 2, 0, 0, 100));
+   assert(!rrserver_audio_routing_sink_edge_live(first, "alsa_output.shared_51", 48000, 6, 0, 4, 100));
    /* Device-selection metadata remains saved when cables are removed;
     * the graph owns the devices but the edge sets themselves stay empty. */
    assert(unwired->capture_edge_count == 0 && unwired->sink_edge_count == 0);
