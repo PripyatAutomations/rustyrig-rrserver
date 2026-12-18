@@ -39,6 +39,10 @@ extern struct GlobalState rig;
 bool rr_relay_catalog_dirty;
 size_t rr_relay_catalog_count;
 struct catalog *rr_relay_catalogs;
+/* Always-on low-overhead counters for accepted mesh catalog descriptor
+ * sends. They count descriptor payload bytes, not TLS/frame overhead.
+ * The detailed ACK/receive timing counters remain profiling-only. */
+static guint64 catalog_mesh_tx_messages,catalog_mesh_tx_payload_bytes;
 /* Local descriptor construction is a transaction: seal after all collectors finish. */
 static bool catalog_collecting_local;
 struct directory *rr_relay_directories;
@@ -1217,6 +1221,16 @@ static void collect_catalog_performance(void) {
       (unsigned long long)structured_bytes,
       (unsigned long long)(descriptor_bytes+structured_bytes));
    collect_performance_service("Catalog cache size",size_detail,size_state);
+   snprintf(size_state,sizeof(size_state),"%llu descriptors sent",
+      (unsigned long long)catalog_mesh_tx_messages);
+   snprintf(size_detail,sizeof(size_detail),
+      "Cumulative successful mesh catalog descriptor sends: %llu; "
+      "descriptor JSON payload bytes: %llu (excludes framing, TLS and "
+      "catalog-begin/end control frames). Received descriptor/ACK breakdown "
+      "requires profiling; client inventory RX is measured separately.",
+      (unsigned long long)catalog_mesh_tx_messages,
+      (unsigned long long)catalog_mesh_tx_payload_bytes);
+   collect_performance_service("Catalog mesh transfers",size_detail,size_state);
    rr_catalog_profile_info_t stats;
 
    if (!rr_relay_catalog_profile_summary(&stats)) {
@@ -1967,6 +1981,10 @@ static gboolean snapshot_tick(relay_catalog_snapshot_t *s) {
          return FALSE;
       }
       s->offset++;
+      if(s->offset>1) {
+         catalog_mesh_tx_messages++;
+         catalog_mesh_tx_payload_bytes+=strlen(dict_get(d,"payload",""));
+      }
 #ifdef USE_PROFILING
 
       /* The first queue item is catalog-begin, not a descriptor. */
