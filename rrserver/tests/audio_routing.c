@@ -38,6 +38,16 @@ static void server_ic_plan_test(void) {
    assert(strcmp(id_a,id_b));
    char *snapshot=rr_audio_route_document_format(doc);
    assert(snapshot && rrserver_audio_routing_document_validate(snapshot,error,sizeof(error)));
+   assert(rrserver_audio_routing_apply(snapshot));
+   rrserver_ic_host_info_t host[3]={0};
+   assert(rrserver_audio_routing_ic_hosts(NULL,0)==2);
+   assert(rrserver_audio_routing_ic_hosts(host,G_N_ELEMENTS(host))==2);
+   assert(strcmp(host[0].instance_path,host[1].instance_path));
+   assert(!strcmp(host[0].provider,"gst-host"));
+   assert(!strcmp(host[1].provider,"gst-host"));
+   assert(!strcmp(host[0].definition_id,"user.fx.gain"));
+   assert(host[0].definition_revision==1 &&
+          host[1].definition_revision==1);
    rr_audio_route_addon_t saved=doc->addons[1];
    g_strlcpy(doc->addons[1].state,"definition-id=user.missing",
       sizeof(doc->addons[1].state));
