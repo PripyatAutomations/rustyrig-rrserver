@@ -42,6 +42,9 @@ char *rrserver_audio_routing_snapshot(void);
 bool rrserver_audio_routing_sink_snapshot(rr_audio_route_document_t *out);
 /* Lightweight check for graph-owned physical cards, safe on PCM paths. */
 bool rrserver_audio_routing_has_physical_cards(void);
+/* A saved per-rig backend PCM input cable, NOT a physical card capture
+ * edge. Bridge RX and any direct backend producer must pass this gate. */
+bool rrserver_audio_routing_backend_rx_connected(const char *uuid);
 /* Revalidate the exact physical cable against the ACTIVE revision. Device
  * workers must never deliver PCM through a stale edge after Apply Routing. */
 bool rrserver_audio_routing_capture_edge_live(const char *uuid, const char *device,
