@@ -85,7 +85,7 @@ static void new_rig_default_chain_test(void) {
    assert(page1 == 1 && doc->rig_count == 1 && doc->page_count == 1);
    assert(doc->page_block_count == 0); /* Page 1 is the implicit default. */
    assert(doc->rigs[0].state.ptt_control_enabled);
-   assert(doc->rigs[0].state.capture_to_rx && doc->rigs[0].state.remote_rx);
+   assert(!doc->rigs[0].state.capture_to_rx && doc->rigs[0].state.remote_rx);
    assert(doc->rigs[0].state.tx_playback && doc->rigs[0].state.serial_rx);
    for (unsigned i = 0; i < RR_AUDIO_ROUTE_RIG_BLOCKS; i++)
       assert(doc->rigs[0].placed[i]);
@@ -289,20 +289,20 @@ static void live_per_rig_routes(void) {
    assert(!rr_audio_route_document_sdr_edge(sdr_restored, "sdr0.slice1", 2));
    g_free(sdr_restored);
    g_free(sdr_snapshot);
-   /* HEAD is the only supported deployment: one strict v5 graph schema.
-    * Old snapshots fail cleanly instead of carrying a migration parser. */
+   /* Saved v6 beta graphs are upgraded to the v7 12-slot layout on load.
+    * Unknown older graph versions remain rejected. */
    char schema_error[256] = {0};
    rr_audio_route_document_t *defaults = g_new0(rr_audio_route_document_t, 1);
    assert(rr_audio_route_document_parse(rrserver_audio_routing_default(), defaults, schema_error, sizeof(schema_error)));
    assert(defaults->defaults.remote_rx && defaults->defaults.tx_playback);
-   /* File-only deployment must use the exact strict runtime v6 parser. */
+   /* A v6 file-only graph is upgraded without regenerating physical blocks. */
    gchar *file_snapshot = NULL;
    assert(g_file_get_contents("config/examples/server-audio-routing-v6.ini", &file_snapshot, NULL, NULL));
    assert(rr_audio_route_document_parse(file_snapshot, defaults, schema_error, sizeof(schema_error)));
    assert(defaults->defaults.capture_to_rx && defaults->defaults.tx_playback);
    g_free(file_snapshot);
    char *prior = g_strdup(rrserver_audio_routing_default());
-   char *version = strstr(prior, "version=6");
+   char *version = strstr(prior, "version=7");
    assert(version);
    memcpy(version + 8, "4", 1);
    assert(!rr_audio_route_document_parse(prior, defaults, schema_error, sizeof(schema_error)));
@@ -312,6 +312,9 @@ static void live_per_rig_routes(void) {
    assert(rig);
    rig->capture_channel = 2; /* right channel of shared stereo capture */
    rig->state.capture_to_rx = false;
+   /* Exercise serialization of an explicitly enabled legacy flag, even
+    * though it cannot attach hardware without a physical sound-card edge. */
+   rig->state.playback_to_device = true;
    rig->state.remote_rx = false;
    rig->state.serial_rx = true;
    rig->state.tx_playback = false;
@@ -374,7 +377,7 @@ static void live_per_rig_routes(void) {
    rig->x[0] = 271.5;
    rig->y[0] = 116.25;
    char *text = rr_audio_route_document_format(doc);
-   assert(text && strstr(text, "version=6"));
+   assert(text && strstr(text, "version=7"));
    rr_audio_route_document_t *parsed = g_new0(rr_audio_route_document_t, 1);
    char error[256];
    assert(rr_audio_route_document_parse(text, parsed, error, sizeof(error)));
@@ -383,7 +386,7 @@ static void live_per_rig_routes(void) {
    assert(parsed->rigs[0].state.talkback_to_serial);
    assert(parsed->rigs[0].state.capture_monitor);
    assert(parsed->rigs[0].state.aux_to_playback);
-   assert(parsed->defaults.playback_to_device);
+   assert(!parsed->defaults.playback_to_device);
    assert(parsed->rigs[0].state.playback_to_device);
    assert(strstr(text, "playback_to_device=true"));
    parsed->rigs[0].state.playback_to_device = false;
@@ -921,13 +924,16 @@ int main(void) {
    char error[256];
    assert(rrserver_audio_routing_parse(rrserver_audio_routing_default(), &state, error, sizeof(error)));
    assert(state.remote_rx && state.serial_rx);
-   assert(state.capture_to_rx && state.tx_playback);
+   assert(!state.capture_to_rx && state.tx_playback);
    assert(state.talkback_to_codec && !state.talkback_to_serial);
    assert(!state.capture_monitor);
    assert(state.remote_gain_percent == 100 && state.serial_gain_percent == 100);
    /* PCM is never reinterpreted as serial bytes. This optional sink
     * feeds only the virtual modem's existing audio input worker. */
    rr_audio_route_matrix_t matrix;
+   /* Default physical capture is disconnected. Enable it explicitly in
+    * this isolated matrix test to exercise the graph's routed path. */
+   state.capture_to_rx = true;
    assert(rr_audio_route_compile_matrix(&state, &matrix));
    assert(rr_audio_route_matrix_connected(&matrix, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_TRANSPORT));
    assert(rr_audio_route_matrix_connected(&matrix, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_MODEM_AUDIO));
@@ -1183,7 +1189,7 @@ int main(void) {
    assert(rrserver_audio_routing_load(true) == RR_SRV_AUDIO_ROUTE_DEFAULT);
    first_boot = rrserver_audio_routing_current();
    assert(first_boot.remote_rx && first_boot.serial_rx);
-   assert(first_boot.capture_to_rx && first_boot.tx_playback);
+   assert(!first_boot.capture_to_rx && first_boot.tx_playback);
 #endif
    /* Server-side graph traversal must use the live revisioned routing
     * document, not the GTK drawing model or arbitrary guessed cables. */
