@@ -39,9 +39,15 @@ int http_count_clients(void) {
    }
    return n;
 }
+static bool saw_hq_stereo_catalog;
 bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *message, int type) {
    (void)sender;
-   (void)message;
+   if (message && !strcmp(dict_get(message, "media.cmd", ""), "available") &&
+       !strcmp(dict_get(message, "media.codec", ""), "ops2")) {
+      assert(dict_get_ulong(message, "media.pcm-rate", 0) == 48000);
+      assert(dict_get_ulong(message, "media.pcm-channels", 0) == 2);
+      saw_hq_stereo_catalog = true;
+   }
    return dest && type == WEBSOCKET_OP_TEXT;
 }
 bool ws_send_error(rrconn_t *client, const char *format, ...) {
@@ -304,6 +310,10 @@ int main(void) {
    struct rr_mediachan *rx = media_chan_find(RR_BINFRAME_SUBSYS_AUDIO, RR_BINFRAME_DIR_RX, 0, 0);
    struct rr_mediachan *tx = media_chan_find(RR_BINFRAME_SUBSYS_AUDIO, RR_BINFRAME_DIR_TX, 0, 0);
    assert(rx && tx);
+   snprintf(rx->codec, sizeof(rx->codec), "ops2");
+   rrconn_t hq_catalog_reader = {.authenticated = true, .is_ws = true};
+   assert(!media_send_available(&hq_catalog_reader, rx));
+   assert(saw_hq_stereo_catalog);
    snprintf(rx->codec, sizeof(rx->codec), "mu08");
    snprintf(tx->codec, sizeof(tx->codec), "mu08");
 
