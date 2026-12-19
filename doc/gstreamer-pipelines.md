@@ -1,5 +1,24 @@
 # GStreamer pipeline editor
 
+> **Current radio-media boundary (December 2026):** rrserver's
+> graph-owned sound-card nodes handle ALSA/Pulse capture and playback;
+> the shared PCM engines handle mixing, channel lanes and resampling.
+> fwdsp GStreamer codec workers should only translate compressed media
+> frames to/from graph PCM, with `tx-sink` and `hub-sink` app endpoints
+> (and optional recording taps). A codec must not implicitly instantiate
+> `pulsesink`, `alsasink`, `pulsesrc`, or another physical audio device.
+> Physical GStreamer plugins are permitted **only when a user explicitly
+> adds a GStreamer graph element**, not as invisible codec side effects.
+>
+> The shipped `config/rrserver.pipelines.cfg` has been corrected to this
+> rule. **Existing site-local codec overrides are not overwritten during
+> upgrades.** If `opus.rx` still reports `GstPulseSink:rx-sink`,
+> inspect and remove the obsolete `pulsesink` branch from the local
+> `opus.rx` override, retaining the `hub-sink` output. Do not change
+> physical audio routing to compensate for a codec worker opening a
+> hidden speaker device.
+
+
 Open the embedded editor from **Audio Routing → Pipelines**.
 The redundant Config-tab **Edit Pipelines…** shortcut has been removed. The editor is compiled directly into the GTK client and uses GStreamer’s installed element registry
 and GObject property interfaces, so the toolbox and property panel reflect the
