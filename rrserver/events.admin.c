@@ -337,6 +337,12 @@ bool rrserver_admin_send(rrconn_t *client, const char *table, const char *action
     * receiving relay; direct results are scoped to their connection. */
    dict_add(reply, "talk.data", payload ? payload : "{}");
    bool sent = ws_send_dict(NULL, client, reply, WEBSOCKET_OP_TEXT);
+   if (!strcmp(table, "server-audio-routing") || !strcmp(table, "audio-routing-lock")) {
+      Log(sent ? LOG_INFO : LOG_WARN, "rrproto.admin",
+          "Graph reply dispatch table=%s action=%s actor=%.64s relayed=%d bytes=%zu sent=%d",
+          table, action ? action : "(none)", client ? client->chatname : "(none)",
+          client && rr_relay_remote_for(client) != NULL, payload ? strlen(payload) : 2u, sent);
+   }
    free(payload);
    dict_free(reply);
 
