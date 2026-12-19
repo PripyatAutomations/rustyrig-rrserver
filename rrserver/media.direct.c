@@ -51,8 +51,8 @@ struct grant {
    uint32_t ssrc;
    uint64_t expires;
    uint64_t diag_at;
-   unsigned diag_rx_frames, diag_rx_rejected;
-   uint64_t diag_rx_bytes;
+   unsigned diag_rx_frames, diag_rx_rejected, diag_tx_frames, diag_tx_rejected;
+   uint64_t diag_rx_bytes, diag_tx_bytes;
    bool headers, force, relay;
    uint8_t stream, direction;
 };
@@ -512,11 +512,14 @@ static void poll_media(const char *event, const char *data, rrconn_t *c, void *u
       if (now - g->diag_at < UINT64_C(10000000)) continue;
       struct rr_mediachan *channel = media_chan_find_uuid(g->uuid);
       Log(LOG_INFO, "media.rtp",
-          "10s grant channel=%.64s actor=%.64s direction=%u relay=%d force=%d active=%d rx-frames=%u rx-rejected=%u rx-bytes=%llu",
+          "10s grant channel=%.64s actor=%.64s direction=%u relay=%d force=%d active=%d rx-frames=%u rx-rejected=%u rx-bytes=%llu tx-frames=%u tx-rejected=%u tx-bytes=%llu",
           g->uuid, g->client->chatname, channel ? channel->direction : g->direction,
           g->relay, g->force, rr_rtp_socket_active(g->attachment, now),
-          g->diag_rx_frames, g->diag_rx_rejected, (unsigned long long)g->diag_rx_bytes);
-      g->diag_at = now; g->diag_rx_frames = g->diag_rx_rejected = 0; g->diag_rx_bytes = 0;
+          g->diag_rx_frames, g->diag_rx_rejected, (unsigned long long)g->diag_rx_bytes,
+          g->diag_tx_frames, g->diag_tx_rejected, (unsigned long long)g->diag_tx_bytes);
+      g->diag_at = now; g->diag_rx_frames = g->diag_rx_rejected = 0;
+      g->diag_tx_frames = g->diag_tx_rejected = 0;
+      g->diag_rx_bytes = g->diag_tx_bytes = 0;
    }
 
    for (unsigned i = 0; i < MAX_GRANTS; i++) {
@@ -860,6 +863,7 @@ static void binary(const char *event, const void *data, size_t length, rrconn_t 
 
       if (((g->client == client && g->relay && g->stream == frame.hdr.stream) || (channel && channel - media_channels + 1 == frame.hdr.stream)) && valid(g)) {
          if (!rr_rtp_socket_active(g->attachment, mono_us()) || io->length > RR_RTP_MAX_FRAME) {
+            g->diag_tx_rejected++;
             if (g->force) {
                io->handled = true;
                io->result = false;
@@ -869,6 +873,8 @@ static void binary(const char *event, const void *data, size_t length, rrconn_t 
          }
          io->handled = true;
          io->result = rr_rtp_socket_send(g->attachment, io->frame, io->length, mono_us());
+         if (io->result) { g->diag_tx_frames++; g->diag_tx_bytes += io->length; }
+         else g->diag_tx_rejected++;
 
          return;
       }
