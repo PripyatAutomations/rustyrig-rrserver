@@ -338,7 +338,7 @@ bool rrserver_admin_send(rrconn_t *client, const char *table, const char *action
    dict_add(reply, "talk.data", payload ? payload : "{}");
    bool sent = ws_send_dict(NULL, client, reply, WEBSOCKET_OP_TEXT);
    if (!strcmp(table, "server-audio-routing") || !strcmp(table, "audio-routing-lock")) {
-      Log(sent ? LOG_INFO : LOG_WARN, "rrproto.admin",
+      Log(sent ? LOG_DEBUG : LOG_WARN, "rrproto.admin",
           "Graph reply dispatch table=%s action=%s actor=%.64s relayed=%d bytes=%zu sent=%d",
           table, action ? action : "(none)", client ? client->chatname : "(none)",
           client && rr_relay_remote_for(client) != NULL, payload ? strlen(payload) : 2u, sent);
@@ -4589,7 +4589,7 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
    if (g_str_has_prefix(action, "audio-routing-")) {
       /* Correlate graph controls over direct and relay sessions without
        * recording routing payloads or authentication credentials. */
-      Log(LOG_INFO, "rrproto.admin",
+      Log(LOG_DEBUG, "rrproto.admin",
           "Graph control ingress action=%s actor=%.64s transport=%s relayed=%d",
           action, client->chatname,
           client->native_transport ? "native-wss" : "websocket",
