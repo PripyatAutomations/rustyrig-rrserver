@@ -5,6 +5,11 @@
 #define RRSERVER_MEDIA_DIRECT_H
 #include <librustyaxe/core.h>
 bool rrserver_direct_relay_grant(rrconn_t *client, dict *reply, unsigned stream, unsigned direction);
+/* Forward an owner-frame already mapped into this client's relay stream.
+ * Returns true only when RTP accepted the frame; caller may fall back to WS. */
+bool rrserver_direct_relay_send(rrconn_t *client, const char *uuid, unsigned stream,
+                                const void *frame, size_t length);
+
 bool rrserver_direct_config_init(void);
 bool rrserver_rtp_ports(const char *text, unsigned *first, unsigned *last);
 void rrserver_direct_register_events(void);
