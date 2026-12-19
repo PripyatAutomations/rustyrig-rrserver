@@ -538,6 +538,15 @@ bool media_send_available(rrconn_t *cptr, struct rr_mediachan *cp) {
    }
    if (cp->codec[0] != '\0') {
       dict_add(d, "media.codec", cp->codec);
+      /* These are the actual decoded PCM requirements of the selected
+       * audio codec, not a preference derived from room +H. */
+      if (cp->subsystem == RR_BINFRAME_SUBSYS_AUDIO) {
+         rr_audio_codec_format_t pcm = {0};
+         if (rr_audio_codec_format(cp->codec, &pcm)) {
+            dict_add_ulong(d, "media.pcm-rate", pcm.pcm_rate_hz);
+            dict_add_ulong(d, "media.pcm-channels", pcm.pcm_channels);
+         }
+      }
    }
 
    if (cp->profiles && cp->profiles[0]) {
