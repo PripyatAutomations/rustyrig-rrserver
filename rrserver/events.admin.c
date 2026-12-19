@@ -4131,6 +4131,37 @@ static bool rr_server_audio_rig_live_status(rr_server_rig_t *radio, void *userda
    g_hash_table_replace(ctx->viewer->last_rigs_us, g_strdup(id), sent_us);
    return false;
 }
+/* One compact batch per subscribed editor tick rather than a message per
+ * transport. UUIDs disambiguate rigs across sites, aliases and reconnects.
+ * Counters are observational and do not affect routing or PTT authority. */
+typedef struct {
+   GString *batch;
+   unsigned count;
+} rr_server_audio_frame_batch_t;
+static bool rr_server_audio_frame_batch_row(rr_server_rig_t *radio, void *userdata) {
+   rr_server_audio_frame_batch_t *batch = userdata;
+   const char *id = rr_server_rig_id(radio);
+   if (!id || !*id || ++batch->count > RR_AUDIO_ROUTE_MAX_RIGS) return true;
+   uint64_t rx = 0, tx = 0;
+   rrserver_media_audio_network_frame_stats(id, &rx, &tx);
+   g_string_append_printf(batch->batch, "%s=%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ";",
+                          id, rx, tx);
+   return false;
+}
+static bool rr_server_audio_frame_batch_send(rrconn_t *client) {
+   if (!rig.rigs) return true;
+   rr_server_audio_frame_batch_t batch = {.batch = g_string_sized_new(256)};
+   rr_rig_registry_foreach(rig.rigs, rr_server_audio_frame_batch_row, &batch);
+   dict *row = dict_new();
+   bool ok = row != NULL;
+   if (row) {
+      dict_add(row, "frames", batch.batch->str);
+      ok = rrserver_admin_send(client, "server-audio-routing", "status-media", row);
+      dict_free(row);
+   }
+   g_string_free(batch.batch, TRUE);
+   return ok;
+}
 static void rr_server_audio_live_closed(const char *event, const char *data, rrconn_t *client, void *user) {
    (void)event; (void)data; (void)user;
    if (rr_server_live_viewers && client)
@@ -4166,6 +4197,10 @@ static void rr_server_audio_live_poll(const char *event, const char *data, rrcon
       rr_server_live_status_t state = {.client = viewer_client, .viewer = viewer};
       if (rig.rigs)
          rr_rig_registry_foreach(rig.rigs, rr_server_audio_rig_live_status, &state);
+      /* A single UUID-keyed frame-counter batch shares this tab's existing
+       * adjustable status interval and stops when the editor unsubscribes. */
+      if (!state.failed)
+         state.failed = !rr_server_audio_frame_batch_send(viewer_client);
       /* One bounded status row per changed detector set, with a heartbeat
        * for UI expiry. This is observation, not event or PTT dispatch. */
       if (!state.failed) {
