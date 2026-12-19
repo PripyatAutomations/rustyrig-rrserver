@@ -700,6 +700,41 @@ bool ws_media_broadcast_subscribed(struct rr_mediachan *cp, const uint8_t *paylo
    return ws_media_broadcast_subscribed_except(cp, NULL, payload, len, codec);
 }
 
+/* Rate-limited by channel and transport. Counts fanout decisions rather
+ * than packets at the codec producer, so we can distinguish PCM queued
+ * from actual direct WebSocket delivery. No payloads or credentials. */
+static struct {
+   char uuid[64];
+   guint64 since_us;
+   unsigned sent, blocked_queue, failed_send, eligible;
+   size_t bytes;
+} ws_audio_delivery_diag[128];
+static void ws_audio_delivery_sample(const struct rr_mediachan *cp, int result, size_t bytes) {
+   if (!cp || cp->subsystem != RR_BINFRAME_SUBSYS_AUDIO || cp->direction != RR_BINFRAME_DIR_RX)
+      return;
+   unsigned slot = 0;
+   for (; slot < G_N_ELEMENTS(ws_audio_delivery_diag); ++slot) {
+      if (!strcmp(ws_audio_delivery_diag[slot].uuid, cp->uuid) ||
+          !ws_audio_delivery_diag[slot].uuid[0]) break;
+   }
+   if (slot == G_N_ELEMENTS(ws_audio_delivery_diag)) return;
+   __typeof__(ws_audio_delivery_diag[0]) *d = &ws_audio_delivery_diag[slot];
+   if (!d->uuid[0]) g_strlcpy(d->uuid, cp->uuid, sizeof(d->uuid));
+   if (result >= 0) d->eligible++;
+   if (result == 1) { d->sent++; d->bytes += bytes; }
+   else if (result == 0) d->failed_send++;
+   else if (result == -1) d->blocked_queue++;
+   guint64 now = mono_us();
+   if (!d->since_us) d->since_us = now;
+   if (now - d->since_us >= G_GUINT64_CONSTANT(10000000)) {
+      Log(LOG_INFO, "ws.media",
+          "RX WebSocket fanout/10s channel=%s eligible=%u sent=%u queued-blocked=%u send-failed=%u sent-bytes=%zu",
+          d->uuid, d->eligible, d->sent, d->blocked_queue, d->failed_send, d->bytes);
+      d->sent = d->blocked_queue = d->failed_send = d->eligible = 0;
+      d->bytes = 0;
+      d->since_us = now;
+   }
+}
 static bool ws_media_send_frame_filtered(struct rr_mediachan *cp, rrconn_t *target, rrconn_t *exclude, const uint8_t *payload, size_t len, const char codec[4],
                                          bool setup) {
    if (!cp || cp->uuid[0] == '\0' || !payload || len > RR_BINFRAME_MAX_PAYLOAD) {
@@ -741,7 +776,9 @@ static bool ws_media_send_frame_filtered(struct rr_mediachan *cp, rrconn_t *targ
          size_t limit = setup ? 262144u : cp->subsystem == RR_BINFRAME_SUBSYS_AUDIO ? 8192u : cp->subsystem == RR_BINFRAME_SUBSYS_WATERFALL ? 16384u : 262144u;
 
          if ((size_t)flen <= limit && queued <= limit - (size_t)flen) {
-            if (rr_transport_send_binary_message(cur->native_transport, frame, (size_t)flen) == RR_TRANSPORT_OK) {
+            int status = rr_transport_send_binary_message(cur->native_transport, frame, (size_t)flen);
+            if (!setup) ws_audio_delivery_sample(cp, status == RR_TRANSPORT_OK ? 1 : 0, (size_t)flen);
+            if (status == RR_TRANSPORT_OK) {
                rr_traffic_count(cur, true, true, (size_t)flen);
                if (!setup && cp->subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
                    cp->direction == RR_BINFRAME_DIR_RX)
@@ -750,8 +787,9 @@ static bool ws_media_send_frame_filtered(struct rr_mediachan *cp, rrconn_t *targ
                   snapshot_sent++;
                }
             }
-         } else if (setup) {
-            event_emit("protocol.backpressure", cur, "Media setup queue full");
+         } else {
+            if (!setup) ws_audio_delivery_sample(cp, -1, (size_t)flen);
+            if (setup) event_emit("protocol.backpressure", cur, "Media setup queue full");
          }
       }
       cur = target ? NULL : cur->next;
