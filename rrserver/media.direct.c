@@ -10,6 +10,10 @@
 #include <rrserver/media.direct.h>
 #include <rrserver/acl.h>
 #include <rrserver/relay.h>
+#include <rrserver/rig.registry.h>
+#include <rrserver/globalstate.h>
+#include "audio.routing.h"
+extern struct GlobalState rig;
 #ifdef HOST_POSIX
 #include <librrprotocol/rrprotocol.h>
 #include <librrprotocol/server.events.h>
@@ -436,6 +440,29 @@ static bool receive_frame(void *user, const uint8_t *data, size_t length) {
    return ws_binframe_process_mg(g->client, (const char *)data, length);
 }
 
+/* The graph owns this permission; consult the owning rig, not a client
+ * preference or the selected VFO. Unknown/non-rig channels are unchanged. */
+struct rtp_policy_lookup {
+   uint8_t index;
+   bool found, enabled;
+};
+static bool rtp_policy_visit(rr_server_rig_t *radio, void *userdata) {
+   struct rtp_policy_lookup *lookup = userdata;
+   if (rr_rig_registry_media_index(rig.rigs, radio) == lookup->index) {
+      lookup->found = true;
+      lookup->enabled = rrserver_audio_routing_rtp_enabled(rr_server_rig_id(radio));
+   }
+   return false;
+}
+static bool channel_rtp_enabled(const struct rr_mediachan *channel) {
+   if (!channel || channel->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
+       !rig.rigs || channel->rig == RR_BINFRAME_RIG_NA)
+      return true;
+   struct rtp_policy_lookup lookup = {.index = channel->rig, .enabled = true};
+   rr_rig_registry_foreach(rig.rigs, rtp_policy_visit, &lookup);
+   return lookup.enabled;
+}
+
 static void poll_media(const char *event, const char *data, rrconn_t *c, void *user) {
    if (!initialized) {
       initialized = true;
@@ -450,7 +477,8 @@ static void poll_media(const char *event, const char *data, rrconn_t *c, void *u
          continue;
       }
 
-      if (!valid(g) || (!g->force && now >= g->expires)) {
+      if (!channel_rtp_enabled(media_chan_find_uuid(g->uuid)) ||
+          !valid(g) || (!g->force && now >= g->expires)) {
          remove_grant(g);
          continue;
       }
@@ -495,6 +523,13 @@ static void sent(const char *event, const void *data, size_t length, rrconn_t *c
    struct rr_mediachan *channel = media_chan_find_uuid(dict_get(d, "media.chan-uuid", ""));
 
    if (!channel || channel->subsystem != RR_BINFRAME_SUBSYS_AUDIO) {
+      return;
+   }
+   /* A disabled rig never advertises an RTP endpoint or keeps a grant. */
+   if (!channel_rtp_enabled(channel)) {
+      for (unsigned i = 0; i < MAX_GRANTS; ++i)
+         if (grants[i].client == client && !strcmp(grants[i].uuid, channel->uuid))
+            remove_grant(&grants[i]);
       return;
    }
    struct media_pool *pool = select_pool(client);
@@ -603,8 +638,9 @@ static void sent(const char *event, const void *data, size_t length, rrconn_t *c
 /* Home-server grants use the same listener pools, ACLs and private keys as local rigs. */
 bool rrserver_direct_relay_grant(rrconn_t *client, dict *d, unsigned stream, unsigned direction) {
    struct media_pool *pool = select_pool(client);
+   struct rr_mediachan *owner_channel = media_chan_find_uuid(dict_get(d, "media.chan-uuid", ""));
 
-   if (!pool || !rrserver_relay_media_valid(client, dict_get(d, "media.chan-uuid", ""), stream)) {
+   if (!channel_rtp_enabled(owner_channel) || !pool || !rrserver_relay_media_valid(client, dict_get(d, "media.chan-uuid", ""), stream)) {
       return false;
    }
    struct grant *g = NULL;
@@ -691,6 +727,19 @@ static void request(const char *event, const void *data, size_t length, rrconn_t
       return;
    }
    bool force = !strcmp(dict_get(d, "media.transport", ""), "direct");
+   if (!channel_rtp_enabled(channel)) {
+      for (unsigned i = 0; i < MAX_GRANTS; ++i)
+         if (grants[i].client == client && !strcmp(grants[i].uuid, uuid))
+            remove_grant(&grants[i]);
+      if (force && !strcmp(cmd, "subscribe")) {
+         rr_server_io_t *io = (rr_server_io_t *)data;
+         io->handled = io->result = true;
+         ws_send_error(client, "RTP disabled for this rig in server transport properties");
+      } else if (!strcmp(cmd, "subscribe")) {
+         dict_add(d, "media.transport", "ws");
+      }
+      return;
+   }
    struct media_pool *pool = select_pool(client);
    bool direct = force || !strcmp(dict_get(d, "media.transport", ""), "rtp");
 
