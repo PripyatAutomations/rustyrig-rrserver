@@ -10,6 +10,7 @@
 #include <rrserver/media.direct.h>
 #include <rrserver/acl.h>
 #include <rrserver/relay.h>
+#include <rrserver/relay.internal.h>
 #include <rrserver/rig.registry.h>
 #include <rrserver/globalstate.h>
 #include "audio.routing.h"
