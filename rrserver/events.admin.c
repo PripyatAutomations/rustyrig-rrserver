@@ -4145,7 +4145,7 @@ static bool rr_server_audio_frame_batch_row(rr_server_rig_t *radio, void *userda
    uint64_t rx = 0, tx = 0;
    rrserver_media_audio_network_frame_stats(id, &rx, &tx);
    g_string_append_printf(batch->batch, "%s=%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ";",
-                          id, rx, tx);
+                          id, (guint64)rx, (guint64)tx);
    return false;
 }
 static bool rr_server_audio_frame_batch_send(rrconn_t *client) {
