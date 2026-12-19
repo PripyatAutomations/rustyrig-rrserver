@@ -26,6 +26,7 @@
 #include <librrprotocol/rrprotocol.h>
 #include <librrprotocol/server.events.h>
 #include <librrprotocol/ws.mediachan.h>
+#include <librrprotocol/codecneg.h>
 #include <librrprotocol/auth.h>
 #include <librrprotocol/objects.h>
 #include <librrprotocol/ws.mediachan.h>
@@ -3202,6 +3203,42 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    char rate_text[16];
    g_snprintf(rate_text, sizeof(rate_text), "%u", rate);
    dict_add(item, "device_rate_hz", rate_text);
+   /* Negotiated audio formats come from actual per-rig media channels.
+    * A VFO may negotiate a distinct codec; when formats disagree the
+    * common rig block cannot claim one unique rate or channel count. */
+   const uint8_t rig_index = rr_rig_registry_media_index(rig.rigs, radio);
+   for (unsigned direction = 0; direction < 2; direction++) {
+      rr_audio_codec_format_t chosen = {0};
+      char chosen_id[5] = {0};
+      bool ambiguous = false;
+      for (unsigned ch = 0; ch < MAX_MEDIA_CHANNELS; ch++) {
+         const struct rr_mediachan *media = &media_channels[ch];
+         if (!media->uuid[0] || media->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
+             media->rig != rig_index || media->direction !=
+                  (direction ? RR_BINFRAME_DIR_TX : RR_BINFRAME_DIR_RX) ||
+             !media->codec[0]) continue;
+         rr_audio_codec_format_t format = {0};
+         if (!rr_audio_codec_format(media->codec, &format)) continue;
+         if (!chosen_id[0]) {
+            memcpy(chosen_id, media->codec, 4);
+            chosen = format;
+         } else if (format.pcm_rate_hz != chosen.pcm_rate_hz ||
+                    format.pcm_channels != chosen.pcm_channels) {
+            ambiguous = true;
+            break;
+         }
+      }
+      const char *prefix = direction ? "transport_tx" : "transport_rx";
+      char key[48], value[24];
+      g_snprintf(key, sizeof(key), "%s_codec", prefix);
+      dict_add(item, key, ambiguous ? "mixed" : chosen_id);
+      g_snprintf(key, sizeof(key), "%s_rate_hz", prefix);
+      g_snprintf(value, sizeof(value), "%u", ambiguous ? 0u : chosen.pcm_rate_hz);
+      dict_add(item, key, value);
+      g_snprintf(key, sizeof(key), "%s_channels", prefix);
+      g_snprintf(value, sizeof(value), "%u", ambiguous ? 0u : chosen.pcm_channels);
+      dict_add(item, key, value);
+   }
    const char *mode = rr_rig_config_get(alias, "audio.pipeline-mode");
    if (!mode) {
       mode = cfg_get("audio.pipeline-mode");
