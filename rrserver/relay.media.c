@@ -361,7 +361,7 @@ static void tx_trace(const char *stage, const char *uuid, const char *room, unsi
    if (last_log && at - last_log < 5 * G_USEC_PER_SEC) {
       return;
    }
-   Log(LOG_DEBUG, "relay.media", "TX %s: channel=%s room=%s stream=%u owner_stream=%u bytes=%zu frames_since_last=%u", stage, uuid ? uuid : "?",
+   Log(LOG_INFO, "relay.media", "TX %s: channel=%s room=%s stream=%u owner_stream=%u bytes=%zu frames_since_last=%u", stage, uuid ? uuid : "?",
        room ? room : "?", source, target, bytes, observed);
    observed = 0;
    last_log = at;
