@@ -51,6 +51,7 @@ struct media_record_log_state {
 static struct media_record_log_state media_record_logs[MAX_MEDIA_CHANNELS];
 
 static time_t rig_rx_write_warned[MAX_MEDIA_CHANNELS];
+static bool rig_rx_pcm_queued_logged[MAX_MEDIA_CHANNELS];
 static time_t rig_tx_write_warned[MAX_MEDIA_CHANNELS];
 static time_t rig_tx_pcm_seen[MAX_MEDIA_CHANNELS];
 
@@ -513,7 +514,16 @@ static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
          }
       }
 
-      if (!fwdsp_write_channel_samples(channel->codec, true, channel->uuid, samples, len) &&
+      const bool queued=fwdsp_write_channel_samples(
+         channel->codec, true, channel->uuid, samples, len);
+      if (queued && !rig_rx_pcm_queued_logged[i]) {
+         rig_rx_pcm_queued_logged[i]=true;
+         Log(LOG_INFO,"pcm.hub",
+             "First encoded RX source PCM queued: codec=%.4s channel=%s rate=%u channels=%u bytes=%zu talkback=%s",
+             channel->codec,channel->uuid,rate,channels,len,
+             talkback?"yes":"no");
+      }
+      if (!queued &&
           (rig_rx_write_warned[i] == 0 || now < rig_rx_write_warned[i] || now - rig_rx_write_warned[i] >= 5)) {
          rig_rx_write_warned[i] = now;
          char description[512];
