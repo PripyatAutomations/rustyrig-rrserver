@@ -1016,6 +1016,21 @@ bool rrserver_audio_routing_has_physical_cards(void) {
    g_mutex_unlock(&route_lock);
    return present;
 }
+/* Graph-owned transport policy: a rig can prohibit RTP for both its RX
+ * encoder and TX decoder. Old documents and unconfigured rigs allow RTP. */
+bool rrserver_audio_routing_rtp_enabled(const char *uuid) {
+   if (!uuid || !*uuid) return true;
+   bool enabled = true;
+   g_mutex_lock(&route_lock);
+   for (unsigned i = 0; route_doc && i < route_doc->rig_count; ++i) {
+      if (!g_ascii_strcasecmp(route_doc->rigs[i].uuid, uuid)) {
+         enabled = route_doc->rigs[i].rtp_enabled;
+         break;
+      }
+   }
+   g_mutex_unlock(&route_lock);
+   return enabled;
+}
 bool rrserver_audio_routing_backend_rx_connected(const char *uuid) {
    if (!uuid || !*uuid)
       return false;
