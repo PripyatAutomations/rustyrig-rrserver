@@ -104,20 +104,31 @@ bool restarting = 0;    // Are we restarting?
 time_t now = -1;        // time() at 1hz timer
 time_t started = -1;    // time() when started
 int auto_block_ptt = 0; // Auto block PTT at boot?
-/* The fwdsp reaper runs in the server main loop. A dead TX codec must
- * inhibit new key-down and release any existing grant, but never call PTT
- * or start another worker reentrantly from within the reaper callback. */
+/* The fwdsp reaper runs in the server main loop. On a server, codec
+ * .tx ENcodes the radio's RECEIVE audio for listeners; .rx DEcodes incoming
+ * transmit audio for the RF path. Never latch the transmitter because its
+ * receive-audio encoder stopped. A TX-audio decoder failure during an
+ * actual transmission must still release PTT, outside the reaper. */
 static bool fwdsp_tx_failure_pending;
 static void rrserver_fwdsp_worker_failed(const char *identity, int status, void *unused) {
    (void)unused;
    if (!identity || dying) return;
-   /* Only a named four-character TX codec worker, never an RX decoder or
-    * unrelated DSP chain, can activate the global TX safety interlock. */
-   if (strlen(identity) == 7 && identity[4] == '.' && !strcmp(identity + 5, "tx")) {
+   const bool incoming_tx_decoder =
+      strlen(identity) == 7 && identity[4] == '.' && !strcmp(identity + 5, "rx");
+   /* Fail closed when an active talker loses the incoming RF TX decoder.
+    * Without active PTT, subscription prewarming failures do not justify
+    * permanently inhibiting an otherwise safe radio. */
+   if (incoming_tx_decoder && whos_talking()) {
       fwdsp_tx_failure_pending = true;
-      Log(LOG_CRIT, "fwdsp", "TX codec worker %.7s exited unexpectedly (status=%d); hardware PTT release queued", identity, status);
+      Log(LOG_CRIT, "fwdsp",
+          "Active RF TX audio decoder %.7s exited unexpectedly (status=%d); PTT release queued",
+          identity, status);
    } else {
-      Log(LOG_WARN, "fwdsp", "Isolated worker %s exited unexpectedly (status=%d)", identity, status);
+      Log(LOG_WARN, "fwdsp",
+          "Codec/DSP worker %s exited unexpectedly (status=%d); %s",
+          identity, status,
+          incoming_tx_decoder ? "no active PTT; TX remains unkeyed" :
+          "RX/listener audio failure; RF TX interlock unchanged");
    }
 }
 static void rrserver_fwdsp_tx_fail_closed(void) {
