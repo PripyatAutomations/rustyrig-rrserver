@@ -44,6 +44,9 @@ extern void rrserver_media_audio_script_source(const char *id, const char *rig_a
 /* Independent RX-only RTL-SDR slice pipelines. A slice has its own 16 kHz
  * mixer, media channel UUID and fwdsp encoder; no rig mixer is involved. */
 extern bool rrserver_media_sdr_register(const char *slice_name);
+/* One bounded status string for active SDR subscriber transports.
+ * Caller frees the returned string; it is only produced on UI refresh. */
+extern char *rrserver_media_audio_sdr_network_frames_batch(void);
 /* One RF waterfall channel for each physical software-sliced SDR, not per
  * virtual slice. The channel uses the existing generic rf01 codec. */
 extern bool rrserver_media_sdr_waterfall_register(const char *base, const char *room);
