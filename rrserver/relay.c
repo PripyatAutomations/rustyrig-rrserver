@@ -1252,6 +1252,11 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
       if (!strcmp(dict_get(envelope, "ttl", ""), "0")) {
          Log(LOG_WARN, "mesh.ttl", "TTL exceeded: dropped kind=%s origin=%s destination=%s ingress=%s session=%s",
              kind, origin, dest, ingress, id);
+         bool requested_ptt=false;
+         if (!strcmp(kind,"request") && relay_ptt_request(d,&requested_ptt))
+            Log(LOG_WARN,"relay.ptt",
+                "Forwarded PTT %s request DROPPED: origin=%s ingress=%s destination=%s session=%s reason=mesh-ttl-exhausted",
+                requested_ptt?"ON":"OFF",origin,ingress,dest,id);
          /* The diagnostic is separately signed by this server. Its own
           * hop budget is fresh; an expired diagnostic must never generate
           * another diagnostic (which would amplify a routing loop). */
