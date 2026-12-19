@@ -33,6 +33,7 @@ extern struct GlobalState rig;
  * existing routing snapshot/host lifetime guards. */
 extern void rrserver_media_audio_route_epoch_begin(void);
 extern void rrserver_media_audio_route_epoch_end(bool committed);
+extern void rrserver_media_audio_schedule_graph_io_refresh(void);
 #endif
 
 /* The admin thread swaps a validated document under one lock. PCM threads
@@ -640,6 +641,48 @@ bool rrserver_audio_routing_document_validate(const char *text, char *error, siz
    g_free(doc);
    return valid;
 }
+/* A layout-only edit must never interrupt a rig's sound card. Refresh
+ * physical workers only when the authoritative card inventory, signal
+ * channels or actual capture/playback edges changed. Ignore coordinates. */
+static bool server_graph_io_changed(const rr_audio_route_document_t *a,
+                                    const rr_audio_route_document_t *b) {
+   if (!a || !b) return a != b;
+   if (a->capture_count != b->capture_count ||
+       a->sink_count != b->sink_count ||
+       a->capture_edge_count != b->capture_edge_count ||
+       a->sink_edge_count != b->sink_edge_count) return true;
+   for (unsigned i=0;i<a->capture_count;i++) {
+      const rr_audio_route_capture_node_t *x=&a->captures[i], *y=&b->captures[i];
+      if (strcmp(x->name,y->name) ||
+          x->sample_rate_hz!=y->sample_rate_hz ||
+          x->channels!=y->channels ||
+          x->sink_ref!=y->sink_ref ||
+          x->virtual_slot!=y->virtual_slot) return true;
+   }
+   for (unsigned i=0;i<a->sink_count;i++) {
+      const rr_audio_route_sink_node_t *x=&a->sinks[i], *y=&b->sinks[i];
+      if (strcmp(x->name,y->name) ||
+          x->sample_rate_hz!=y->sample_rate_hz ||
+          x->channels!=y->channels) return true;
+   }
+   for (unsigned i=0;i<a->capture_edge_count;i++) {
+      const rr_audio_route_capture_edge_t *x=&a->capture_edges[i], *y=&b->capture_edges[i];
+      if (x->capture_index!=y->capture_index ||
+          x->source_channel!=y->source_channel ||
+          strcmp(x->rig_uuid,y->rig_uuid) ||
+          x->target_channel!=y->target_channel ||
+          x->gain_percent!=y->gain_percent) return true;
+   }
+   for (unsigned i=0;i<a->sink_edge_count;i++) {
+      const rr_audio_route_sink_edge_t *x=&a->sink_edges[i], *y=&b->sink_edges[i];
+      if (strcmp(x->rig_uuid,y->rig_uuid) ||
+          x->source_channel!=y->source_channel ||
+          x->sink_index!=y->sink_index ||
+          x->sink_channel!=y->sink_channel ||
+          x->gain_percent!=y->gain_percent) return true;
+   }
+   return false;
+}
 bool rrserver_audio_routing_apply(const char *text) {
    if (!rrserver_audio_routing_document_validate(text, NULL, 0)) {
       return false;
@@ -690,6 +733,7 @@ bool rrserver_audio_routing_apply(const char *text) {
       return false;
    }
    rr_audio_route_document_t *old = route_doc;
+   const bool physical_changed = server_graph_io_changed(old, next);
    rr_ag_rate_transition_t *old_rate = active_rate_transition;
    rr_compound_plan_t *old_ic = active_ic_plan;
    route_doc = next;
@@ -700,6 +744,8 @@ bool rrserver_audio_routing_apply(const char *text) {
    g_mutex_unlock(&route_lock);
 #ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
    rrserver_media_audio_route_epoch_end(true);
+   if (physical_changed)
+      rrserver_media_audio_schedule_graph_io_refresh();
 #endif
    g_free(old);
    rr_audio_graph_rate_transition_free(old_rate);
