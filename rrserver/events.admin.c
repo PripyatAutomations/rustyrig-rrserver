@@ -4156,7 +4156,10 @@ static bool rr_server_audio_frame_batch_send(rrconn_t *client) {
    bool ok = row != NULL;
    if (row) {
       dict_add(row, "frames", batch.batch->str);
+      char *sdr_frames = rrserver_media_audio_sdr_network_frames_batch();
+      if (sdr_frames) dict_add(row, "sdr_frames", sdr_frames);
       ok = rrserver_admin_send(client, "server-audio-routing", "status-media", row);
+      g_free(sdr_frames);
       dict_free(row);
    }
    g_string_free(batch.batch, TRUE);
