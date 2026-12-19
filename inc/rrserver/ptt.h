@@ -13,6 +13,8 @@ extern void rr_ptt_register_accounting_events(void);
 extern void rr_ptt_cw_service(void);
 extern bool rr_ptt_accounting_locked(void);
 extern bool rr_ptt_check_blocked(void);
+/* Owner-side PTT rejection summary suitable for authenticated client errors. */
+extern const char *rr_ptt_rejection_detail(rr_vfo_t vfo, bool key_down);
 extern bool rr_ptt_set_blocked(bool blocked);
 extern bool rr_ptt_set(rr_vfo_t vfo, bool ptt);
 // Returns true on rejection/backend failure; legacy setters return the requested state.
