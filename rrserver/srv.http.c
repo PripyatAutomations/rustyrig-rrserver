@@ -1543,6 +1543,17 @@ bool ws_handle_payload(rrconn_t *cptr, const void *data, size_t len, bool binary
    dict *d = rr_wire_decode_ex(buf, &diagnostic);
 
    if (!d) {
+      /* The direct WSS decoder runs before admin/media handlers. Keep a
+       * bounded operation-level rejection trace so a direct/relay
+       * discrepancy cannot masquerade as a graph or audio failure. Never
+       * log the JSON body, passwords, tokens or property values. */
+      Log(LOG_WARN, "rrproto.wire",
+          "Rejected inbound %s WebSocket control: status=%d operation=%.71s request=%.64s bytes=%zu user=%.64s",
+          cptr->native_transport ? "native" : "legacy",
+          (int)diagnostic.status,
+          diagnostic.operation[0] ? diagnostic.operation : "(unresolved)",
+          diagnostic.request[0] ? diagnostic.request : "(none)",
+          len, cptr->authenticated ? cptr->chatname : "(unauthenticated)");
       if (diagnostic.status == RR_WIRE_UNSUPPORTED) {
          /* No arbitrary fields reach dispatch. Only authenticated clients
           * receive an unsupported-operation reply. */
