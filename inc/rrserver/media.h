@@ -30,6 +30,12 @@ extern void rrserver_media_audio_shutdown(void);
 extern void rrserver_media_audio_attach_rig(struct rr_server_rig *radio);
 extern void rrserver_media_audio_detach_rig(struct rr_server_rig *radio);
 extern void rrserver_media_rx_pcm(struct rr_server_rig *radio, const void *samples, size_t len);
+/* Cumulative actual encoded AUDIO frames (not PCM sample frames).
+ * RX sent counts successful subscriber deliveries; TX received counts
+ * decoder-ingress acceptance. Both are per rig UUID since server start. */
+extern void rrserver_media_audio_network_frame_stats(const char *rig_uuid,
+                                                      uint64_t *rx_deliveries,
+                                                      uint64_t *tx_received);
 /* Named RX-only 16 kHz graph producer (SDR slice, modem, etc). */
 extern void rrserver_media_audio_source_16k(const char *name, const char *rig_alias, const void *pcm, size_t bytes);
 /* Script PCM is an explicitly patched producer; mixer SRC accepts 16/44.1/48k.
