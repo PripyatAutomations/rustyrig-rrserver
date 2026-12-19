@@ -418,6 +418,32 @@ bool rr_ptt_check_blocked(void) {
    return false;
 }
 
+/* Called immediately after a rejected PTT operation on the owning
+ * server. Never send local backend internals or secrets over the mesh;
+ * distinguish actionable safety conditions from backend failure. */
+const char *rr_ptt_rejection_detail(rr_vfo_t vfo, bool key_down) {
+   if (vfo < VFO_A || vfo >= MAX_VFOS)
+      return "invalid VFO";
+   if (!key_down)
+      return "radio backend did not confirm PTT release";
+   if (dying)
+      return "station is shutting down";
+   rr_server_rig_t *target = rig.ptt_rig ? rig.ptt_rig :
+                              rr_rig_registry_default(rig.rigs);
+   if (rrserver_audio_routing_ptt_allowed &&
+       (!target || !rrserver_audio_routing_ptt_allowed(rr_server_rig_id(target))))
+      return "graph PTT cable disconnected";
+   if (rr_rig_halted(target))
+      return "radio halted";
+   if (accounting_locked && rig.tx_blocked)
+      return "accounting locked; TX interlock blocked";
+   if (accounting_locked)
+      return "accounting locked";
+   if (rig.tx_blocked)
+      return "TX interlock blocked (check preceding fwdsp/PTT safety fault)";
+   return "radio backend, TX quota, or another station safety check rejected key-down";
+}
+
 bool rr_ptt_set_blocked(bool blocked) {
    if (rig.tx_blocked != blocked) {
       Log(LOG_AUDIT, "ptt", "TX interlock %s; rig=%s accounting_locked=%s", blocked ? "blocked" : "unblocked",
