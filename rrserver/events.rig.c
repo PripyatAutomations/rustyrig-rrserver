@@ -168,8 +168,10 @@ static void rrserver_handle_rigctlmsg(const char *event, const char *data, rrcon
             ws_broadcast_dict(NULL, state, WEBSOCKET_OP_TEXT);
             dict_free(state);
          }
-         ws_send_error(cptr, "PTT request rejected (%s) for VFO %s in room %s by station safety controls or radio backend; check the server log for the cause",
-                       rc_ptt ? "start" : "stop", rc_vfo, room);
+         ws_send_error(cptr,
+                       "PTT request rejected (%s) for VFO %s in room %s: %s",
+                       rc_ptt ? "start" : "stop", rc_vfo, room,
+                       rr_ptt_rejection_detail(vfo, rc_ptt));
       }
       dict_free(d);
 
