@@ -263,6 +263,43 @@ static bool media_init_channel_codec(rrconn_t *cptr, struct rr_mediachan *cp) {
 
 // The registry; the program (rrserver) fills this in via media_chan_add()
 struct rr_mediachan media_channels[MAX_MEDIA_CHANNELS];
+/* Counts network AUDIO RX frame deliveries, not PCM samples or codec setup.
+ * The counter increments only when a subscriber's transport accepts a
+ * frame. One wire frame fanned out to three listeners counts as three
+ * deliveries. Per-UUID storage survives transient channel reconstruction. */
+G_LOCK_DEFINE_STATIC(audio_delivery_stats);
+static GHashTable *audio_delivery_totals;
+static void audio_delivery_count(const char *uuid) {
+   if (!uuid || !*uuid) return;
+   G_LOCK(audio_delivery_stats);
+   if (!audio_delivery_totals)
+      audio_delivery_totals = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   guint64 *counter = g_hash_table_lookup(audio_delivery_totals, uuid);
+   if (!counter) {
+      counter = g_new0(guint64, 1);
+      g_hash_table_insert(audio_delivery_totals, g_strdup(uuid), counter);
+   }
+   ++*counter;
+   G_UNLOCK(audio_delivery_stats);
+}
+/* Called by the server's tab-scoped status snapshot publisher. */
+uint64_t rrserver_ws_media_audio_deliveries(const char *rig_uuid) {
+   if (!rig_uuid || !*rig_uuid) return 0;
+   uint64_t count = 0;
+   G_LOCK(audio_delivery_stats);
+   for (unsigned i = 0; i < MAX_MEDIA_CHANNELS; i++) {
+      const struct rr_mediachan *channel = &media_channels[i];
+      if (channel->uuid[0] && channel->subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
+          channel->direction == RR_BINFRAME_DIR_RX &&
+          !strcmp(channel->rig_uuid, rig_uuid)) {
+         const guint64 *counter = audio_delivery_totals ?
+            g_hash_table_lookup(audio_delivery_totals, channel->uuid) : NULL;
+         if (counter) count += *counter;
+      }
+   }
+   G_UNLOCK(audio_delivery_stats);
+   return count;
+}
 
 // Fill in a uuid for a new channel: use a random-ish but stable string
 static void media_gen_uuid(char *out, size_t len) {
@@ -687,6 +724,9 @@ static bool ws_media_send_frame_filtered(struct rr_mediachan *cp, rrconn_t *targ
          if ((size_t)flen <= limit && queued <= limit - (size_t)flen) {
             if (rr_transport_send_binary_message(cur->native_transport, frame, (size_t)flen) == RR_TRANSPORT_OK) {
                rr_traffic_count(cur, true, true, (size_t)flen);
+               if (!setup && cp->subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
+                   cp->direction == RR_BINFRAME_DIR_RX)
+                  audio_delivery_count(cp->uuid);
                if (gps_snapshot) {
                   snapshot_sent++;
                }
