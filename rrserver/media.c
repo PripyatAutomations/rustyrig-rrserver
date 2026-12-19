@@ -1736,11 +1736,18 @@ static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *rad
       const rr_pcm_stream_format_t capture = {.sample_rate_hz = host->hq_rate, .channels = 2, .format = RR_PCM_S16LE};
       const rr_pcm_stream_format_t downmix = {.sample_rate_hz = host->hq_rate, .channels = 1, .format = RR_PCM_S16LE};
       const rr_pcm_stream_format_t narrow = {.sample_rate_hz = 16000, .channels = 1, .format = RR_PCM_S16LE};
+      const rr_pcm_stream_format_t native_mono = {.sample_rate_hz = host->hq_rate, .channels = 1, .format = RR_PCM_S16LE};
+      const rr_pcm_stream_format_t native_stereo = {.sample_rate_hz = host->hq_rate, .channels = 2, .format = RR_PCM_S16LE};
       if (!host->engine || !host->transport_mix || !host->aux_mix || !host->rx_hq || !host->tx_hq ||
           !rr_audio_engine_add_stream(host->transport_mix, "capture.16") || !rr_audio_engine_add_stream(host->engine, "rig.rx") ||
           !rr_audio_engine_add_stream_format(host->engine, "rig.rx.hq", &downmix) || !rr_audio_engine_add_stream(host->aux_mix, "capture.16") ||
           !rr_audio_engine_add_stream(host->aux_mix, "transport.16") || !rr_audio_engine_add_stream_format(host->rx_hq, "soundcard.rx", &capture) ||
-          !rr_audio_engine_add_stream_format(host->tx_hq, "rig.tx.16", &narrow) || !rr_audio_engine_add_stream_format(host->tx_hq, "monitor.rx.16", &narrow) ||
+          !rr_audio_engine_add_stream_format(host->tx_hq, "rig.tx.16", &narrow) ||
+          !rr_audio_engine_add_stream_format(host->tx_hq, "rig.tx.hq.mono", &native_mono) ||
+          !rr_audio_engine_add_stream_format(host->tx_hq, "rig.tx.hq.stereo", &native_stereo) ||
+          !rr_audio_engine_route(host->tx_hq, "rig.tx.hq.mono", 'L') ||
+          !rr_audio_engine_route(host->tx_hq, "rig.tx.hq.stereo", 'S') ||
+          !rr_audio_engine_add_stream_format(host->tx_hq, "monitor.rx.16", &narrow) ||
           !rr_audio_engine_add_stream_format(host->tx_hq, "monitor.rx.hq", &capture) || !rr_audio_engine_start(host->aux_mix) ||
           !rr_audio_engine_start(host->transport_mix) || !rr_audio_engine_start(host->tx_hq) || !rr_audio_engine_start(host->engine) ||
           !rr_audio_engine_start(host->rx_hq)) {
@@ -2004,6 +2011,12 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
    const bool play = rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_TRANSPORT, RR_AUDIO_ROUTE_SINK_PLAYBACK);
    const bool serial = rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_TRANSPORT, RR_AUDIO_ROUTE_SINK_AUX_PCM);
    const bool codec = rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_TRANSPORT, RR_AUDIO_ROUTE_SINK_TRANSPORT);
+   rr_audio_codec_format_t pcm_format = {0};
+   if (!rr_audio_codec_format(channel->codec, &pcm_format))
+      pcm_format = (rr_audio_codec_format_t){16000, 1, 0};
+   const bool hq_codec = rr_audio_codec_is_hq(channel->codec);
+   if ((len % (sizeof(int16_t) * pcm_format.pcm_channels)) != 0)
+      return;
    size_t slot = channel - media_channels;
    const time_t now = time(NULL);
    if (!rig_tx_pcm_seen[slot] || now < rig_tx_pcm_seen[slot] || now - rig_tx_pcm_seen[slot] >= 60) {
@@ -2019,8 +2032,19 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
       rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
       if (host && host->execution_bound &&
           host->execution_route.playback_to_device && host->tx_hq) {
-         sent = rr_audio_engine_push(host->tx_hq, "rig.tx.16",
-                                     samples, len / sizeof(int16_t));
+         if (!hq_codec) {
+            sent = rr_audio_engine_push(host->tx_hq, "rig.tx.16",
+                                        samples, len / sizeof(int16_t));
+         } else if (host->hq_rate == pcm_format.pcm_rate_hz &&
+                    pcm_format.pcm_rate_hz == 48000) {
+            /* The physical HQ playback engine already exists and owns the
+             * clock. Select an explicit mono or stereo input; never insert
+             * a hidden 48->16->48 converter on the TX sound-card path. */
+            const char *source = pcm_format.pcm_channels == 2 ?
+               "rig.tx.hq.stereo" : "rig.tx.hq.mono";
+            sent = rr_audio_engine_push_pcm(host->tx_hq, source, samples,
+                                             len / (sizeof(int16_t) * pcm_format.pcm_channels));
+         }
       }
       g_mutex_unlock(&server_audio_lock);
    }
@@ -2031,7 +2055,7 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
       Log(LOG_WARN, "pcm.hub", "Unable to feed decoded talker PCM to graph playback (%s)",
           media_chan_description(channel, cfg_get("station.name"), description, sizeof(description)));
    }
-   if (serial) {
+   if (serial && !hq_codec) {
       const void *source = rrserver_audio_routing_process(samples, len, plan.gain[RR_AUDIO_ROUTE_SINK_AUX_PCM]);
       bool mixed = false;
       if (source && server_audio_use_engine) {
@@ -2048,7 +2072,7 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
    }
    /* A single transport block exposes the same encoder/decoder workers.
     * The existing subscribed/recorded channel fan-out is authoritative. */
-   if (codec) {
+   if (codec && !hq_codec) {
       server_codec_tx_pcm(radio, samples, len, true);
    }
 }
