@@ -214,6 +214,25 @@ static bool catalog_mutation_fresh(dict *d, const char *owner) {
 #endif
 }
 
+/* PTT is carried in the existing CAT or generic property request schema.
+ * This helper only recognizes an explicit PTT mutation: it never assumes
+ * that unrelated commands, replies or room-voice talk events key a rig. */
+static bool relay_ptt_request(const dict *message, bool *enabled) {
+   if (!message || !enabled) return false;
+   const char *family=dict_get((dict *)message,"msg.type","");
+   if (!strcmp(family,"cat") &&
+       !strcmp(dict_get((dict *)message,"cat.cmd",""),"ptt")) {
+      *enabled=dict_get_bool((dict *)message,"cat.ptt",false);
+      return true;
+   }
+   if (!strcmp(family,"property") &&
+       !strcmp(dict_get((dict *)message,"property.cmd",""),"set") &&
+       !strcmp(dict_get((dict *)message,"property.name",""),"ptt")) {
+      *enabled=dict_get_bool((dict *)message,"property.value",false);
+      return true;
+   }
+   return false;
+}
 /* Send a link envelope, adding the authenticated origin IP for requests. */
 bool rr_relay_packet(const char *dest, const char *kind, const char *session, const char *username, dict *payload) {
    if (!strcmp(kind, "request")) {
@@ -1244,7 +1263,28 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
             Log(LOG_WARN, "mesh.ttl", "TTL exceeded in mesh path: source=%s dest=%s exceeded-at=%s via=%s",
                 dict_get(d, "ttl.origin", ""), dict_get(d, "ttl.destination", ""),
                 dict_get(d, "ttl.at", ""), ingress);
-         rrserver_links_send(dest, envelope);
+         bool ptt_state=false;
+         const bool ptt_forward=!strcmp(kind,"request") &&
+                                relay_ptt_request(d,&ptt_state);
+         const char *next=rrserver_links_route(dest);
+         if (ptt_forward) {
+            char destination_label[192],next_label[192],origin_label[192],
+                 ingress_label[192];
+            Log(LOG_INFO,"relay.ptt",
+                "Forwarded PTT %s request: user=%s room=%s origin=%s ingress=%s destination=%s next-hop=%s session=%s",
+                ptt_state?"ON":"OFF",dict_get(envelope,"username","(unknown)"),
+                rr_relay_message_room(d) ? rr_relay_message_room(d) : "(none)",
+                rrserver_links_format_node(origin,origin_label,sizeof(origin_label)),
+                rrserver_links_format_node(ingress,ingress_label,sizeof(ingress_label)),
+                rrserver_links_format_node(dest,destination_label,sizeof(destination_label)),
+                next?rrserver_links_format_node(next,next_label,sizeof(next_label)):"(unreachable)",
+                id);
+         }
+         const bool forwarded=rrserver_links_send(dest,envelope);
+         if (ptt_forward && !forwarded)
+            Log(LOG_WARN,"relay.ptt",
+                "Forwarded PTT %s request FAILED: destination=%s next-hop=%s origin=%s session=%s reason=mesh-send-failed",
+                ptt_state?"ON":"OFF",dest,next?next:"(unreachable)",origin,id);
       }
    } else if (!strcmp(kind, "ttl-exceeded")) {
       Log(LOG_WARN, "mesh.ttl", "TTL exceeded (returned diagnostic): origin=%s target=%s stopped-at=%s ingress=%s kind=%s session=%s",
