@@ -745,6 +745,9 @@ bool rrserver_direct_relay_grant(rrconn_t *client, dict *d, unsigned stream, uns
    g->stream = stream;
    g->direction = direction;
    snprintf(g->uuid, sizeof(g->uuid), "%s", dict_get(d, "media.chan-uuid", ""));
+   Log(LOG_DEBUG, "media.rtp",
+       "Relay RTP grant mapped actor=%.64s uuid=%.64s client-stream=%u direction=%u",
+       client->chatname, g->uuid, stream, direction);
 
    if (getrandom(g->key, sizeof(g->key), 0) != sizeof(g->key) || getrandom(&g->ssrc, sizeof(g->ssrc), 0) != sizeof(g->ssrc)) {
       remove_grant(g);
@@ -941,6 +944,12 @@ void rrserver_direct_register_events(void) {
 }
 
 #else
+bool rrserver_direct_relay_send(rrconn_t *client, const char *uuid, unsigned stream,
+                                const void *frame, size_t length) {
+   (void)client; (void)uuid; (void)stream; (void)frame; (void)length;
+   return false;
+}
+
 bool rrserver_direct_relay_grant(rrconn_t *client, dict *reply, unsigned stream, unsigned direction) {
    return false;
 }
