@@ -1355,7 +1355,7 @@ static void collect_audio_graph_audit(void) {
       for(size_t j=0;j<total && j<16;j++) {
          rr_compound_interface_view_t pin={0};
          if(!rr_compound_graph_interface_at(graph,j,&pin)) continue;
-         gchar *name=g_strdelimit(g_strdup(pin.id?pin.id:""),"\n\r|","_");
+         gchar *name=g_strdelimit(g_strdup(pin.id?pin.id:""),"\n\r|",'_');
          g_string_append_printf(pins,"PIN|%s|%s|%u|%u\n",
             name,pin.output?"OUT":"IN",pin.signal_type,pin.rate_hz);
          g_free(name);
