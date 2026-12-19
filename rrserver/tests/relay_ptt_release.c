@@ -26,6 +26,32 @@ void ws_release_ptt_on_disconnect(rrconn_t *client) {
 }
 
 int main(void) {
+   /* Both supported remote PTT control formats must be visible at a
+    * middle hop. OFF is just as important as ON for stuck-PTT debugging.
+    * Do not mistake ordinary CAT/property mutations for PTT. */
+   dict *ptt_event=dict_new();
+   bool key_down=false;
+   dict_add(ptt_event,"msg.type","cat");
+   dict_add(ptt_event,"cat.cmd","ptt");
+   dict_add(ptt_event,"cat.ptt","true");
+   assert(relay_ptt_request(ptt_event,&key_down) && key_down);
+   dict_add(ptt_event,"cat.ptt","false");
+   assert(relay_ptt_request(ptt_event,&key_down) && !key_down);
+   dict_add(ptt_event,"cat.cmd","frequency");
+   assert(!relay_ptt_request(ptt_event,&key_down));
+   dict_add(ptt_event,"msg.type","property");
+   dict_add(ptt_event,"property.cmd","set");
+   dict_add(ptt_event,"property.name","ptt");
+   dict_add(ptt_event,"property.value","true");
+   assert(relay_ptt_request(ptt_event,&key_down) && key_down);
+   dict_add(ptt_event,"property.value","false");
+   assert(relay_ptt_request(ptt_event,&key_down) && !key_down);
+   dict_add(ptt_event,"property.name","power");
+   assert(!relay_ptt_request(ptt_event,&key_down));
+   dict_add(ptt_event,"property.name","ptt");
+   dict_add(ptt_event,"property.cmd","read");
+   assert(!relay_ptt_request(ptt_event,&key_down));
+   dict_free(ptt_event);
    struct remote_session session = {0};
    strcpy(session.client.ptt_room, "#test-rig0");
    session.client.is_ptt = true;
