@@ -772,6 +772,18 @@ static void route_request(const char *event, const void *data, size_t length, rr
       }
    }
    bool sent = request && rr_relay_packet(c->owner, "request", origin->id, client->user->name, request);
+   bool requested_ptt=false;
+   if (relay_ptt_request(io->message,&requested_ptt)) {
+      char destination_label[192],next_label[192];
+      const char *next=rrserver_links_route(c->owner);
+      Log(sent?LOG_INFO:LOG_WARN,"relay.ptt",
+          "Originated remote PTT %s request: status=%s user=%s room=%s destination=%s next-hop=%s session=%s",
+          requested_ptt?"ON":"OFF",sent?"sent":"FAILED",
+          client->user->name,room?room:"(none)",
+          rrserver_links_format_node(c->owner,destination_label,sizeof(destination_label)),
+          next?rrserver_links_format_node(next,next_label,sizeof(next_label)):"(unreachable)",
+          origin?origin->id:"(unavailable)");
+   }
    dict_free(request);
 
    if (!sent) {
