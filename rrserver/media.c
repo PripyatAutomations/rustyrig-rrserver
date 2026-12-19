@@ -2382,6 +2382,20 @@ typedef struct {
    rr_audio_engine_t *mix;
 } rr_server_sdr_media_t;
 static rr_server_sdr_media_t sdr_media[RR_SERVER_SDR_MEDIA_MAX];
+extern uint64_t rrserver_ws_media_audio_deliveries_channel(const char *channel_uuid);
+char *rrserver_media_audio_sdr_network_frames_batch(void) {
+   GString *out = g_string_sized_new(192);
+   for (unsigned i = 0; i < RR_SERVER_SDR_MEDIA_MAX; i++) {
+      const rr_server_sdr_media_t *sdr = &sdr_media[i];
+      /* This compact format is confined to internal, registered source IDs.
+       * Reject separators rather than produce an ambiguous wire record. */
+      if (!sdr->uuid[0] || !sdr->name[0] || strpbrk(sdr->name, "=;,"))
+         continue;
+      const uint64_t frames = rrserver_ws_media_audio_deliveries_channel(sdr->uuid);
+      g_string_append_printf(out, "%s=%" G_GUINT64_FORMAT ";", sdr->name, (guint64)frames);
+   }
+   return g_string_free(out, FALSE);
+}
 
 /* A hardware IQ capture has exactly one waterfall endpoint, independently
  * of however many virtual audio/DDC slices it exposes. */
