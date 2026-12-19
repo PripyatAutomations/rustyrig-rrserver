@@ -280,9 +280,12 @@ static void relay_ptt_trace_reply(const char *reply_origin,const char *reply_des
    if (trace && g_get_monotonic_time()-trace->when_us<=30*G_USEC_PER_SEC &&
        !strcmp(dict_get(reply,"msg.type",""),"error")) {
       char dest_label[192],source_label[192],ingress_label[192],next_label[192];
+      const bool local_reply=rr_relay_local_owner(reply_dest);
       Log(LOG_WARN,"relay.ptt",
-          "Forwarded PTT %s rejection: delivery=%s room=%s rejected-by=%s return-to=%s ingress=%s next-hop=%s session=%s reason=%.200s",
-          trace->state?"ON":"OFF",delivered?"sent":"FAILED",
+          "%s PTT %s rejection: relay-status=%s room=%s rejected-by=%s return-to=%s ingress=%s next-hop=%s session=%s reason=%.200s",
+          local_reply?"Received remote":"Forwarded",
+          trace->state?"ON":"OFF",
+          local_reply?"received":delivered?"sent":"FAILED",
           *trace->room?trace->room:"(unknown)",
           rrserver_links_format_node(reply_origin,source_label,sizeof(source_label)),
           rrserver_links_format_node(reply_dest,dest_label,sizeof(dest_label)),
