@@ -683,6 +683,12 @@ static bool server_graph_io_changed(const rr_audio_route_document_t *a,
    }
    return false;
 }
+#ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
+bool rrserver_audio_routing_test_io_changed(const rr_audio_route_document_t *previous,
+                                            const rr_audio_route_document_t *next) {
+   return server_graph_io_changed(previous, next);
+}
+#endif
 bool rrserver_audio_routing_apply(const char *text) {
    if (!rrserver_audio_routing_document_validate(text, NULL, 0)) {
       return false;
