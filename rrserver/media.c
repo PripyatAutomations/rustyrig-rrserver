@@ -172,6 +172,11 @@ static GHashTable *server_ic_workers; /* owned name -> definition/revision */
 static GHashTable *server_ic_attempts; /* identity+revision -> last attempt usec */
 static guint server_ic_reconcile_source;
 static guint server_ic_retry_source;
+/* Control-thread-only physical I/O reconciliation, never from a PCM
+ * callback or while the graph publisher holds server_audio_lock. */
+static guint graph_io_reconcile_source;
+static bool graph_io_runtime_initialized;
+static gboolean graph_io_reconcile(gpointer unused);
 typedef struct {
    char definition[160];
    uint64_t revision;
@@ -1955,6 +1960,11 @@ void rrserver_media_audio_detach_rig(rr_server_rig_t *radio) {
 }
 void rrserver_media_audio_shutdown(void) {
    g_atomic_int_set(&server_audio_stopping, 1);
+   graph_io_runtime_initialized=false;
+   if (graph_io_reconcile_source) {
+      g_source_remove(graph_io_reconcile_source);
+      graph_io_reconcile_source=0;
+   }
    server_ic_shutdown();
    if (server_script_sources) {
       g_hash_table_remove_all(server_script_sources);
@@ -2148,6 +2158,33 @@ bool rrserver_media_audio_start_rig(rr_server_rig_t *radio) {
    return ok;
 }
 
+/* Apply graph edits on the next GLib control iteration, after the
+ * routing epoch has dropped both the output gate and host lock. Do not
+ * reopen physical devices for canvas movement or gains. A hot graph
+ * capture edge must become an executable worker without a server restart. */
+static gboolean graph_io_reconcile(gpointer unused) {
+   (void)unused;
+   if (g_atomic_int_get(&server_audio_stopping)) {
+      graph_io_reconcile_source=0;
+      return G_SOURCE_REMOVE;
+   }
+   if (whos_talking()) return G_SOURCE_CONTINUE;
+   graph_io_reconcile_source=0;
+   Log(LOG_INFO, "audio.device",
+       "Routing physical connections changed; reconciling capture and playback workers");
+   if (!rrserver_media_audio_reload_devices())
+      Log(LOG_WARN, "audio.device",
+          "Graph device reconciliation incomplete; inspect graph_mics/graph_speakers and capture readiness");
+   return G_SOURCE_REMOVE;
+}
+void rrserver_media_audio_schedule_graph_io_refresh(void) {
+   if (!graph_io_runtime_initialized ||
+       g_atomic_int_get(&server_audio_stopping) ||
+       graph_io_reconcile_source) return;
+   /* Coalesce edits, including both L/R cable operations, to one refresh.
+    * Retry while a station owns PTT rather than interrupting transmission. */
+   graph_io_reconcile_source=g_timeout_add(300,graph_io_reconcile,NULL);
+}
 /* Device workers are graph-owned. Rebind mixer eligibility, then reopen
  * the graph's physical capture and playback cards. */
 static bool reload_rig_audio(rr_server_rig_t *radio, void *user) {
@@ -2217,6 +2254,7 @@ bool rrserver_media_audio_init(void) {
    const bool captures_ok = shared_rx_start();
    const bool graph_caps_ok = graph_capture_start();
    const bool sinks_ok = graph_sinks_start();
+   graph_io_runtime_initialized=true;
    if(!server_ic_retry_source)
       server_ic_retry_source=g_timeout_add_seconds(2,server_ic_retry,NULL);
    server_ic_schedule();
