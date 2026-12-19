@@ -50,6 +50,9 @@ struct grant {
    uint8_t key[RR_RTP_KEY_LEN];
    uint32_t ssrc;
    uint64_t expires;
+   uint64_t diag_at;
+   unsigned diag_rx_frames, diag_rx_rejected;
+   uint64_t diag_rx_bytes;
    bool headers, force, relay;
    uint8_t stream, direction;
 };
@@ -336,6 +339,11 @@ static void open_pools(void) {
 }
 
 static void revoke_attachment(struct grant *g) {
+   if (g->client && g->attachment)
+      Log(LOG_INFO, "media.rtp",
+          "Grant revoked channel=%.64s actor=%.64s relay=%d force=%d rx-frames=%u rx-rejected=%u",
+          g->uuid, g->client->chatname, g->relay, g->force,
+          g->diag_rx_frames, g->diag_rx_rejected);
    struct rr_mediachan *channel = media_chan_find_uuid(g->uuid);
 
    if (g->client && channel && channel->direction == RR_BINFRAME_DIR_TX && g->client->is_ptt && !strcmp(g->client->ptt_room, channel->room) &&
@@ -402,6 +410,7 @@ static bool receive_frame(void *user, const uint8_t *data, size_t length) {
    struct grant *g = user;
 
    if (!valid(g) || (uint64_t)mono_us() >= g->expires) {
+      g->diag_rx_rejected++;
       return false;
    }
 
@@ -416,7 +425,7 @@ static bool receive_frame(void *user, const uint8_t *data, size_t length) {
          return false;
       }
       rr_traffic_count(g->client, false, true, length);
-
+      g->diag_rx_frames++; g->diag_rx_bytes += length;
       return ws_binframe_process_mg(g->client, (const char *)data, length);
    }
    struct rr_mediachan *channel = media_chan_find_uuid(g->uuid);
@@ -436,7 +445,7 @@ static bool receive_frame(void *user, const uint8_t *data, size_t length) {
       return false;
    }
    rr_traffic_count(g->client, false, true, length);
-
+   g->diag_rx_frames++; g->diag_rx_bytes += length;
    return ws_binframe_process_mg(g->client, (const char *)data, length);
 }
 
@@ -479,6 +488,10 @@ static void poll_media(const char *event, const char *data, rrconn_t *c, void *u
 
       if (!channel_rtp_enabled(media_chan_find_uuid(g->uuid)) ||
           !valid(g) || (!g->force && now >= g->expires)) {
+         Log(LOG_INFO, "media.rtp",
+             "Grant expired or revoked channel=%.64s actor=%.64s policy=%d valid=%d force=%d",
+             g->uuid, g->client->chatname,
+             channel_rtp_enabled(media_chan_find_uuid(g->uuid)), valid(g), g->force);
          remove_grant(g);
          continue;
       }
@@ -491,6 +504,19 @@ static void poll_media(const char *event, const char *data, rrconn_t *c, void *u
 
    for (unsigned i = 0; i < pool_count; i++) {
       rr_rtp_socket_poll(pools[i].socket, now, NULL, receive_frame);
+   }
+   for (unsigned i = 0; i < MAX_GRANTS; ++i) {
+      struct grant *g = &grants[i];
+      if (!g->client || !g->attachment) continue;
+      if (!g->diag_at) g->diag_at = now;
+      if (now - g->diag_at < UINT64_C(10000000)) continue;
+      struct rr_mediachan *channel = media_chan_find_uuid(g->uuid);
+      Log(LOG_INFO, "media.rtp",
+          "10s grant channel=%.64s actor=%.64s direction=%u relay=%d force=%d active=%d rx-frames=%u rx-rejected=%u rx-bytes=%llu",
+          g->uuid, g->client->chatname, channel ? channel->direction : g->direction,
+          g->relay, g->force, rr_rtp_socket_active(g->attachment, now),
+          g->diag_rx_frames, g->diag_rx_rejected, (unsigned long long)g->diag_rx_bytes);
+      g->diag_at = now; g->diag_rx_frames = g->diag_rx_rejected = 0; g->diag_rx_bytes = 0;
    }
 
    for (unsigned i = 0; i < MAX_GRANTS; i++) {
@@ -527,6 +553,9 @@ static void sent(const char *event, const void *data, size_t length, rrconn_t *c
    }
    /* A disabled rig never advertises an RTP endpoint or keeps a grant. */
    if (!channel_rtp_enabled(channel)) {
+      if (!strcmp(cmd, "subscribed") || !strcmp(cmd, "available"))
+         Log(LOG_INFO, "media.rtp", "Offer suppressed channel=%.64s actor=%.64s command=%s reason=server-rig-policy",
+             channel->uuid, client->chatname, cmd);
       for (unsigned i = 0; i < MAX_GRANTS; ++i)
          if (grants[i].client == client && !strcmp(grants[i].uuid, channel->uuid))
             remove_grant(&grants[i]);
@@ -575,6 +604,11 @@ static void sent(const char *event, const void *data, size_t length, rrconn_t *c
       /* A four-minute client refresh must extend the existing five-minute grant, not detach an active RTP socket and rotate its key/SSRC. The client already
        * recognizes identical grants and keeps playback uninterrupted. Revalidate authorization on every refresh. */
       bool reuse = g->attachment && g->ssrc && g->pool == pool && g->expires > mono_us() && valid(g);
+      Log(LOG_INFO, "media.rtp",
+          "Grant response channel=%.64s actor=%.64s direction=%u pool=%s force=%d reuse=%d endpoint=%s",
+          channel->uuid, client->chatname, channel->direction,
+          pool ? pool->section : "(none)", force, reuse,
+          *endpoint ? endpoint : "(no candidates)");
 
       if (!reuse) {
          if (g->attachment) {
@@ -727,6 +761,11 @@ static void request(const char *event, const void *data, size_t length, rrconn_t
       return;
    }
    bool force = !strcmp(dict_get(d, "media.transport", ""), "direct");
+   if (!strcmp(cmd, "subscribe") || !strcmp(cmd, "unsubscribe"))
+      Log(LOG_INFO, "media.rtp",
+          "Media request channel=%.64s actor=%.64s command=%s direction=%u requested=%s enabled=%d",
+          uuid, client->chatname, cmd, channel->direction,
+          dict_get(d, "media.transport", "auto"), channel_rtp_enabled(channel));
    if (!channel_rtp_enabled(channel)) {
       for (unsigned i = 0; i < MAX_GRANTS; ++i)
          if (grants[i].client == client && !strcmp(grants[i].uuid, uuid))
