@@ -14,6 +14,62 @@ void Log(logpriority_t priority, const char *subsys, const char *fmt, ...) {
 }
 
 #include "../audio.routing.h"
+extern bool rrserver_audio_routing_test_io_changed(
+   const rr_audio_route_document_t *previous,
+   const rr_audio_route_document_t *next);
+
+static void graph_io_refresh_test(void) {
+   rr_audio_route_document_t *a=g_new0(rr_audio_route_document_t,1);
+   rr_audio_route_document_t *b=g_new0(rr_audio_route_document_t,1);
+   assert(a && b);
+   rr_audio_route_document_init(a);
+   rr_audio_route_document_init(b);
+   assert(!rrserver_audio_routing_test_io_changed(a,b));
+
+   /* First physical cable must start a capture worker even when
+    * the user only completed the second end of a paired trunk. */
+   b->capture_count=1;
+   g_strlcpy(b->captures[0].name,"pulse:test",sizeof(b->captures[0].name));
+   b->captures[0].sample_rate_hz=48000;
+   b->captures[0].channels=2;
+   assert(rrserver_audio_routing_test_io_changed(a,b));
+   *a=*b;
+   assert(!rrserver_audio_routing_test_io_changed(a,b));
+   b->captures[0].x += 42.;
+   b->captures[0].y += 19.;
+   assert(!rrserver_audio_routing_test_io_changed(a,b));
+   b->capture_edge_count=1;
+   b->capture_edges[0].capture_index=0;
+   b->capture_edges[0].source_channel=0;
+   b->capture_edges[0].target_channel=0;
+   b->capture_edges[0].gain_percent=100;
+   g_strlcpy(b->capture_edges[0].rig_uuid,"rig-test",
+             sizeof(b->capture_edges[0].rig_uuid));
+   assert(rrserver_audio_routing_test_io_changed(a,b));
+   *a=*b;
+   assert(!rrserver_audio_routing_test_io_changed(a,b));
+   b->capture_edges[0].gain_percent=150;
+   assert(rrserver_audio_routing_test_io_changed(a,b));
+   *a=*b;
+   b->capture_edges[0].target_channel=1;
+   assert(rrserver_audio_routing_test_io_changed(a,b));
+   *a=*b;
+   b->sink_count=1;
+   b->sinks[0].sample_rate_hz=48000;
+   b->sinks[0].channels=2;
+   assert(rrserver_audio_routing_test_io_changed(a,b));
+   *a=*b;
+   b->sink_edge_count=1;
+   b->sink_edges[0].sink_index=0;
+   b->sink_edges[0].source_channel=0;
+   b->sink_edges[0].sink_channel=1;
+   g_strlcpy(b->sink_edges[0].rig_uuid,"rig-test",
+             sizeof(b->sink_edges[0].rig_uuid));
+   assert(rrserver_audio_routing_test_io_changed(a,b));
+   g_free(a);
+   g_free(b);
+}
+
 
 /* Broken PCM documents must be diagnosed precisely, never silently repaired. */
 static void server_ic_plan_test(void) {
@@ -1033,6 +1089,7 @@ static void tone_runtime_test(void) {
    assert(rrserver_audio_routing_apply(rrserver_audio_routing_default()));
 }
 int main(void) {
+   graph_io_refresh_test();
    graph_parser_diagnostics_test();
    server_ic_plan_test();
    tone_runtime_test();
