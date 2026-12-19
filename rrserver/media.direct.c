@@ -424,9 +424,19 @@ static bool receive_frame(void *user, const uint8_t *data, size_t length) {
           frame.hdr.direction != RR_BINFRAME_DIR_TX || frame.hdr.subsystem != RR_BINFRAME_SUBSYS_AUDIO) {
          return false;
       }
+      /* RTP-home uses the client-facing relay stream (128+), not a local
+       * owner media-channel index. Forward through the authenticated relay
+       * mapping, which validates subscription, room and owner stream before
+       * translating to the owning server's stream. */
+      rr_media_binary_t io = {.frame = (void *)data, .length = length, .setup = false};
+      rr_relay_media_incoming(RR_MEDIA_BINARY_EVENT, &io, sizeof(io), g->client, NULL);
+      if (!io.handled || !io.result) {
+         g->diag_rx_rejected++;
+         return false;
+      }
       rr_traffic_count(g->client, false, true, length);
       g->diag_rx_frames++; g->diag_rx_bytes += length;
-      return ws_binframe_process_mg(g->client, (const char *)data, length);
+      return true;
    }
    struct rr_mediachan *channel = media_chan_find_uuid(g->uuid);
 
@@ -670,6 +680,37 @@ static void sent(const char *event, const void *data, size_t length, rrconn_t *c
 
       return;
    }
+}
+
+/* A mesh-owned channel has a client-local stream number unrelated to the
+ * owner's media_channels[] slot. Send the *translated* relay frame on RTP
+ * only when its exact grant is live. Do not allow UUID-only cross-session
+ * matching or silently mark an undelivered frame handled. */
+bool rrserver_direct_relay_send(rrconn_t *client, const char *uuid, unsigned stream,
+                                const void *data, size_t length) {
+   if (!client || !uuid || !*uuid || !stream || !data ||
+       length > RR_RTP_MAX_FRAME) return false;
+   struct rr_binframe frame;
+   if (rr_binframe_parse(data, length, &frame) ||
+       frame.hdr.stream != stream || frame.hdr.direction != RR_BINFRAME_DIR_RX ||
+       frame.hdr.subsystem != RR_BINFRAME_SUBSYS_AUDIO) return false;
+   const uint64_t at = mono_us();
+   for (unsigned i = 0; i < MAX_GRANTS; i++) {
+      struct grant *g = &grants[i];
+      if (g->client != client || !g->relay || g->stream != stream ||
+          g->direction != RR_BINFRAME_DIR_RX || strcmp(g->uuid, uuid))
+         continue;
+      if (!valid(g) || at >= g->expires ||
+          !rr_rtp_socket_active(g->attachment, at)) {
+         g->diag_tx_rejected++;
+         return false;
+      }
+      bool sent = rr_rtp_socket_send(g->attachment, data, length, at);
+      if (sent) { g->diag_tx_frames++; g->diag_tx_bytes += length; }
+      else g->diag_tx_rejected++;
+      return sent;
+   }
+   return false;
 }
 
 /* Home-server grants use the same listener pools, ACLs and private keys as local rigs. */
