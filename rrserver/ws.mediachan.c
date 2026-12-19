@@ -706,7 +706,7 @@ bool ws_media_broadcast_subscribed(struct rr_mediachan *cp, const uint8_t *paylo
 static struct {
    char uuid[64];
    guint64 since_us;
-   unsigned sent, blocked_queue, failed_send, eligible;
+   unsigned produced, sent, blocked_queue, failed_send, eligible;
    size_t bytes;
 } ws_audio_delivery_diag[128];
 static void ws_audio_delivery_sample(const struct rr_mediachan *cp, int result, size_t bytes) {
@@ -720,7 +720,8 @@ static void ws_audio_delivery_sample(const struct rr_mediachan *cp, int result, 
    if (slot == G_N_ELEMENTS(ws_audio_delivery_diag)) return;
    __typeof__(ws_audio_delivery_diag[0]) *d = &ws_audio_delivery_diag[slot];
    if (!d->uuid[0]) g_strlcpy(d->uuid, cp->uuid, sizeof(d->uuid));
-   if (result >= 0) d->eligible++;
+   if (result == -2) d->produced++;
+   if (result >= 0 || result == -1) d->eligible++;
    if (result == 1) { d->sent++; d->bytes += bytes; }
    else if (result == 0) d->failed_send++;
    else if (result == -1) d->blocked_queue++;
@@ -728,9 +729,9 @@ static void ws_audio_delivery_sample(const struct rr_mediachan *cp, int result, 
    if (!d->since_us) d->since_us = now;
    if (now - d->since_us >= G_GUINT64_CONSTANT(10000000)) {
       Log(LOG_INFO, "ws.media",
-          "RX WebSocket fanout/10s channel=%s eligible=%u sent=%u queued-blocked=%u send-failed=%u sent-bytes=%zu",
-          d->uuid, d->eligible, d->sent, d->blocked_queue, d->failed_send, d->bytes);
-      d->sent = d->blocked_queue = d->failed_send = d->eligible = 0;
+          "RX WebSocket fanout/10s channel=%s produced=%u eligible=%u sent=%u queued-blocked=%u send-failed=%u sent-bytes=%zu",
+          d->uuid, d->produced, d->eligible, d->sent, d->blocked_queue, d->failed_send, d->bytes);
+      d->produced = d->sent = d->blocked_queue = d->failed_send = d->eligible = 0;
       d->bytes = 0;
       d->since_us = now;
    }
@@ -758,6 +759,7 @@ static bool ws_media_send_frame_filtered(struct rr_mediachan *cp, rrconn_t *targ
 
    rr_media_fanout_t fanout = {.channel = cp, .frame = frame, .length = flen, .target = target, .exclude = exclude, .setup = setup};
    event_emit_binary(RR_MEDIA_FANOUT_EVENT, NULL, &fanout, sizeof(fanout));
+   if (!setup) ws_audio_delivery_sample(cp, -2, 0);
    rrconn_t *cur = target ? target : http_client_list;
    const bool gps_snapshot = target && cp->subsystem == RR_BINFRAME_SUBSYS_MODEM && !memcmp(codecbuf, "gpsp", 4);
    unsigned snapshot_sent = 0;
