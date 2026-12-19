@@ -233,6 +233,66 @@ static bool relay_ptt_request(dict *message, bool *enabled) {
    }
    return false;
 }
+/* PTT request/rejection correlation on transit nodes. Reply envelopes
+ * reverse origin and destination; the relay session ID stays unchanged.
+ * Keep this bounded and short-lived: no payloads, credentials or audio. */
+typedef struct {
+   bool state;
+   gint64 when_us;
+   char room[128];
+} relay_ptt_trace_t;
+static GHashTable *relay_ptt_traces;
+static char *relay_ptt_trace_key(const char *request_origin,
+                                const char *request_dest,const char *session) {
+   return g_strdup_printf("%s/%s/%s",request_origin?request_origin:"",
+                          request_dest?request_dest:"",session?session:"");
+}
+static void relay_ptt_trace_save(const char *origin,const char *destination,
+                                 const char *session,dict *message) {
+   bool on=false;
+   if (!relay_ptt_request(message,&on) || !origin || !destination ||
+       !session || !*session) return;
+   if (!relay_ptt_traces)
+      relay_ptt_traces=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,g_free);
+   gint64 at=g_get_monotonic_time();
+   GHashTableIter iter;gpointer key,value;
+   g_hash_table_iter_init(&iter,relay_ptt_traces);
+   while(g_hash_table_iter_next(&iter,&key,&value)) {
+      relay_ptt_trace_t *old=value;
+      if(at-old->when_us>30*G_USEC_PER_SEC)
+         g_hash_table_iter_remove(&iter);
+   }
+   if (g_hash_table_size(relay_ptt_traces)>=256)
+      g_hash_table_remove_all(relay_ptt_traces);
+   relay_ptt_trace_t *trace=g_new0(relay_ptt_trace_t,1);
+   trace->state=on;trace->when_us=at;
+   g_strlcpy(trace->room,rr_relay_message_room(message)?
+             rr_relay_message_room(message):"",sizeof(trace->room));
+   g_hash_table_replace(relay_ptt_traces,
+                        relay_ptt_trace_key(origin,destination,session),trace);
+}
+static void relay_ptt_trace_reply(const char *reply_origin,const char *reply_dest,
+                                  const char *session,dict *reply,
+                                  const char *ingress,const char *next,bool delivered) {
+   if (!relay_ptt_traces || !reply || !session) return;
+   char *key=relay_ptt_trace_key(reply_dest,reply_origin,session);
+   relay_ptt_trace_t *trace=g_hash_table_lookup(relay_ptt_traces,key);
+   if (trace && g_get_monotonic_time()-trace->when_us<=30*G_USEC_PER_SEC &&
+       !strcmp(dict_get(reply,"msg.type",""),"error")) {
+      char dest_label[192],source_label[192],ingress_label[192],next_label[192];
+      Log(LOG_WARN,"relay.ptt",
+          "Forwarded PTT %s rejection: delivery=%s room=%s rejected-by=%s return-to=%s ingress=%s next-hop=%s session=%s reason=%.200s",
+          trace->state?"ON":"OFF",delivered?"sent":"FAILED",
+          *trace->room?trace->room:"(unknown)",
+          rrserver_links_format_node(reply_origin,source_label,sizeof(source_label)),
+          rrserver_links_format_node(reply_dest,dest_label,sizeof(dest_label)),
+          rrserver_links_format_node(ingress,ingress_label,sizeof(ingress_label)),
+          next?rrserver_links_format_node(next,next_label,sizeof(next_label)):"(unreachable)",
+          session,dict_get(reply,"error.msg","(no reason supplied)"));
+      g_hash_table_remove(relay_ptt_traces,key);
+   }
+   g_free(key);
+}
 /* Send a link envelope, adding the authenticated origin IP for requests. */
 bool rr_relay_packet(const char *dest, const char *kind, const char *session, const char *username, dict *payload) {
    if (!strcmp(kind, "request")) {
@@ -772,6 +832,7 @@ static void route_request(const char *event, const void *data, size_t length, rr
       }
    }
    bool sent = request && rr_relay_packet(c->owner, "request", origin->id, client->user->name, request);
+   if (sent) relay_ptt_trace_save(rrserver_links_node(),c->owner,origin->id,request);
    bool requested_ptt=false;
    if (relay_ptt_request(io->message,&requested_ptt)) {
       char destination_label[192],next_label[192];
@@ -1285,6 +1346,11 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
                                 relay_ptt_request(d,&ptt_state);
          const char *next=rrserver_links_route(dest);
          const bool forwarded=rrserver_links_send(dest,envelope);
+         if (ptt_forward && forwarded)
+            relay_ptt_trace_save(origin,dest,id,d);
+         if (!strcmp(kind,"reply")) {
+            relay_ptt_trace_reply(origin,dest,id,d,ingress,rrserver_links_route(dest),forwarded);
+         }
          if (ptt_forward) {
             char destination_label[192],next_label[192],origin_label[192],
                  ingress_label[192];
@@ -1569,6 +1635,9 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
          dict_del(d, "identity.destination");
          dict_del(d, "identity.username");
       }
+      /* Origin-side rejection, after signature validation. Transit nodes
+       * report the same rejection on its return path before delivery. */
+      relay_ptt_trace_reply(origin,dest,id,d,ingress,NULL,true);
 
       for (struct relay_client *c = rr_relay_clients; c; c = c->next) {
          if (!strcmp(c->id, id)) {
