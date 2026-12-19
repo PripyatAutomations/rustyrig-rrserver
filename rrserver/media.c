@@ -18,6 +18,7 @@
 #include <librustyaxe/transport.h>
 #include <librrprotocol/media.health.h>
 #include <librrprotocol/rrprotocol.h>
+#include <librrprotocol/codecneg.h>
 #include <librrprotocol/ws.mediachan.h>
 #include <libfwdspmgr/fwdsp-mgr.h>
 #include <libfwdspmgr/fwdsp-ctl.h>
@@ -457,7 +458,9 @@ static bool media_rx_has_talker(rr_server_rig_t *radio, const struct rr_mediacha
    return radio && rig.ptt_rig == radio && talker && (channel->vfo == RR_BINFRAME_VFO_NA || talker->ptt_vfo == 'A' + channel->vfo);
 }
 
-static void media_feed_rx(rr_server_rig_t *radio, const void *samples, size_t len, bool talkback) {
+static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
+                                 size_t len, bool talkback,
+                                 unsigned rate, unsigned channels) {
    uint8_t index = rr_rig_registry_media_index(rig.rigs, radio);
 
    for (int i = 0; i < MAX_MEDIA_CHANNELS; i++) {
@@ -465,6 +468,15 @@ static void media_feed_rx(rr_server_rig_t *radio, const void *samples, size_t le
 
       if (!channel->uuid[0] || channel->subsystem != RR_BINFRAME_SUBSYS_AUDIO || channel->direction != RR_BINFRAME_DIR_RX || channel->rig != index ||
           !channel->codec[0] || index == RR_BINFRAME_RIG_NA) {
+         continue;
+      }
+      rr_audio_codec_format_t wire_pcm = {0};
+      if (rr_audio_codec_format(channel->codec, &wire_pcm)) {
+         if (wire_pcm.pcm_rate_hz != rate ||
+             wire_pcm.pcm_channels != channels) continue;
+      } else if (rate != 16000 || channels != 1) {
+         /* Custom/legacy encoder recipes retain the canonical 16k mono
+          * contract unless they acquire explicit format descriptors. */
          continue;
       }
 
@@ -518,7 +530,7 @@ static void server_codec_tx_pcm(rr_server_rig_t *radio, const void *pcm, size_t 
        port.rate_hz != 16000) {
       return;
    }
-   media_feed_rx(radio, pcm, bytes, talkback);
+   media_feed_rx_format(radio, pcm, bytes, talkback, 16000, 1);
 }
 
 /* Same headless 16 kHz PCM mixer used in rrclient. Each rig has its own
@@ -1480,6 +1492,25 @@ static unsigned server_audio_rate(rr_server_rig_t *radio) {
    return (unsigned)rate;
 }
 
+/* The native RX host can publish full-bandwidth Opus without passing
+ * through the narrowband audio/serial mixers. Capture is still owned by
+ * the one physical sound-card worker; there is no second device opener. */
+static void server_audio_feed_hq_codec(rr_server_audio_host_t *host,
+                                      const int16_t *stereo, size_t frames) {
+   if (!host || !host->radio || !stereo || host->hq_rate != 48000 ||
+       frames != 960 || !host->execution_bound ||
+       !host->execution_route.capture_to_rx) return;
+   const unsigned mask = (unsigned)g_atomic_int_get(&host->graph_capture_mask);
+   if (!(mask & RR_AG_CHANNEL_STEREO)) return;
+   if (mask == RR_AG_CHANNEL_STEREO)
+      media_feed_rx_format(host->radio, stereo, frames * 2 * sizeof(int16_t),
+                           false, 48000, 2);
+   int16_t mono[960];
+   const unsigned lane = mask == RR_AG_CHANNEL_RIGHT ?
+      RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+   if (rr_pcm_pack_transport_s16(mono, stereo, frames, lane))
+      media_feed_rx_format(host->radio, mono, sizeof(mono), false, 48000, 1);
+}
 /* Network encoders consume one explicitly selected mono lane. The
  * mixer uses interleaved L/R storage internally; codec transport must not
  * infer that the two lanes are one signal or average them. */
@@ -1605,6 +1636,9 @@ static void server_audio_rx_hq_output_epoch(const int16_t *stereo, size_t frames
       return;
    }
    const gint graph_mask = g_atomic_int_get(&host->graph_capture_mask);
+   /* Native 48k Opus feeds the same per-rig encoder catalog, bypassing
+    * only the 16k converter. Stereo is published only when L/R are wired. */
+   server_audio_feed_hq_codec(host, stereo, frames);
    if (!rr_pcm_pack_transport_s16(mono, stereo, frames,
                                   graph_mask == RR_AG_CHANNEL_RIGHT ?
                                   RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT))
