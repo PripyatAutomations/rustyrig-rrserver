@@ -526,10 +526,9 @@ static void server_codec_tx_pcm(rr_server_rig_t *radio, const void *pcm, size_t 
    }
    char id[128];
    rr_audio_route_port_descriptor_t port;
-   if (!rr_audio_route_transport_id(rr_server_rig_id(radio), id, sizeof(id)) || !rr_audio_route_transport_port_at(id, false, &port) || port.output ||
-       port.rate_hz != 16000) {
-      return;
-   }
+   if (!rr_audio_route_transport_id(rr_server_rig_id(radio), id, sizeof(id)) ||
+       !rr_audio_route_transport_port_format_at(id, false, 16000, 1, 0, &port) ||
+       port.output || port.rate_hz != 16000) return;
    media_feed_rx_format(radio, pcm, bytes, talkback, 16000, 1);
 }
 
@@ -1997,10 +1996,14 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
    }
    char id[128];
    rr_audio_route_port_descriptor_t port;
-   if (!rr_audio_route_transport_id(rr_server_rig_id(radio), id, sizeof(id)) || !rr_audio_route_transport_port_at(id, true, &port) || !port.output ||
-       port.rate_hz != 16000) {
-      return;
-   }
+   rr_audio_codec_format_t decoded_contract = {0};
+   if (!rr_audio_codec_format(channel->codec, &decoded_contract))
+      decoded_contract = (rr_audio_codec_format_t){16000, 1, 0};
+   if (!rr_audio_route_transport_id(rr_server_rig_id(radio), id, sizeof(id)) ||
+       !rr_audio_route_transport_port_format_at(
+          id, true, decoded_contract.pcm_rate_hz,
+          decoded_contract.pcm_channels, 0, &port) || !port.output ||
+       port.rate_hz != decoded_contract.pcm_rate_hz) return;
    /* Talker eligibility was verified before entering the transport
     * decoder's PCM output. The graph decides destinations, not PTT rights.
     * Codec processes are still started lazily by media_feed_rx. */
