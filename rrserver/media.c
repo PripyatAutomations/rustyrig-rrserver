@@ -1480,18 +1480,17 @@ static unsigned server_audio_rate(rr_server_rig_t *radio) {
    return (unsigned)rate;
 }
 
-/* The mixer renders stereo for client playback. Server encoders and serial
- * decoders consume mono, so fold identical routed channels at the one and
- * only 16 kHz output bus (no second resampling stage). */
+/* Network encoders consume one explicitly selected mono lane. The
+ * mixer uses interleaved L/R storage internally; codec transport must not
+ * infer that the two lanes are one signal or average them. */
 static void server_audio_transport_output_epoch(const int16_t *stereo, size_t frames, void *userdata) {
    rr_server_audio_host_t *host = userdata;
    if (!host || !host->radio || !stereo || frames != 320) {
       return;
    }
    int16_t mono[320];
-   for (size_t i = 0; i < frames; i++) {
-      mono[i] = (int16_t)(((int32_t)stereo[i * 2] + stereo[i * 2 + 1]) / 2);
-   }
+   if (!rr_pcm_pack_transport_s16(mono, stereo, frames, RR_AG_CHANNEL_LEFT))
+      return;
    /* This is the existing fwdsp subscriber-aware encoder entry point.
     * A source mixed here never keys TX or owns PTT. */
    rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(host->radio), RR_AUDIO_TONE_NETWORK_16,
@@ -1516,9 +1515,8 @@ static void server_audio_aux_output_epoch(const int16_t *stereo, size_t frames, 
       return;
    }
    int16_t mono[320];
-   for (size_t i = 0; i < frames; i++) {
-      mono[i] = (int16_t)(((int32_t)stereo[i * 2] + stereo[i * 2 + 1]) / 2);
-   }
+   if (!rr_pcm_pack_transport_s16(mono, stereo, frames, RR_AG_CHANNEL_LEFT))
+      return;
    rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(host->radio), RR_AUDIO_TONE_AUX_16,
       16000, mono, frames, 1, g_get_monotonic_time());
    rrserver_serial_rx_pcm(host->radio, mono, sizeof(mono));
@@ -1597,19 +1595,20 @@ static void server_audio_rx_hq_output_epoch(const int16_t *stereo, size_t frames
       return;
    }
    if (!host->execution_bound || !host->execution_route.capture_to_rx) return;
-   /* Physical capture may be stereo, but both narrowband consumers must
-    * receive the same mono RX stream, not one channel each. Downmix at
-    * native clock, then the 16k bus performs its single SRC. */
+   /* Narrowband codec and serial RX are mono consumers. Select one
+    * explicitly routed physical lane at native clock before the single
+    * 16 kHz SRC. Never fold down stereo by averaging independent signals.
+    * With both patched, the existing mono RX codec chooses L until the
+    * media channel negotiates a true stereo format. */
    int16_t mono[960];
    if (frames > G_N_ELEMENTS(mono)) {
       return;
    }
    const gint graph_mask = g_atomic_int_get(&host->graph_capture_mask);
-   for (size_t i = 0; i < frames; i++) {
-      /* A single wired channel is not inherently 6 dB quieter. When
-       * two graph input lanes are wired, average their stereo sum. */
-      mono[i] = (int16_t)(graph_mask == 1 ? stereo[2 * i] : graph_mask == 2 ? stereo[2 * i + 1] : ((int32_t)stereo[2 * i] + stereo[2 * i + 1]) / 2);
-   }
+   if (!rr_pcm_pack_transport_s16(mono, stereo, frames,
+                                  graph_mask == RR_AG_CHANNEL_RIGHT ?
+                                  RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT))
+      return;
    if (host->execution_route.capture_to_rx) {
       rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(host->radio), RR_AUDIO_TONE_RX_HQ,
          host->hq_rate, mono, frames, 1, g_get_monotonic_time());
