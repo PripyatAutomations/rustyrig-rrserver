@@ -283,6 +283,16 @@ static void audio_delivery_count(const char *uuid) {
    G_UNLOCK(audio_delivery_stats);
 }
 /* Called by the server's tab-scoped status snapshot publisher. */
+/* The same metric for one named SDR transport instead of a rig group. */
+uint64_t rrserver_ws_media_audio_deliveries_channel(const char *channel_uuid) {
+   if (!channel_uuid || !*channel_uuid) return 0;
+   G_LOCK(audio_delivery_stats);
+   const guint64 *counter = audio_delivery_totals ?
+      g_hash_table_lookup(audio_delivery_totals, channel_uuid) : NULL;
+   const uint64_t value = counter ? *counter : 0;
+   G_UNLOCK(audio_delivery_stats);
+   return value;
+}
 uint64_t rrserver_ws_media_audio_deliveries(const char *rig_uuid) {
    if (!rig_uuid || !*rig_uuid) return 0;
    uint64_t count = 0;
