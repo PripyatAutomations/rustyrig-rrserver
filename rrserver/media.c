@@ -833,7 +833,9 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
       Log(LOG_INFO, "audio.device", "SrvRouting capture %s: first %zu PCM frames from physical card; %u rig lane(s)",
           capture->name, frames, capture->lanes->len);
    }
-   int16_t *mono = g_new(int16_t, frames);
+   /* One bounded scratch lane on the core stack. No per-tick heap
+    * allocation even when multiple rigs share the same capture card. */
+   int16_t mono[4096];
    g_mutex_lock(&server_audio_lock);
    for (guint i = 0; i < capture->lanes->len; i++) {
       const rr_graph_capture_lane_t *lane = g_ptr_array_index(capture->lanes, i);
@@ -850,15 +852,18 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
       if (!host || !host->rx_hq) {
          continue;
       }
+      rr_pcm_channel_view_s16_t channel = {0};
+      if (!rr_pcm_channel_view_interleaved_s16(&channel, pcm,
+                                               capture->channels, lane->source_channel))
+         continue;
       for (size_t n = 0; n < frames; n++) {
-         gint sample = (gint)pcm[n * capture->channels + lane->source_channel];
+         gint sample = channel.samples[n * channel.stride];
          mono[n] = (int16_t)CLAMP(sample * (gint)lane->gain_percent / 100, -32768, 32767);
       }
       server_audio_sync_rx_gains(host);
       rr_audio_engine_push_pcm(host->rx_hq, lane->stream_id, mono, frames);
    }
    g_mutex_unlock(&server_audio_lock);
-   g_free(mono);
 }
 static void graph_capture_stop(void) {
    GPtrArray *old = graph_captures;
