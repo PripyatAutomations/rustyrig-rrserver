@@ -2827,6 +2827,38 @@ static void rrserver_handle_codec_select(const char *event, const char *data, rr
 }
 
 // Late subscribers need container/codec headers before the next media packet.
+/* Transport metrics use real encoded frames, not 16k PCM samples.
+ * Decoder ingress and fanout can be called by different workers, so
+ * collect under a small lock; status queries never touch media buffers. */
+extern uint64_t rrserver_ws_media_audio_deliveries(const char *rig_uuid);
+G_LOCK_DEFINE_STATIC(server_audio_frame_stats);
+static GHashTable *server_tx_received_frames;
+void rrserver_media_audio_network_frame_stats(const char *rig_uuid,
+                                               uint64_t *rx_deliveries,
+                                               uint64_t *tx_received) {
+   if (rx_deliveries) *rx_deliveries = rrserver_ws_media_audio_deliveries(rig_uuid);
+   if (tx_received) {
+      *tx_received = 0;
+      G_LOCK(server_audio_frame_stats);
+      const guint64 *value = server_tx_received_frames && rig_uuid ?
+         g_hash_table_lookup(server_tx_received_frames, rig_uuid) : NULL;
+      if (value) *tx_received = *value;
+      G_UNLOCK(server_audio_frame_stats);
+   }
+}
+static void server_audio_tx_received_count(const char *rig_uuid) {
+   if (!rig_uuid || !*rig_uuid) return;
+   G_LOCK(server_audio_frame_stats);
+   if (!server_tx_received_frames)
+      server_tx_received_frames = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   guint64 *value = g_hash_table_lookup(server_tx_received_frames, rig_uuid);
+   if (!value) {
+      value = g_new0(guint64, 1);
+      g_hash_table_insert(server_tx_received_frames, g_strdup(rig_uuid), value);
+   }
+   ++*value;
+   G_UNLOCK(server_audio_frame_stats);
+}
 static void rrserver_media_talker_frame(const char *event, const void *payload, size_t len, rrconn_t *cptr, void *user) {
    (void)event;
    (void)user;
@@ -2861,6 +2893,9 @@ static void rrserver_media_talker_frame(const char *event, const void *payload, 
       char description[512];
       Log(LOG_WARN, "pcm.hub", "Unable to decode incoming TX audio for %s on channel %s", cptr->chatname,
           media_chan_description(channel, cfg_get("station.name"), description, sizeof(description)));
+   } else if (channel->subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
+              channel->direction == RR_BINFRAME_DIR_TX) {
+      server_audio_tx_received_count(channel->rig_uuid);
    }
 }
 
