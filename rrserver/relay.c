@@ -1734,7 +1734,15 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
                      if (!rr_binframe_parse(m->frame, m->size, &frame) && frame.hdr.stream == m->owner_stream) {
                         m->frame[11] = m->stream;
 
-                        if (rrserver_transport_can_send_binary(c->client)) {
+                        /* The owner frame was mapped to the client's
+                         * 128+ stream above. RTP-home grants live on this
+                         * relay's socket, not the owning server's socket.
+                         * Headers/setup still go through reliable WSS.
+                         * If RTP has no live grant, retain WSS delivery. */
+                        bool sent_rtp = !m->setup && m->home &&
+                           rrserver_direct_relay_send(c->client, m->uuid, m->stream,
+                                                      m->frame, m->size);
+                        if (!sent_rtp && rrserver_transport_can_send_binary(c->client)) {
                            size_t limit = m->setup ? 262144u : 8192u;
                            size_t queued = rr_transport_queued_bytes(c->client->native_transport);
 
