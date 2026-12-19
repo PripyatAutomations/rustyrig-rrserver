@@ -217,18 +217,18 @@ static bool catalog_mutation_fresh(dict *d, const char *owner) {
 /* PTT is carried in the existing CAT or generic property request schema.
  * This helper only recognizes an explicit PTT mutation: it never assumes
  * that unrelated commands, replies or room-voice talk events key a rig. */
-static bool relay_ptt_request(const dict *message, bool *enabled) {
+static bool relay_ptt_request(dict *message, bool *enabled) {
    if (!message || !enabled) return false;
-   const char *family=dict_get((dict *)message,"msg.type","");
+   const char *family=dict_get(message,"msg.type","");
    if (!strcmp(family,"cat") &&
-       !strcmp(dict_get((dict *)message,"cat.cmd",""),"ptt")) {
-      *enabled=dict_get_bool((dict *)message,"cat.ptt",false);
+       !strcmp(dict_get(message,"cat.cmd",""),"ptt")) {
+      *enabled=dict_get_bool(message,"cat.ptt",false);
       return true;
    }
    if (!strcmp(family,"property") &&
-       !strcmp(dict_get((dict *)message,"property.cmd",""),"set") &&
-       !strcmp(dict_get((dict *)message,"property.name",""),"ptt")) {
-      *enabled=dict_get_bool((dict *)message,"property.value",false);
+       !strcmp(dict_get(message,"property.cmd",""),"set") &&
+       !strcmp(dict_get(message,"property.name",""),"ptt")) {
+      *enabled=dict_get_bool(message,"property.value",false);
       return true;
    }
    return false;
@@ -1267,12 +1267,14 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
          const bool ptt_forward=!strcmp(kind,"request") &&
                                 relay_ptt_request(d,&ptt_state);
          const char *next=rrserver_links_route(dest);
+         const bool forwarded=rrserver_links_send(dest,envelope);
          if (ptt_forward) {
             char destination_label[192],next_label[192],origin_label[192],
                  ingress_label[192];
-            Log(LOG_INFO,"relay.ptt",
-                "Forwarded PTT %s request: user=%s room=%s origin=%s ingress=%s destination=%s next-hop=%s session=%s",
-                ptt_state?"ON":"OFF",dict_get(envelope,"username","(unknown)"),
+            Log(forwarded?LOG_INFO:LOG_WARN,"relay.ptt",
+                "Forwarded PTT %s request: status=%s user=%s room=%s origin=%s ingress=%s destination=%s next-hop=%s session=%s",
+                ptt_state?"ON":"OFF",forwarded?"sent":"FAILED",
+                dict_get(envelope,"username","(unknown)"),
                 rr_relay_message_room(d) ? rr_relay_message_room(d) : "(none)",
                 rrserver_links_format_node(origin,origin_label,sizeof(origin_label)),
                 rrserver_links_format_node(ingress,ingress_label,sizeof(ingress_label)),
@@ -1280,11 +1282,6 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
                 next?rrserver_links_format_node(next,next_label,sizeof(next_label)):"(unreachable)",
                 id);
          }
-         const bool forwarded=rrserver_links_send(dest,envelope);
-         if (ptt_forward && !forwarded)
-            Log(LOG_WARN,"relay.ptt",
-                "Forwarded PTT %s request FAILED: destination=%s next-hop=%s origin=%s session=%s reason=mesh-send-failed",
-                ptt_state?"ON":"OFF",dest,next?next:"(unreachable)",origin,id);
       }
    } else if (!strcmp(kind, "ttl-exceeded")) {
       Log(LOG_WARN, "mesh.ttl", "TTL exceeded (returned diagnostic): origin=%s target=%s stopped-at=%s ingress=%s kind=%s session=%s",
