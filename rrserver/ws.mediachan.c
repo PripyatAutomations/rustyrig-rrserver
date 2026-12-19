@@ -728,7 +728,7 @@ static void ws_audio_delivery_sample(const struct rr_mediachan *cp, int result, 
    guint64 now = mono_us();
    if (!d->since_us) d->since_us = now;
    if (now - d->since_us >= G_GUINT64_CONSTANT(10000000)) {
-      Log(LOG_INFO, "ws.media",
+      Log(LOG_DEBUG, "ws.media",
           "RX WebSocket fanout/10s channel=%s produced=%u eligible=%u sent=%u queued-blocked=%u send-failed=%u sent-bytes=%zu",
           d->uuid, d->produced, d->eligible, d->sent, d->blocked_queue, d->failed_send, d->bytes);
       d->produced = d->sent = d->blocked_queue = d->failed_send = d->eligible = 0;
