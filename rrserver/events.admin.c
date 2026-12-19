@@ -4149,9 +4149,9 @@ static bool rr_server_audio_frame_batch_row(rr_server_rig_t *radio, void *userda
    return false;
 }
 static bool rr_server_audio_frame_batch_send(rrconn_t *client) {
-   if (!rig.rigs) return true;
    rr_server_audio_frame_batch_t batch = {.batch = g_string_sized_new(256)};
-   rr_rig_registry_foreach(rig.rigs, rr_server_audio_frame_batch_row, &batch);
+   if (rig.rigs)
+      rr_rig_registry_foreach(rig.rigs, rr_server_audio_frame_batch_row, &batch);
    dict *row = dict_new();
    bool ok = row != NULL;
    if (row) {
