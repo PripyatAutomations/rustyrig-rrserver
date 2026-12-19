@@ -4580,6 +4580,15 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
       return;
    }
    const char *action = dict_get(request, "talk.action", "");
+   if (g_str_has_prefix(action, "audio-routing-")) {
+      /* Correlate graph controls over direct and relay sessions without
+       * recording routing payloads or authentication credentials. */
+      Log(LOG_INFO, "rrproto.admin",
+          "Graph control ingress action=%s actor=%.64s transport=%s relayed=%d",
+          action, client->chatname,
+          client->native_transport ? "native-wss" : "websocket",
+          rr_relay_remote_for(client) != NULL);
+   }
    if (!strcmp(action, "rig-delete")) {
       if (admin_graph_lease_conflicts(client)) {
          admin_routing_failed(client,true,
