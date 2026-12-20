@@ -141,7 +141,7 @@ unsigned rrserver_relay_roomvoice_mapping(rrconn_t *client, const char *owner,
        !strcmp(existing->token, client->token)) return existing->stream;
    unsigned allocated = 0;
    /* Owner's original ID is used when unoccupied, retaining the fast path. */
-   for (unsigned i = 0; i < 32; i++) {
+   for (unsigned i = 0; i <= 32; i++) {
       unsigned candidate = i ? 128 + (i - 1) : owner_stream;
       if (candidate == owner_stream && i) continue;
       if (rrserver_roomvoice_stream_reserved(client, candidate)) continue;
