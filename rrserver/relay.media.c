@@ -80,6 +80,12 @@ struct relay_media *rr_relay_media_map(rrconn_t *client, const char *uuid, bool 
    return m;
 }
 
+bool rrserver_relay_media_stream_in_use(rrconn_t *client, unsigned stream) {
+   for (struct relay_media *m = rr_relay_media_maps; m; m = m->next)
+      if (m->client == client && m->stream == stream) return true;
+   return false;
+}
+
 /* Check a subscribed home-side audio stream against its session and room. */
 bool rrserver_relay_media_valid(rrconn_t *client, const char *uuid, unsigned stream) {
    struct relay_media *m = rr_relay_media_map(client, uuid, false);
