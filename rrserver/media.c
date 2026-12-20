@@ -40,6 +40,7 @@
 #include <rrserver/globalstate.h>
 extern struct GlobalState rig;
 #include <rrserver/cfg.rig.h>
+#include <librustyrig/audio.test-generators.h>
 #include <rrserver/ptt.h>
 
 extern time_t now;
@@ -623,6 +624,9 @@ typedef struct {
    GPtrArray *lanes; /* rr_graph_capture_lane_t */
    rr_audio_host_endpoint_t *native;
    bool observed_ready, first_pcm_logged;
+   bool software_generator;
+   rr_testgen_t generator;
+   gint64 generator_next_us;
 } rr_graph_capture_t;
 static GPtrArray *graph_captures;
 static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *);
@@ -920,7 +924,7 @@ static void graph_capture_stop(void) {
    }
    for (guint i = 0; i < old->len; i++) {
       rr_graph_capture_t *card = g_ptr_array_index(old, i);
-      rr_audio_host_endpoint_close(card->native);
+      if (card->native) rr_audio_host_endpoint_close(card->native);
       card->native = NULL;
       g_mutex_lock(&server_audio_lock);
       for (guint n = 0; n < card->lanes->len; n++) {
@@ -980,6 +984,17 @@ static bool graph_capture_start(void) {
       g_strlcpy(card->name, node->name, sizeof(card->name));
       card->rate = node->sample_rate_hz;
       card->channels = node->channels;
+      rr_testgen_kind_t generator_kind;
+      card->software_generator = rr_testgen_source_parse(card->name, &generator_kind);
+      if (card->software_generator &&
+          !rr_testgen_init(&card->generator, generator_kind,
+                           card->rate, card->channels)) {
+         Log(LOG_WARN, "audio.testgen", "Invalid generator format for %s",
+             card->name);
+         g_free(card);
+         ok = false;
+         break;
+      }
       card->lanes = g_ptr_array_new_with_free_func(g_free);
       for (unsigned e = 0; e < doc->capture_edge_count; e++) {
          const rr_audio_route_capture_edge_t *source = &doc->capture_edges[e];
@@ -1016,7 +1031,11 @@ static bool graph_capture_start(void) {
          }
          g_ptr_array_add(card->lanes, edge);
       }
-      if (ok) {
+      if (ok && card->software_generator)
+         Log(LOG_INFO, "audio.testgen",
+             "Graph generator %s prepared at %u Hz / %u ch; %u explicit RX cable(s)",
+             card->name, card->rate, card->channels, count);
+      if (ok && !card->software_generator) {
          const char *device = NULL;
          const bool alsa = !strcmp(rr_audio_device_uri_backend(card->name, &device), "alsa");
          if (!device || !*device || !strcmp(device, "default")) {
@@ -1060,6 +1079,18 @@ void rrserver_media_host_audio_poll(void) {
    /* Called on the server core tick, never on a host device thread. */
    for (guint i = 0; graph_captures && i < graph_captures->len; i++) {
       rr_graph_capture_t *card = g_ptr_array_index(graph_captures, i);
+      if (card->software_generator && card->lanes->len) {
+         /* Generate only while explicitly wired to an RX mixer. */
+         const gint64 now_us = g_get_monotonic_time();
+         if (now_us >= card->generator_next_us) {
+            int16_t pcm[960 * 2];
+            const unsigned frames = card->rate / 50u;
+            if (frames <= 960 &&
+                rr_testgen_render(&card->generator, pcm, frames))
+               graph_capture_pcm(pcm, frames, card);
+            card->generator_next_us = now_us + 20000;
+         }
+      }
       if (card->native) {
          const bool ready = rr_audio_host_endpoint_ready(card->native);
          if (ready != card->observed_ready) {
