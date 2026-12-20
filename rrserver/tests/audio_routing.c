@@ -598,29 +598,21 @@ static void live_per_rig_routes(void) {
    assert(!strcmp(parsed->sinks[0].name, "alsa_output.shared_51"));
    assert(parsed->sinks[0].channels == 6 && parsed->sinks[0].sample_rate_hz == 48000);
    assert(parsed->sink_edges[0].sink_channel == 4 && parsed->sink_edges[1].sink_channel == 5);
-   /* A version-7 standalone speaker card remains valid and is represented
-    * by an output-only sound-card node. */
-   rr_audio_route_document_t *old_speaker = g_new0(rr_audio_route_document_t, 1);
-   rr_audio_route_document_init(old_speaker);
-   old_speaker->sink_count = old_speaker->sink_edge_count = 1;
-   old_speaker->sinks[0] = doc->sinks[0];
-   old_speaker->sink_edges[0] = doc->sink_edges[0];
-   char *old_speaker_text = rr_audio_route_document_format(old_speaker);
-   assert(old_speaker_text && !strstr(old_speaker_text, "[capture.0]"));
-   rr_audio_route_document_t *upgraded = g_new0(rr_audio_route_document_t, 1);
-   assert(rr_audio_route_document_parse(old_speaker_text, upgraded, error, sizeof(error)));
-   assert(upgraded->capture_count == 1 && upgraded->sink_count == 1 && upgraded->sink_edge_count == 1 && upgraded->captures[0].sink_ref == 1 &&
-          upgraded->captures[0].channels == 0 && !upgraded->captures[0].name[0] && upgraded->sink_edges[0].sink_index == 0);
-   char *upgraded_text = rr_audio_route_document_format(upgraded);
-   assert(upgraded_text);
-   rr_audio_route_document_t *upgraded_twice = g_new0(rr_audio_route_document_t, 1);
-   assert(rr_audio_route_document_parse(upgraded_text, upgraded_twice, error, sizeof(error)));
-   assert(upgraded_twice->capture_count == 1 && upgraded_twice->sink_edge_count == 1);
-   g_free(upgraded_twice);
-   g_free(upgraded_text);
-   g_free(upgraded);
-   g_free(old_speaker_text);
-   g_free(old_speaker);
+   /* A raw sink without a sound-card block is malformed even if the
+    * PCM edge references it; never synthesize a hidden output card. */
+   rr_audio_route_document_t *sink_only = g_new0(rr_audio_route_document_t, 1);
+   rr_audio_route_document_init(sink_only);
+   sink_only->sink_count = sink_only->sink_edge_count = 1;
+   sink_only->sinks[0] = doc->sinks[0];
+   sink_only->sink_edges[0] = doc->sink_edges[0];
+   char *sink_only_text = rr_audio_route_document_format(sink_only);
+   assert(sink_only_text);
+   rr_audio_route_document_t *invalid_sink = g_new0(rr_audio_route_document_t, 1);
+   assert(!rr_audio_route_document_parse(sink_only_text, invalid_sink, error, sizeof(error)));
+   assert(strstr(error, "explicit sound-card block"));
+   g_free(invalid_sink);
+   g_free(sink_only_text);
+   g_free(sink_only);
    /* Standalone input-only cards also roundtrip without a dummy speaker. */
    rr_audio_route_document_t *mic_only = g_new0(rr_audio_route_document_t, 1);
    rr_audio_route_document_init(mic_only);
