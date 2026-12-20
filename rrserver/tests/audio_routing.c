@@ -71,6 +71,25 @@ static void graph_io_refresh_test(void) {
 }
 
 
+/* A legacy state bit must never wake physical RX without a capture cable.
+ * PTT authorization is independent and must remain unchanged. */
+static void graph_capture_gate_test(void) {
+   rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
+   assert(doc);
+   rr_audio_route_document_init(doc);
+   const char *rig_id="8debe6b4-1b35-4101-904d-2e4e853d760b";
+   rr_audio_route_rig_t *entry=rr_audio_route_document_ensure(doc,rig_id);
+   assert(entry);
+   entry->state.capture_to_rx=true; /* obsolete state, not a real cable */
+   char *snapshot=rr_audio_route_document_format(doc);
+   assert(snapshot && rrserver_audio_routing_apply(snapshot));
+   const rrserver_audio_route_t state=rrserver_audio_routing_current_rig(rig_id);
+   assert(!state.capture_to_rx && !state.playback_to_device);
+   assert(state.ptt_control_enabled==entry->state.ptt_control_enabled);
+   g_free(snapshot);
+   g_free(doc);
+   assert(rrserver_audio_routing_apply(rrserver_audio_routing_default()));
+}
 /* Broken PCM documents must be diagnosed precisely, never silently repaired. */
 static void server_ic_plan_test(void) {
    rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
@@ -1059,6 +1078,7 @@ static void tone_runtime_test(void) {
 }
 int main(void) {
    graph_io_refresh_test();
+   graph_capture_gate_test();
    graph_parser_diagnostics_test();
    server_ic_plan_test();
    tone_runtime_test();
