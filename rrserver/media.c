@@ -28,6 +28,7 @@
 #include <librustyaxe/event-bus.h>
 #include <rrbridge/spectrum.wire.h>
 #include "audio.routing.h"
+#include "ic.worker-id.h"
 #include <librustyrig/audio.engine.h>
 #include <librustyrig/audio.pulse-profiles.h>
 #include <libfwdspmgr/pipeline.recipe.h>
@@ -190,19 +191,6 @@ typedef struct {
 /* fwdsp has a short flat processor namespace. Preserve human-readable
  * IDs for ordinary ic.N instances; encode nested instance paths with a
  * stable digest, never truncate (which could alias unrelated workers). */
-static void server_ic_processor_name(const char *path,char out[80]) {
-   gboolean plain=path && *path && strlen(path)<59;
-   for(const unsigned char *p=(const unsigned char *)path;plain && *p;p++)
-      if(!g_ascii_isalnum(*p) && *p!='_' && *p!='-' && *p!='.')
-         plain=FALSE;
-   if(plain) g_snprintf(out,80,"proc.%s",path);
-   else {
-      gchar *digest=g_compute_checksum_for_string(G_CHECKSUM_SHA256,
-         path?path:"",path?-1:0);
-      g_snprintf(out,80,"proc.ic_%.*s",32,digest?digest:"00000000");
-      g_free(digest);
-   }
-}
 static void server_ic_output_discard(const char *name,const void *pcm,
                                     size_t bytes,void *unused) {
    (void)name;(void)pcm;(void)bytes;(void)unused;
@@ -347,7 +335,7 @@ static gboolean server_ic_reconcile(gpointer unused) {
       const server_ic_running_t *running=value;
       gboolean keep=FALSE,alive=FALSE;
       char worker_name[80];
-      server_ic_processor_name(name,worker_name);
+      rrserver_ic_processor_name(name,worker_name);
       for(size_t j=0;j<live_count;j++)
          if(!strcmp(live[j].name,worker_name)) alive=TRUE;
       for(size_t j=0;j<count;j++)
@@ -357,7 +345,7 @@ static gboolean server_ic_reconcile(gpointer unused) {
             !strcmp(desired[j].provider,"gst-host")) keep=TRUE;
       if(!keep || !alive) {
          char worker[80];
-         server_ic_processor_name(name,worker);
+         rrserver_ic_processor_name(name,worker);
          (void)fwdsp_processor_stop(worker);
          g_hash_table_iter_remove(&it);
          Log(LOG_INFO,"ic.worker","Retired IC processor %s",name);
@@ -396,7 +384,7 @@ static gboolean server_ic_reconcile(gpointer unused) {
          continue;
       }
       char worker[80];
-      server_ic_processor_name(host->instance_path,worker);
+      rrserver_ic_processor_name(host->instance_path,worker);
       gboolean started=rate==16000?
          fwdsp_processor_start(worker,pipeline,
                               server_ic_output_discard,NULL):
@@ -454,7 +442,7 @@ static void server_ic_shutdown(void) {
       g_hash_table_iter_init(&it,server_ic_workers);
       while(g_hash_table_iter_next(&it,&key,&value)) {
          char worker[80];
-         server_ic_processor_name((const char *)key,worker);
+         rrserver_ic_processor_name((const char *)key,worker);
          (void)fwdsp_processor_stop(worker);
       }
       g_hash_table_destroy(server_ic_workers);
