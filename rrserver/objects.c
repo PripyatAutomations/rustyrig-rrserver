@@ -1131,16 +1131,8 @@ static bool inventory_audio_rig(rr_server_rig_t *radio, void *userdata) {
    if (!uuid || !*uuid || !alias) {
       return false;
    }
-   const char *rx = rr_rig_config_get(alias, "audio.source");
-   const char *tx = rr_rig_config_get(alias, "audio.sink");
-   /* Inventory reflects graph-owned devices even when a legacy rig
-    * endpoint was explicitly disabled. No physical audio is activated by
-    * exposing these descriptive ports. */
-   char graph_capture[256], graph_playback[256];
-   bool rx_enabled = rrserver_audio_routing_device_for_rig(uuid, true, graph_capture, sizeof(graph_capture)) ||
-                     !rx || g_ascii_strcasecmp(rx, "none") != 0;
-   bool tx_enabled = rrserver_audio_routing_device_for_rig(uuid, false, graph_playback, sizeof(graph_playback)) ||
-                     !tx || g_ascii_strcasecmp(tx, "none") != 0;
+   /* Rig control/transport pins describe capabilities, not phantom hardware.
+    * Only the committed physical graph authorizes actual PCM movement. */
    int configured = rr_rig_config_get_int(alias, "audio.rate", cfg_get_int("audio.device-rate", 48000));
    unsigned rate = (configured == 44100 || configured == 48000) ? (unsigned)configured : 48000u;
    char block_id[384], title[128];
@@ -1157,7 +1149,7 @@ static bool inventory_audio_rig(rr_server_rig_t *radio, void *userdata) {
    }
    for (unsigned i = 0; i < rr_audio_route_rig_control_port_count(); i++) {
       rr_audio_route_port_descriptor_t port;
-      if (rr_audio_route_rig_port_at_rate(uuid, i, rx_enabled, tx_enabled, rate, &port)) {
+      if (rr_audio_route_rig_port_at_rate(uuid, i, true, true, rate, &port)) {
          inventory_audio_descriptor_pin(ctx, block_id, &port);
       }
    }
