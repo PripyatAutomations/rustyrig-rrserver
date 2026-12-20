@@ -1778,10 +1778,11 @@ static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *rad
           !rr_audio_engine_add_stream_format(host->engine, "rig.rx.hq", &downmix) || !rr_audio_engine_add_stream(host->aux_mix, "capture.16") ||
           !rr_audio_engine_add_stream(host->aux_mix, "transport.16") || !rr_audio_engine_add_stream_format(host->rx_hq, "soundcard.rx", &capture) ||
           !rr_audio_engine_add_stream_format(host->tx_hq, "rig.tx.16", &narrow) ||
-          /* The 16 kHz TX source uses the mixer-owned SRC. This internal
-           * input lane is enabled only for delivery already authorized by
-           * the visible transport -> playback graph connection. */
-          !rr_audio_engine_route(host->tx_hq, "rig.tx.16", 'L') ||
+          /* Mono talker PCM is duplicated at the physical stereo mixer
+           * boundary, matching the engine's historical default 'S' route.
+           * Only the explicit transport -> playback graph cable permits
+           * decoded PCM to be submitted to this input. */
+          !rr_audio_engine_route(host->tx_hq, "rig.tx.16", 'S') ||
           !rr_audio_engine_add_stream_format(host->tx_hq, "rig.tx.hq.mono", &native_mono) ||
           !rr_audio_engine_add_stream_format(host->tx_hq, "rig.tx.hq.stereo", &native_stereo) ||
           !rr_audio_engine_route(host->tx_hq, "rig.tx.hq.mono", 'L') ||
