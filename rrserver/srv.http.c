@@ -908,14 +908,19 @@ static bool roomvoice_signal(rrconn_t *client, dict *request) {
       }
       if (index == RR_ROOMVOICE_ROOMS) {
          for (unsigned i = 0; i < RR_ROOMVOICE_ROOMS; ++i) {
-            if (!roomvoice_rooms[i].room[0]) {
+            if (!roomvoice_rooms[i].room[0] &&
+                !rrserver_relay_roomvoice_stream_in_use(client, RR_ROOMVOICE_STREAM_FIRST + i)) {
                index = i;
                break;
             }
          }
       }
       if (index == RR_ROOMVOICE_ROOMS) {
-         ws_send_error(client, "Room voice limit reached");
+         ws_send_error(client, "Room voice limit reached or wire stream is occupied");
+         return false;
+      }
+      if (rrserver_relay_roomvoice_stream_in_use(client, RR_ROOMVOICE_STREAM_FIRST + index)) {
+         ws_send_error(client, "Room voice stream conflicts with an existing remote room");
          return false;
       }
       if (!membership) {
