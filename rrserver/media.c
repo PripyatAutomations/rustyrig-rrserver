@@ -55,6 +55,10 @@ static time_t rig_rx_write_warned[MAX_MEDIA_CHANNELS];
 static bool rig_rx_pcm_queued_logged[MAX_MEDIA_CHANNELS];
 static time_t rig_tx_write_warned[MAX_MEDIA_CHANNELS];
 static time_t rig_tx_pcm_seen[MAX_MEDIA_CHANNELS];
+static guint64 rig_tx_pcm_buffers[MAX_MEDIA_CHANNELS];
+static guint64 rig_tx_pcm_nonzero_buffers[MAX_MEDIA_CHANNELS];
+static guint64 rig_tx_pcm_mixer_buffers[MAX_MEDIA_CHANNELS];
+
 
 static bool media_always_record(const struct rr_mediachan *channel) {
    uint32_t mask = channel->vfo == RR_BINFRAME_VFO_NA ? ws_room_vfo_mask(channel->room) : channel->vfo < 26 ? UINT32_C(1) << channel->vfo : 0;
@@ -2170,16 +2174,16 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
       return;
    size_t slot = channel - media_channels;
    const time_t now = time(NULL);
-   /* Sample actual PCM only in the periodic diagnostic window. A PTT
-    * assertion or decoder callback alone cannot prove speech is present. */
+   /* Aggregate the entire diagnostic interval, not one arbitrary codec
+    * packet. A single zero frame is not evidence of a silent microphone. */
+   bool nonzero = false;
+   const int16_t *pcm = samples;
+   for (size_t i = 0; i < len / sizeof(*pcm); i++)
+      if (pcm[i]) { nonzero = true; break; }
+   rig_tx_pcm_buffers[slot]++;
+   if (nonzero) rig_tx_pcm_nonzero_buffers[slot]++;
    const bool report = !rig_tx_pcm_seen[slot] || now < rig_tx_pcm_seen[slot] ||
                        now - rig_tx_pcm_seen[slot] >= 10;
-   bool nonzero = false;
-   if (report) {
-      const int16_t *pcm = samples;
-      for (size_t i = 0; i < len / sizeof(*pcm); i++)
-         if (pcm[i]) { nonzero = true; break; }
-   }
    bool sent = false;
    const char *sink_state = play ? "no-host" : "unwired";
    if (play && server_audio_use_engine) {
@@ -2213,16 +2217,24 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
       }
       g_mutex_unlock(&server_audio_lock);
    }
+   if (sent) rig_tx_pcm_mixer_buffers[slot]++;
    if (report) {
       rig_tx_pcm_seen[slot] = now;
-      Log(nonzero && sent ? LOG_INFO : LOG_WARN, "media.talker",
-          "Rig %s: talker PCM %s, mixer=%s (%s), playback=%s, rate=%u, channels=%u, samples=%zu, serial=%s",
+      const guint64 active = rig_tx_pcm_nonzero_buffers[slot];
+      const guint64 total = rig_tx_pcm_buffers[slot];
+      const guint64 mixed = rig_tx_pcm_mixer_buffers[slot];
+      Log(active && mixed ? LOG_INFO : LOG_WARN, "media.talker",
+          "Rig %s: talker 10s PCM buffers=%llu nonzero=%llu mixer-queued=%llu, latest-mixer=%s (%s), playback=%s, rate=%u, channels=%u, serial=%s",
           rr_rig_registry_alias(rig.rigs, radio),
-          nonzero ? "nonzero" : "ZERO",
+          (unsigned long long)total, (unsigned long long)active,
+          (unsigned long long)mixed,
           sent ? "queued" : "not-queued", sink_state,
           play ? "wired" : "disconnected",
           pcm_format.pcm_rate_hz, pcm_format.pcm_channels,
-          len / sizeof(int16_t), serial ? "wired" : "disconnected");
+          serial ? "wired" : "disconnected");
+      rig_tx_pcm_buffers[slot] = 0;
+      rig_tx_pcm_nonzero_buffers[slot] = 0;
+      rig_tx_pcm_mixer_buffers[slot] = 0;
    }
    if (play && !sent &&
        (rig_tx_write_warned[slot] == 0 || now < rig_tx_write_warned[slot] || now - rig_tx_write_warned[slot] >= 5)) {
