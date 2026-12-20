@@ -1564,15 +1564,14 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       requested_page = (unsigned)strtoul(page_text, NULL, 10);
    }
    g_free(page_text);
-   /* Optional for older rrclient versions; absent values must not erase
-    * existing [rig] or SQLite settings. */
+   /* Only current backend properties are accepted. Absent values leave
+    * other settings untouched. */
    static const struct {const char *wire, *config;} extras[] = {
       {"name", "name"}, {"reconnect_interval", "reconnect-interval"},
       {"state_interval", "state-interval"}, {"hamlib_timeout", "hamlib.timeout-ms"},
       {"flrig_timeout", "flrig.timeout-ms"},
       {"rx_independent", "rx-independent-tuning"}, {"audio_per_vfo", "audio.per-vfo"},
-      {"audio_backend", "audio.device-backend"}, {"audio_rate", "audio.rate"},
-      {"audio_mode", "audio.pipeline-mode"},
+      {"audio_rate", "audio.rate"},
       {"room_key", "room-key"}, {"flrig_ptt_max", "flrig.ptt-max-ms"}
    };
    gchar *extra_values[G_N_ELEMENTS(extras)] = {0};
@@ -1630,11 +1629,9 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
          case 3: ok = backend_stage_number(v, 1, 5000); break;
          case 4: ok = backend_stage_number(v, 100, 30000); break;
          case 5: case 6: ok = !strcmp(v, "true") || !strcmp(v, "false"); break;
-         case 7: ok = !strcmp(v, "alsa") || !strcmp(v, "pulse"); break;
-         case 8: ok = !strcmp(v, "44100") || !strcmp(v, "48000"); break;
-         case 9: ok = !strcmp(v, "generated") || !strcmp(v, "configured"); break;
-         case 10: ok = strlen(v) <= 128 && !strpbrk(v, " \t\r\n"); break;
-         case 11: ok = backend_stage_number(v, 1000, 180000); break;
+         case 7: ok = !strcmp(v, "44100") || !strcmp(v, "48000"); break;
+         case 8: ok = strlen(v) <= 128 && !strpbrk(v, " \t\r\n"); break;
+         case 9: ok = backend_stage_number(v, 1000, 180000); break;
          default: ok = false; break;
          }
          if (!ok) break;
@@ -1643,7 +1640,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
    if (ok) {
       const char *allowed[] = {"alias", "type", "device", "model", "baud", "tx_enabled", "vfos", "create",
                                "name", "reconnect_interval", "state_interval", "hamlib_timeout", "flrig_timeout",
-                               "rx_independent", "audio_per_vfo", "audio_backend", "audio_rate", "audio_mode", "room_key", "flrig_ptt_max"};
+                               "rx_independent", "audio_per_vfo", "audio_rate", "room_key", "flrig_ptt_max"};
       gsize count = 0;
       gchar **keys = g_key_file_get_keys(kf, "backend", &count, NULL);
       ok = keys && count <= G_N_ELEMENTS(allowed);
@@ -3093,19 +3090,6 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    if (!id || !*id || !alias) {
       return false;
    }
-   char routed_source[256], routed_sink[256];
-   const char *source = rrserver_audio_routing_endpoint_for_rig(id,false,routed_source,sizeof(routed_source))
-                        ? routed_source : rr_rig_config_get(alias,"audio.source");
-   const char *sink = rrserver_audio_routing_endpoint_for_rig(id,true,routed_sink,sizeof(routed_sink))
-                      ? routed_sink : rr_rig_config_get(alias,"audio.sink");
-   /* Graph-owned physical sound devices override legacy rig-local
-    * source/sink=none. Those settings describe fallback fwdsp endpoints,
-    * not whether the CAT/control block may expose RX/TX patchbay pins. */
-   char selected_capture[256], selected_playback[256];
-   const bool graph_rx = rrserver_audio_routing_device_for_rig(id, true, selected_capture, sizeof(selected_capture));
-   const bool graph_tx = rrserver_audio_routing_device_for_rig(id, false, selected_playback, sizeof(selected_playback));
-   bool rx = graph_rx || !source || g_ascii_strcasecmp(source, "none") != 0;
-   bool tx = graph_tx || !sink || g_ascii_strcasecmp(sink, "none") != 0;
    int configured = rr_rig_config_get_int(alias, "audio.rate", cfg_get_int("audio.device-rate", 48000));
    unsigned rate = (configured == 44100 || configured == 48000) ? (unsigned)configured : 48000u;
    dict *item = dict_new();
@@ -3175,32 +3159,14 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    dict_add(item, "hamlib_timeout", numeric);
    g_snprintf(numeric, sizeof(numeric), "%d", rr_rig_config_get_int(alias, "audio.rate", cfg_get_int("audio.device-rate", 48000)));
    dict_add(item, "audio_rate", numeric);
-   const char *audio_backend = rr_rig_config_get(alias, "audio.device-backend");
-   dict_add(item, "audio_backend", audio_backend ? audio_backend : (cfg_get("audio.device-backend") ? cfg_get("audio.device-backend") : "pulse"));
-   const char *audio_mode = rr_rig_config_get(alias, "audio.pipeline-mode");
-   dict_add(item, "audio_mode", audio_mode ? audio_mode : (cfg_get("audio.pipeline-mode") ? cfg_get("audio.pipeline-mode") : "generated"));
    dict_add(item, "rx_independent", rr_rig_config_get_bool(alias, "rx-independent-tuning", false) ? "true" : "false");
    dict_add(item, "audio_per_vfo", rr_rig_config_get_bool(alias, "audio.per-vfo", false) ? "true" : "false");
    /* Report the effective device associations so all client renderers
     * agree on which backend owns which physical capture/playback source. */
-   char graph_capture[256], graph_playback[256];
-   const char *capture_device =
-      rrserver_audio_routing_device_for_rig(id, true, graph_capture, sizeof(graph_capture)) ? graph_capture : rr_rig_config_get(alias, "audio.capture-device");
-   const char *playback_device = rrserver_audio_routing_device_for_rig(id, false, graph_playback, sizeof(graph_playback))
-                                    ? graph_playback
-                                    : rr_rig_config_get(alias, "audio.playback-device");
-   if (!capture_device || !*capture_device) {
-      capture_device = cfg_get("audio.capture-device");
-   }
-   if (!playback_device || !*playback_device) {
-      playback_device = cfg_get("audio.playback-device");
-   }
-   dict_add(item, "audio_source", source ? source : "");
-   dict_add(item, "audio_sink", sink ? sink : "");
-   dict_add(item, "capture_device", capture_device && *capture_device ? capture_device : "default");
-   dict_add(item, "playback_device", playback_device && *playback_device ? playback_device : "default");
-   dict_add(item, "rx_configured", rx ? "true" : "false");
-   dict_add(item, "tx_configured", tx ? "true" : "false");
+   /* Physical devices are discovered and opened solely through graph cards.
+    * Rig control/transport pins exist even when every PCM cable is absent. */
+   dict_add(item, "rx_capable", "true");
+   dict_add(item, "tx_capable", "true");
    bool physical_ready = false, physical_failed = false;
    const bool capture_present = rrserver_media_audio_rig_device_ready(id, true, &physical_ready, &physical_failed);
    dict_add(item, "capture_runtime", !capture_present ? "unwired" : physical_ready ? "ready" : physical_failed ? "failed" : "opening");
@@ -3245,11 +3211,7 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
       g_snprintf(value, sizeof(value), "%u", ambiguous ? 0u : chosen.pcm_channels);
       dict_add(item, key, value);
    }
-   const char *mode = rr_rig_config_get(alias, "audio.pipeline-mode");
-   if (!mode) {
-      mode = cfg_get("audio.pipeline-mode");
-   }
-   dict_add(item, "device_backend", mode && !g_ascii_strcasecmp(mode, "generated") ? "pulse" : "configured");
+
    rrserver_admin_send(ctx->client, ctx->configuration_only ? "server-config-catalog" : "server-audio-routing", "rig", item);
    dict_free(item);
    if (ctx->configuration_only) {
@@ -3258,56 +3220,11 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    rr_server_audio_modem_catalog_t modems = {.client = ctx->client, .rig_id = id, .rig_alias = alias};
    rrserver_serial_modem_pcm_foreach(rr_server_audio_modem_describe, &modems);
    rrscript_audio_foreach(rr_server_script_audio_catalog, &modems);
-   /* The same unbounded device-selection inventory as rrclient.
-    * Distinguish selected devices from live endpoints: at present only
-    * the per-rig primary device workers are attached to the server HQ
-    * buses. Secondary selections are advertised without claiming audio
-    * is flowing until the server graph can connect their ports. */
-   const char *captures = rr_rig_config_get(alias, "audio.capture-devices");
-   const char *playbacks = rr_rig_config_get(alias, "audio.playback-devices");
-   if (!captures) {
-      captures = cfg_get("audio.capture-devices");
-   }
-   if (!playbacks) {
-      playbacks = cfg_get("audio.playback-devices");
-   }
-   const char *primary_capture = rr_rig_config_get(alias, "audio.capture-device");
-   const char *primary_playback = rr_rig_config_get(alias, "audio.playback-device");
-   if (!primary_capture) {
-      primary_capture = cfg_get("audio.capture-device");
-   }
-   if (!primary_playback) {
-      primary_playback = cfg_get("audio.playback-device");
-   }
-   GPtrArray *devices = rr_audio_route_devices_collect(captures, playbacks, primary_capture, primary_playback);
-   if (devices) {
-      for (guint i = 0; i < devices->len; i++) {
-         const rr_audio_route_device_selection_t *dev = g_ptr_array_index(devices, i);
-         dict *device_row = dict_new();
-         if (!device_row) {
-            continue;
-         }
-         char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, dev->name, -1);
-         char device_id[128];
-         g_snprintf(device_id, sizeof(device_id), "%s.%s.%.16s", dev->capture ? "src" : "sink", alias, hash ? hash : "");
-         g_free(hash);
-         dict_add(device_row, "id", device_id);
-         dict_add(device_row, "rig_uuid", id);
-         dict_add(device_row, "name", dev->name);
-         dict_add(device_row, "direction", dev->capture ? "capture" : "playback");
-         dict_add(device_row, "primary", dev->primary ? "true" : "false");
-         /* Primary designation is a compatibility identity, NOT proof
-          * a physical worker is currently open or flowing PCM. */
-         rrserver_admin_send(ctx->client, "server-audio-routing", "selected-device", device_row);
-         dict_free(device_row);
-      }
-      g_ptr_array_unref(devices);
-   }
-   /* Rig is a control block. Legacy RX/TX PCM capability pins remain
-    * available through the old model API, but are not patchbay connections. */
+   /* Rig control pins remain available without a physical audio cable;
+    * decoder/encoder PCM and PTT have independent authorization. */
    for (unsigned i = 0; i < rr_audio_route_rig_control_port_count(); i++) {
       rr_audio_route_port_descriptor_t port;
-      if (rr_audio_route_rig_port_at_rate(id, i, rx, tx, rate, &port) && !rr_server_audio_send_port(ctx->client, &port)) {
+      if (rr_audio_route_rig_port_at_rate(id, i, true, true, rate, &port) && !rr_server_audio_send_port(ctx->client, &port)) {
          return true;
       }
    }
@@ -3605,8 +3522,6 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
          admin_routing_failed(client, audio, "PTT control wiring cannot change while a transmitter is active");
       } else if (device_change && whos_talking()) {
          admin_routing_failed(client, audio, "Audio device changes are blocked during an active transmission");
-      } else if (audio && !cfg_get_bool("audio.routing.use-engine", true) && (device_change || rrserver_audio_routing_needs_engine(data))) {
-         admin_routing_failed(client, audio, "Live HQ playback routing and device selection require audio.routing.use-engine=true");
       } else if (audio ? !rrserver_audio_routing_document_validate(data, audio_error, sizeof(audio_error))
                        : !rr_control_graph_text_validate(data, &validation_error)) {
          if (audio) {
@@ -3815,9 +3730,7 @@ static bool admin_setup_count_rig(rr_server_rig_t *radio, void *user) {
    const char *alias = rr_rig_registry_alias(rig.rigs, radio);
    inventory->count++;
    if (!alias || strcmp(alias, "rig0") ||
-       g_strcmp0(rr_rig_config_get(alias, "backend"), "internal") ||
-       g_strcmp0(rr_rig_config_get(alias, "audio.source"), "src.pink") ||
-       g_strcmp0(rr_rig_config_get(alias, "audio.sink"), "sink.null")) {
+       g_strcmp0(rr_rig_config_get(alias, "backend"), "internal")) {
       inventory->factory_only = false;
    }
    return false;
