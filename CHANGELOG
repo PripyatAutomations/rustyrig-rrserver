@@ -1,5 +1,11 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Accept matching 44.1 and 48 kHz HQ decoded talker PCM, and route
+    16 kHz mono/stereo through separate correctly typed playback streams.
+    Aggregate codec PCM energy and mixer admission across full 10s intervals
+    rather than declaring silence based on one arbitrary packet.
+    Add direct HQ 44.1k and LQ stereo mixer regression coverage.
+
   * Clock graph-owned physical capture and signal generators together on
     an independent 20 ms GLib main-context timer, without accelerating rig
     polling or housekeeping. Log 30-second scheduler lateness and per-source
