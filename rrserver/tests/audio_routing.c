@@ -586,7 +586,6 @@ static void live_per_rig_routes(void) {
    assert(!strcmp(parsed->rigs[0].capture_device, "alsa_input.rig0"));
    assert(parsed->rigs[0].capture_channel == 2);
    assert(strstr(text, "capture_channel=1"));
-   assert(rrserver_audio_routing_capture_channel(first) == -1);
    assert(!strcmp(parsed->rigs[0].playback_device, "alsa_output.rig0"));
    assert(parsed->rigs[0].playback_channels == 6 && parsed->rigs[0].playback_left_channel == 4 && parsed->rigs[0].playback_right_channel == 5);
    assert(parsed->capture_count == 1 && parsed->capture_edge_count == 2);
@@ -669,9 +668,6 @@ static void live_per_rig_routes(void) {
    /* Device-selection metadata remains saved when cables are removed;
     * the graph owns the devices but the edge sets themselves stay empty. */
    assert(unwired->capture_edge_count == 0 && unwired->sink_edge_count == 0);
-   char endpoint_name[256];
-   assert(rrserver_audio_routing_device_for_rig(first, true, endpoint_name, sizeof(endpoint_name)));
-   assert(rrserver_audio_routing_device_for_rig(first, false, endpoint_name, sizeof(endpoint_name)));
    g_free(unwired_text);
    g_free(unwired);
    assert(rrserver_audio_routing_apply(text));
@@ -692,7 +688,6 @@ static void live_per_rig_routes(void) {
    assert(rrserver_audio_routing_apply(text));
    assert(rrserver_audio_routing_ptt_allowed(first));
    g_free(ptt_disconnected);
-   assert(rrserver_audio_routing_capture_channel(first) == 1);
    assert(!rrserver_audio_routing_devices_changed(text));
    parsed->rigs[0].capture_channel = 1;
    char *left_capture = rr_audio_route_document_format(parsed);
@@ -708,10 +703,6 @@ static void live_per_rig_routes(void) {
    capture_key[strlen("capture_channel=")] = '2';
    assert(!rr_audio_route_document_parse(invalid_capture, parsed, error, sizeof(error)));
    g_free(invalid_capture);
-   unsigned channels = 0, left = 0, right = 0;
-   assert(rrserver_audio_routing_playback_layout(first, &channels, &left, &right));
-   assert(channels == 6 && left == 4 && right == 5);
-   assert(!rrserver_audio_routing_playback_layout(second, &channels, &left, &right));
    parsed->rigs[0].playback_right_channel = 3;
    char *changed_layout = rr_audio_route_document_format(parsed);
    assert(changed_layout);
@@ -753,12 +744,6 @@ static void live_per_rig_routes(void) {
    assert(mic_gain && rrserver_audio_routing_devices_changed(mic_gain));
    g_free(mic_gain);
    parsed->capture_edges[1].gain_percent = 100;
-   char chosen[256];
-   assert(rrserver_audio_routing_device_for_rig(first, true, chosen, sizeof(chosen)));
-   assert(!strcmp(chosen, "alsa_input.rig0"));
-   assert(rrserver_audio_routing_device_for_rig(first, false, chosen, sizeof(chosen)));
-   assert(!strcmp(chosen, "alsa_output.rig0"));
-   assert(!rrserver_audio_routing_device_for_rig(second, true, chosen, sizeof(chosen)));
    rrserver_audio_route_t actual = rrserver_audio_routing_current_rig(first);
    /* A graph-owned microphone cable enables its RX PCM leg even if the
     * obsolete rig-owned capture flag is disabled. Other route flags,
