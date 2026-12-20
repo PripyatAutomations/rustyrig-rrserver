@@ -500,17 +500,30 @@ static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
          continue;
       }
 
-      /* A channel can become active before its codec-select event has finished (and a child can also have exited between two PCM ticks). Make the encoder
-       * lookup self-healing here.  This is deliberately limited to subscribed/always-recorded channels, so an idle VFO does not start a fwdsp process merely
-       * because the PCM source is running.
-       */
-      if (!fwdsp_find_channel_instance(channel->codec, true, channel->uuid)) {
-         if (fwdsp_codec_start(channel->codec, true, channel->uuid) < 0 &&
-             (rig_rx_write_warned[i] == 0 || now < rig_rx_write_warned[i] || now - rig_rx_write_warned[i] >= 5)) {
-            rig_rx_write_warned[i] = now;
-            char description[512];
-            Log(LOG_WARN, "pcm.hub", "Unable to start %s.tx for channel %s", channel->codec,
-                media_chan_description(channel, cfg_get("station.name"), description, sizeof(description)));
+      /* The graph's network-transport sink owns this encoder. A cached
+       * fwdsp instance is not necessarily a live worker: it can have exited,
+       * lost its input pipe or reached zero references during negotiation.
+       * Retire invalid workers before attempting to feed their stdin. */
+      struct fwdsp_subproc *encoder =
+         fwdsp_find_channel_instance(channel->codec, true, channel->uuid);
+      if (encoder && (encoder->process.pid <= 0 || encoder->fw_stdin < 0)) {
+         Log(LOG_WARN, "media.encoder",
+             "Restarting unhealthy RX encoder %.4s channel=%s pid=%ld input-fd=%d",
+             channel->codec, channel->uuid, (long)encoder->process.pid,
+             encoder->fw_stdin);
+         fwdsp_codec_stop_channel_immediate(channel->codec, true, channel->uuid);
+         encoder = NULL;
+      }
+      if (!encoder || encoder->refcount <= 0) {
+         if (fwdsp_codec_start(channel->codec, true, channel->uuid) < 0) {
+            if (rig_rx_write_warned[i] == 0 || now < rig_rx_write_warned[i] ||
+                now - rig_rx_write_warned[i] >= 5) {
+               rig_rx_write_warned[i] = now;
+               Log(LOG_WARN, "media.encoder",
+                   "Cannot start graph RX encoder %.4s channel=%s room=%s",
+                   channel->codec, channel->uuid, channel->room);
+            }
+            continue;
          }
       }
 
@@ -527,8 +540,16 @@ static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
           (rig_rx_write_warned[i] == 0 || now < rig_rx_write_warned[i] || now - rig_rx_write_warned[i] >= 5)) {
          rig_rx_write_warned[i] = now;
          char description[512];
-         Log(LOG_WARN, "pcm.hub", "Unable to feed %s PCM to %s.tx for channel %s", talkback ? "talkback" : "rig RX", channel->codec,
-             media_chan_description(channel, cfg_get("station.name"), description, sizeof(description)));
+         struct fwdsp_subproc *current =
+            fwdsp_find_channel_instance(channel->codec, true, channel->uuid);
+         Log(LOG_WARN, "media.encoder",
+             "Graph %s PCM rejected by %.4s RX encoder: %s (rate=%u channels=%u bytes=%zu worker=%s pid=%ld stdin=%d refs=%d)",
+             talkback ? "talkback" : "rig RX", channel->codec,
+             media_chan_description(channel, cfg_get("station.name"), description, sizeof(description)),
+             rate, channels, len, current ? "found" : "missing",
+             current ? (long)current->process.pid : -1L,
+             current ? current->fw_stdin : -1,
+             current ? current->refcount : 0);
       }
    }
 }
