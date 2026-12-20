@@ -1171,7 +1171,9 @@ static bool inventory_audio_rig(rr_server_rig_t *radio, void *userdata) {
          continue;
       }
       g_snprintf(label, sizeof(label), "%s audio %s", alias, capture ? "capture" : "playback");
-      inventory_audio_endpoint(ctx, &port, label, (capture ? rx_enabled : tx_enabled) ? "configured" : "disabled");
+      /* A registered device port is a capability, not proof that an RX
+       * or TX graph cable is enabled. Never invent active route state. */
+      inventory_audio_endpoint(ctx, &port, label, "registered");
    }
    return false;
 }
