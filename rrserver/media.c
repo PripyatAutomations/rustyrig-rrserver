@@ -2228,7 +2228,8 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
    const bool report = !rig_tx_pcm_seen[slot] || now < rig_tx_pcm_seen[slot] ||
                        now - rig_tx_pcm_seen[slot] >= 10;
    bool sent = false;
-   const char *sink_state = play ? "no-host" : "unwired";
+   const char *sink_state = !play ? "unwired" :
+                            !server_audio_use_engine ? "engine-disabled" : "no-host";
    if (play && server_audio_use_engine) {
       g_mutex_lock(&server_audio_lock);
       rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
@@ -2253,8 +2254,10 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
             sent = rr_audio_engine_push_pcm(host->tx_hq, source, samples,
                                              len / (sizeof(int16_t) * pcm_format.pcm_channels));
          } else {
-            sink_state = "hq-rate-mismatch";
+            sink_state = "codec-rate-mismatch";
          }
+         if (!sent && !strcmp(sink_state, "ready"))
+            sink_state = "mixer-rejected";
       } else if (host && !host->execution_bound) {
          sink_state = "graph-not-bound";
       } else if (host && !host->execution_route.playback_to_device) {
@@ -2295,7 +2298,8 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
        (rig_tx_write_warned[slot] == 0 || now < rig_tx_write_warned[slot] || now - rig_tx_write_warned[slot] >= 5)) {
       rig_tx_write_warned[slot] = now;
       char description[512];
-      Log(LOG_WARN, "media.talker", "Unable to feed decoded talker PCM to graph playback (%s)",
+      Log(LOG_WARN, "media.talker", "Unable to feed decoded talker PCM to graph playback: %s (%s)",
+          sink_state,
           media_chan_description(channel, cfg_get("station.name"), description, sizeof(description)));
    }
    if (serial && !hq_codec) {
