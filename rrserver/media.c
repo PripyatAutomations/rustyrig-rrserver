@@ -627,6 +627,8 @@ typedef struct {
    bool software_generator;
    rr_testgen_t generator;
    gint64 generator_next_us;
+   gint64 stats_at_us;
+   guint64 pcm_buffers, nonzero_buffers, admitted_frames, rejected_frames;
 } rr_graph_capture_t;
 static GPtrArray *graph_captures;
 static guint graph_audio_timer;
@@ -883,9 +885,17 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
    }
    if (!capture->first_pcm_logged) {
       capture->first_pcm_logged = true;
-      Log(LOG_INFO, "audio.device", "SrvRouting capture %s: first %zu PCM frames from physical card; %u rig lane(s)",
+      Log(LOG_INFO, "audio.device", "SrvRouting %s %s: first %zu PCM frames; %u rig lane(s)",
+          capture->software_generator ? "generator" : "physical capture",
           capture->name, frames, capture->lanes->len);
    }
+   /* Diagnostic counters distinguish rendered/nonzero source PCM from
+    * actual mixer admission, without dumping PCM or adding hidden edges. */
+   capture->pcm_buffers++;
+   gboolean nonzero = FALSE;
+   for (size_t i = 0; i < frames * capture->channels; i++)
+      if (pcm[i]) { nonzero = TRUE; break; }
+   if (nonzero) capture->nonzero_buffers++;
    /* One bounded scratch lane on the core stack. No per-tick heap
     * allocation even when multiple rigs share the same capture card. */
    int16_t mono[4096];
@@ -914,9 +924,28 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
          mono[n] = (int16_t)CLAMP(sample * (gint)lane->gain_percent / 100, -32768, 32767);
       }
       server_audio_sync_rx_gains(host);
-      rr_audio_engine_push_pcm(host->rx_hq, lane->stream_id, mono, frames);
+      if (rr_audio_engine_push_pcm(host->rx_hq, lane->stream_id, mono, frames))
+         capture->admitted_frames += frames;
+      else
+         capture->rejected_frames += frames;
    }
    g_mutex_unlock(&server_audio_lock);
+   const gint64 now_us = g_get_monotonic_time();
+   if (!capture->stats_at_us) capture->stats_at_us = now_us;
+   if (now_us - capture->stats_at_us >= 15000000) {
+      Log(capture->admitted_frames && capture->nonzero_buffers ? LOG_INFO : LOG_WARN,
+          "audio.graph.capture",
+          "%s %s: pcm-buffers=%llu nonzero-buffers=%llu mixer-admitted-frames=%llu rejected-frames=%llu rate=%u channels=%u",
+          capture->software_generator ? "Generator" : "Capture", capture->name,
+          (unsigned long long)capture->pcm_buffers,
+          (unsigned long long)capture->nonzero_buffers,
+          (unsigned long long)capture->admitted_frames,
+          (unsigned long long)capture->rejected_frames,
+          capture->rate, capture->channels);
+      capture->stats_at_us = now_us;
+      capture->pcm_buffers = capture->nonzero_buffers = 0;
+      capture->admitted_frames = capture->rejected_frames = 0;
+   }
 }
 static gboolean graph_audio_tick(gpointer unused) {
    (void)unused;
