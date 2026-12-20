@@ -438,23 +438,17 @@ static void live_per_rig_routes(void) {
    assert(!rr_audio_route_document_sdr_edge(sdr_restored, "sdr0.slice1", 2));
    g_free(sdr_restored);
    g_free(sdr_snapshot);
-   /* Saved v6 beta graphs are upgraded to the v7 12-slot layout on load.
-    * Unknown older graph versions remain rejected. */
+   /* Pre-release schemas are rejected; no layout migration survives. */
    char schema_error[256] = {0};
    rr_audio_route_document_t *defaults = g_new0(rr_audio_route_document_t, 1);
    assert(rr_audio_route_document_parse(rrserver_audio_routing_default(), defaults, schema_error, sizeof(schema_error)));
    assert(!defaults->defaults.remote_rx && !defaults->defaults.tx_playback);
-   /* A v6 file-only graph is upgraded without regenerating physical blocks. */
-   gchar *file_snapshot = NULL;
-   assert(g_file_get_contents("config/examples/server-audio-routing-v6.ini", &file_snapshot, NULL, NULL));
-   assert(rr_audio_route_document_parse(file_snapshot, defaults, schema_error, sizeof(schema_error)));
-   assert(defaults->defaults.capture_to_rx && defaults->defaults.tx_playback);
-   g_free(file_snapshot);
    char *prior = g_strdup(rrserver_audio_routing_default());
    char *version = strstr(prior, "version=7");
    assert(version);
-   memcpy(version + 8, "4", 1);
+   memcpy(version + 8, "6", 1);
    assert(!rr_audio_route_document_parse(prior, defaults, schema_error, sizeof(schema_error)));
+   assert(strstr(schema_error, "version 6"));
    g_free(prior);
    g_free(defaults);
    rr_audio_route_rig_t *rig = rr_audio_route_document_ensure(doc, first);
@@ -551,8 +545,7 @@ static void live_per_rig_routes(void) {
    assert(!strcmp(parsed->modems[0].name, "test-fwdsp"));
    assert(!parsed->modems[0].network && parsed->modems[0].playback);
    assert(parsed->modems[0].placed && parsed->modems[0].x == 1500.25 && parsed->modems[0].y == 492.75);
-   /* v5 snapshots without coordinates still parse. A layout-only worker
-    * inherits current routing even after the rig's routes change. */
+   /* An unplaced layout-only worker inherits current routing. */
    rr_audio_route_modem_t *layout = rr_audio_route_document_modem(parsed, first, "sdr.rtl0", true);
    assert(layout);
    layout->inherit_routing = true;
@@ -605,8 +598,8 @@ static void live_per_rig_routes(void) {
    assert(!strcmp(parsed->sinks[0].name, "alsa_output.shared_51"));
    assert(parsed->sinks[0].channels == 6 && parsed->sinks[0].sample_rate_hz == 48000);
    assert(parsed->sink_edges[0].sink_channel == 4 && parsed->sink_edges[1].sink_channel == 5);
-   /* Old v5 snapshots with speaker-only nodes should gain one output-only
-    * unified sound-card node without losing any existing PCM sink cables. */
+   /* A version-7 standalone speaker card remains valid and is represented
+    * by an output-only sound-card node. */
    rr_audio_route_document_t *old_speaker = g_new0(rr_audio_route_document_t, 1);
    rr_audio_route_document_init(old_speaker);
    old_speaker->sink_count = old_speaker->sink_edge_count = 1;
@@ -902,7 +895,7 @@ static void server_page_roundtrip(void) {
    assert(rr_audio_route_page_of(copy, "radio.rx") == page);
    assert(copy->trunk_count == 1 && copy->trunks[0].page[0] == page && copy->trunks[0].page[1] == 1);
    assert(!strcmp(copy->trunks[0].label, "CAT control to rig"));
-   /* Legacy v5 trunks predate editable labels. */
+   /* Optional trunk labels remain valid within the current schema. */
    GKeyFile *legacy = g_key_file_new();
    assert(g_key_file_load_from_data(legacy, snapshot, -1, G_KEY_FILE_NONE, NULL));
    assert(g_key_file_remove_key(legacy, "trunk.0", "label", NULL));
