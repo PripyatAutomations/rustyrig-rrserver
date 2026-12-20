@@ -81,6 +81,7 @@ static void graph_capture_gate_test(void) {
    rr_audio_route_rig_t *entry=rr_audio_route_document_ensure(doc,rig_id);
    assert(entry);
    entry->state.capture_to_rx=true; /* obsolete state, not a real cable */
+   entry->state.playback_to_device=true; /* same for speaker output */
    char *snapshot=rr_audio_route_document_format(doc);
    assert(snapshot && rrserver_audio_routing_apply(snapshot));
    const rrserver_audio_route_t state=rrserver_audio_routing_current_rig(rig_id);
