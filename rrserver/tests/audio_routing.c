@@ -14,6 +14,7 @@ void Log(logpriority_t priority, const char *subsys, const char *fmt, ...) {
 }
 
 #include "../audio.routing.h"
+#include "../ic.worker-id.h"
 extern bool rrserver_audio_routing_test_io_changed(
    const rr_audio_route_document_t *previous,
    const rr_audio_route_document_t *next);
@@ -92,6 +93,23 @@ static void graph_capture_gate_test(void) {
    assert(rrserver_audio_routing_apply(rrserver_audio_routing_default()));
 }
 /* Broken PCM documents must be diagnosed precisely, never silently repaired. */
+static void independent_ic_worker_identity_test(void) {
+   char first[80], second[80], nested_a[80], nested_b[80], repeated[80];
+   rrserver_ic_processor_name("ic.1", first);
+   rrserver_ic_processor_name("ic.2", second);
+   rrserver_ic_processor_name("ic.1", repeated);
+   assert(!strcmp(first, "proc.ic.1"));
+   assert(strcmp(first, second) && !strcmp(first, repeated));
+   /* Deeply nested instances must retain unique names without truncation.
+    * Reusing one definition must not merge its workers or DSP history. */
+   const char *a="ic.1.inner.very.long.library.name.with.multiple.levels.and.a.unique.suffix";
+   const char *b="ic.1.inner.very.long.library.name.with.multiple.levels.and.b.unique.suffix";
+   rrserver_ic_processor_name(a, nested_a);
+   rrserver_ic_processor_name(b, nested_b);
+   assert(strcmp(nested_a, nested_b));
+   assert(g_str_has_prefix(nested_a, "proc.ic_"));
+   assert(strlen(nested_a)<80 && strlen(nested_b)<80);
+}
 static void server_ic_plan_test(void) {
    rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
    assert(doc);
@@ -1082,6 +1100,7 @@ int main(void) {
    graph_capture_gate_test();
    graph_parser_diagnostics_test();
    server_ic_plan_test();
+   independent_ic_worker_identity_test();
    tone_runtime_test();
    virtual_sound_devices_test();
    new_rig_default_chain_test();
