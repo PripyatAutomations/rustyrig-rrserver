@@ -42,7 +42,9 @@ int main(void) {
                             rate_index == 1 ? 44100u : 48000u;
       rr_testgen_t tone, sweep;
       assert(rr_testgen_init(&tone, RR_TESTGEN_TWO_TONE, rate, 1));
+      assert(tone.frequency == 700. && tone.secondary_frequency == 1900.);
       assert(rr_testgen_init(&sweep, RR_TESTGEN_SWEEP, rate, 1));
+      assert(sweep.frequency == 1000. && sweep.sweep_end == 3000.);
       assert(rr_testgen_render(&tone, samples, 160));
       assert(rr_testgen_render(&sweep, samples, 160));
       assert(tone.rate == rate && sweep.rate == rate);
