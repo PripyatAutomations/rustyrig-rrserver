@@ -595,6 +595,21 @@ static bool roomvoice_media_frame(rrconn_t *sender, const struct rr_binframe *fr
 static rr_roomvoice_peer roomvoice_peers[RR_ROOMVOICE_PEERS];
 static rr_roomvoice_room roomvoice_rooms[RR_ROOMVOICE_ROOMS];
 
+/* Home-side relay stream allocator must not reuse a local room slot already
+ * occupied by this websocket session. */
+bool rrserver_roomvoice_stream_reserved(rrconn_t *client, unsigned stream) {
+   if (!client || stream < RR_ROOMVOICE_STREAM_FIRST ||
+       stream >= RR_ROOMVOICE_STREAM_FIRST + RR_ROOMVOICE_ROOMS) return false;
+   unsigned index = stream - RR_ROOMVOICE_STREAM_FIRST;
+   for (unsigned i = 0; i < RR_ROOMVOICE_PEERS; i++) {
+      rr_roomvoice_peer *peer = &roomvoice_peers[i];
+      if (peer->client == client && peer->room_index == index &&
+          !strcmp(peer->session, client->token) && roomvoice_rooms[index].room[0])
+         return true;
+   }
+   return false;
+}
+
 static bool roomvoice_allowed_room(const char *room) {
    if (!room || !ws_room_name_valid(room) || (*room != '#' && *room != '&')) {
       return false;
