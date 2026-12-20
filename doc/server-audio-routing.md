@@ -366,11 +366,9 @@ All per-rig nodes use the rig alias prefix, such as
 independent of individual rigs. In the server routing graph the
 `mix.tx.hq → device.tx.hq` cable is a paired L/R HQ route. Connecting
 either matching channel wires both; Ctrl-drag or double-click disconnects
-the pair. The saved `playback_to_device` flag controls whether the server
-sends HQ output to the per-rig fwdsp playback worker. A valid PCM cable
-can be edited even with legacy `audio.sink=none`, but physical playback
-still requires an available configured endpoint. Independent graph-owned
-speaker-card lanes are routed separately.
+the pair. The saved `playback_to_device` connection allows the HQ rig mixer to
+submit samples only to explicitly wired, graph-owned physical sink lanes.
+No per-rig speaker worker, legacy `audio.sink`, or default output exists.
 Physical capture/playback, the 16 kHz and HQ mixers, gain stages, resamplers
 and transport endpoints appear as separate movable blocks. Supported PCM cables can
 be added by dragging an output to an input, removed by Ctrl-dragging the
@@ -535,28 +533,26 @@ bounded input SRC converts when its clock differs. Unified card
 metadata uses the existing optional `capture.N` records with a 1-based
 `sink_ref` pointing to the underlying speaker endpoint. `capture-edge.N`
 and `sink-edge.N` preserve their independent PCM cable identities.
-Older version-5 documents are converted in memory without discarding
-connections; existing speaker-only records become output-only card blocks.
+The version-7 parser requires a graph-owned sound-card block for every
+playback sink. Older speaker-only records are rejected rather than
+silently converted or given new connections.
 
 **Only wired cards open.** Saving or checking a card in device setup does
 not implicitly key PTT, play audio, or record audio. Native worker queues
 are bounded, and detached/hot-unplugged devices retry while the saved graph
 remains intact. Generated physical capture/playback has **no
 rig-owned stream at all** (important for exclusive ALSA `hw:` devices).
-On graphs with no existing sound-card blocks, enabled older rig-level
-generated device settings are translated into card-owned blocks and PCM
-cables at startup. This is a non-destructive in-memory migration: use
-**Apply Routing** to persist the converted graph. Existing manually
-defined cards are authoritative and never implicitly gain new cables.
-Explicitly configured custom fwdsp pipelines remain available independently.
+With no saved sound-card edges, the server starts with no physical
+audio routing. There is no rig-local device import, automatic cable
+creation, or PCM fallback. Existing manually defined cards are
+authoritative and never implicitly gain new cables.
 
 Graph-owned speaker cards mix multiple rigs at their physical output
 channels. Native playback requires source and sink HQ clock equality
 (currently 44.1 or 48 kHz). TX and remote-talker authorization are
 unchanged; a capture cable does not grant or trigger transmission.
-The legacy fwdsp recording/playback and custom pipeline capabilities
-are untouched. Keep using fwdsp for effects, modem/DSP/codecs, and any
-explicitly selected GStreamer custom pipeline.
+fwdsp still handles network codecs, DSP and recordings; physical
+capture and playback remain exclusively owned by the server graph.
 
 ## Hardware discovery through libudev
 
@@ -590,13 +586,11 @@ A disconnected card remains unopened.
 
 ## Pulse/PipeWire device selection
 
-The client and server use the same dynamically allocated selection catalog:
-semicolon-separated configured capture/playback device IDs are deduplicated,
-preserve their order, and distinguish primary from secondary endpoints. There
-is no fixed 16-sound-card catalog ceiling. A server routing snapshot now
-reports selected devices individually as `selected-device` inventory rows,
-including their direction and primary status, so more than two choices are
-no longer silently omitted from inventory.
+The client and server enumerate the available ALSA/Pulse/PipeWire sound
+devices independently of any active audio stream. Server routing no
+longer publishes the retired per-rig `selected-device` inventory rows.
+The authoritative physical selections are the sound-card blocks in the
+saved graph, not a parallel list of primary/secondary rig settings.
 
 Hardware capture and playback are driven exclusively by graph-owned
 sound-card edges. Catalog selection and historical per-rig metadata
@@ -613,144 +607,46 @@ Device selection names are not a general Pulse module manager: selecting
 an endpoint does not export client-local sound devices or grant access to
 another server's hardware.
 
-## Saved PCM graph format (development-only v5)
+## Saved PCM graph format (version 7)
 
 The authoritative graph is stored under the `audio` key in the server's
-SQLite `server_routing_graphs` table, with revision checking and audit
-events. This development branch accepts **version 5 only**, with no
-legacy snapshot conversion. Because everyone is currently on main/HEAD,
-older test snapshots must be reset or replaced, not migrated.
+SQLite `server_routing_graphs` table with revision checking. The client
+and server must agree on **version 7**. The parser does not import
+versions 5 or 6 or synthesize missing device cards.
+
+An exported document starts with:
 
 ```ini
 [audio-routing]
-version=6
-rig_rx_remote_rx=true
-rig_rx_serial_rx=true
-capture_to_rx=true
-tx_playback=true
-talkback_to_codec=true
-talkback_to_serial=false
-capture_monitor=false
-aux_to_transport=false
-aux_to_playback=false
-remote_gain_percent=100
-serial_gain_percent=100
-
-[sink.0]
-name=alsa_output.example
-rate=48000
-channels=6
-x=1280
-y=380
-
-[sink-edge.0]
-rig_uuid=8debe6b4-1b35-4101-904d-2e4e853d760b
-source_channel=0
-sink_index=0
-sink_channel=4
-gain_percent=100
+version=7
 ```
 
-Each `sink.N` is a physical playback node and each `sink-edge.N`
-is a real source-to-speaker cable; `source_channel=0/1` selects
-an existing rig HQ mixer L/R lane. Multiple cables can feed one
-physical speaker and one source can fan out across speakers and cards.
-Unconnected speaker channels output silence. Cards with no cables
-are not opened. Unknown rig UUIDs, source rate mismatches and
-unsupported sink layouts are rejected when the runtime attempts
-to provision the graph; validation rejects invalid topology/pins.
+Use **Save Routing** in the Remote editor to generate the complete
+document, including graph nodes, typed pages, sound-card descriptions,
+physical cable edges, and gain/control state. A hand-written file must
+include all required state fields and must pass the same strict validator.
+Missing sound-card blocks, mismatched physical rates, and out-of-date
+rig layouts are rejected rather than repaired implicitly.
 
-The default group applies to rigs without an explicit override.
-Per-rig blocks can additionally select capture/playback endpoints and
-speaker channels. Layout positions remain part of the saved graph.
-The old codec transport and PTT authorization are unchanged.
+## Native physical speaker channels
 
-## Ownership and limitations
+Physical sound-card blocks can expose separately wired inputs and outputs
+at their configured 44.1/48 kHz device clock. Each 20 ms output frame
+contains only samples from current, committed graph edges. Other channels
+remain silent. L and R are distinct paths up to the intended mixer;
+the user can route them separately to physical channels.
 
-Read-only server audio inventory is available to authenticated users. Only
-**owner/superadmin** can write PCM routing changes (checked by rrserver).
-GTK asks for explicit confirmation; the authoritative validation and
-revision checks are in the headless shared model and server admin handler.
-Scripts and future TUI/WebUI editors should use the same protocol.
+A sound card is opened only when explicitly connected, and a graph edit
+reprovisions its worker. One graph-owned worker opens each physical card;
+multiple rigs may share its input or output pins without spawning
+rig-local fallback pipelines. Output-device permissions and rate
+mismatches are reported as failures, never silently rerouted.
 
-This release is **not** a fully arbitrary DSP graph executor yet. The
-physical-device/codec/RX/TX PCM paths listed above are executable, but
-internal mixers and SRC blocks still use the server's established topology;
-you cannot redirect an arbitrary output into an unrelated input, build
-feedback loops, splice in LV2 processing, or link two rigs' devices together
-through this snapshot. The editor rejects those connections instead of
-displaying a misleading live cable.
-
-The server's general **control graph** remains separately stored and
-inert. Its older text editor is available in **Advanced…**, not as a
-second pane in the live PCM patchbay. RustyScript timer APIs work in both
-hosts, but server timer-to-GPIO/shack-light wiring and generic hardware
-control sinks are not yet part of the executable graph. PTT stays protected.
-
-## Native physical speaker channels (first executable slice)
-
-The generated server playback pipeline now accepts discrete physical speaker
-layouts of 2, 4, 6 or 8 channels at 44.1/48 kHz. The same headless channel
-mapper is available to client and server audio code. Each native-clock
-20 ms frame maps existing HQ mixer L/R to selected physical positions,
-with silence in unconnected positions; no second resampling is introduced.
-
-The **Srv Routing → Capture** device dialog now also offers **Inherit**,
-**Left** and **Right** for stereo capture. A pair of mono rigs configured
-against the same Pulse source/rate with opposite channels share one
-external fwdsp capture worker and enter separate HQ/16k RX buses. The
-`capture_channel=0|1` setting is persisted in each rig's v5 routing
-snapshot; edits trigger device reprovisioning without modifying PTT.
-The capture-card L/R selection is currently in the dialog rather than
-drawn as independently draggable physical-source pins.
-
-The **Srv Routing → Playback** device dialog now stages a device, physical
-channel width and L/R channel pins in the same revision-checked SQLite graph.
-Those saved choices override rig configuration, and a channel-layout edit
-reprovisions the physical fwdsp worker after Apply Routing. For headless
-configuration or initial defaults, the same settings can be supplied in
-each rig's existing configuration:
-
-```ini
-[rig:rig0]
-audio.pipeline-mode=generated
-audio.playback-device=alsa_output.example
-audio.playback-channels=6
-audio.playback-left-channel=0
-audio.playback-right-channel=1
-
-[rig:rig1]
-audio.pipeline-mode=generated
-audio.playback-device=alsa_output.example
-audio.playback-channels=6
-audio.playback-left-channel=4
-audio.playback-right-channel=5
-```
-
-The client primary playback worker accepts the analogous global settings
-`audio.playback-channels`, `audio.playback-left-channel`, and
-`audio.playback-right-channel` when `audio.pipeline-mode=generated`.
-Both client and server pass native interleaved surround PCM to fwdsp,
-preserving the explicit positions instead of forcing a stereo fallback.
-
-Channel indexes are **zero-based** and follow canonical GStreamer positions:
-stereo 0=FL, 1=FR; 4-channel 0=FL, 1=FR, 2=RL, 3=RR;
-6-channel 0=FL, 1=FR, 2=FC, 3=LFE, 4=RL, 5=RR;
-8-channel adds 6=SL and 7=SR. The same Pulse/PipeWire sink can receive
-multiple independent rig playback streams with different channel placement,
-subject to its advertised hardware profile and server-side device access.
-The server rejects invalid channel assignments instead of misinterpreting
-surround data as stereo. Changing these rig settings requires reprovisioning
-the corresponding physical fwdsp endpoint (restart rrserver for now).
-
-The patchbay now has independent playback-card blocks and executable
-HQ L/R → physical channel cables. The remaining work is generalized
-arbitrary audio-graph sources (including SDRs without per-rig HQ mixers),
-mixed-rate source conversion, capture-side graph-owned devices and complete
-retirement of the legacy per-rig playback path. Card profile selection still
-does not by itself create a PCM cable.
-Verify actual channel mapping with a physical surround-capable sink, since
-the headless unit tests cannot validate Pulse/PipeWire hardware placement.
+The same ALSA/Pulse/PipeWire endpoint inventory is available in the
+Remote editor's sound-device Properties dialog. Disconnecting every
+speaker edge guarantees that no implicit output can play PCM.
+Modem, codec and PTT authorization are independent of the physical
+sound-card connection.
 
 ## Local verification
 
