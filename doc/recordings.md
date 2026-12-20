@@ -41,6 +41,27 @@ The headless regression test requires built binaries, GStreamer's
 bash tests/run-tests.sh fwdsp
 ```
 
+## Administrative recordings in Resource Explorer
+
+When `path.record-dir` is configured, **Resource Explorer → Files**
+automatically exposes the server-owned, read-only `/recordings` directory.
+Authenticated users with **admin** or **owner** may list the folder and
+download completed recording files through the existing bounded file-transfer
+protocol. Files cannot be uploaded, renamed, or deleted through this share,
+even by administrators. The recordings directory itself is not exposed to
+ordinary `files.read` or `files.write` users.
+
+The share follows the server's configured recording directory; no manual
+`[share]` stanza is required, and a conflicting share named `recordings`
+cannot override the built-in authorization. Directory traversal and symlinks
+remain prohibited by the existing descriptor-relative file service.
+For relayed sessions, the destination server also requires an explicit
+remote file-resource grant for the `recordings` share. Both the role
+check and that site-specific grant are enforced server-side.
+
+This provides browsing and downloading, not streaming playback directly
+in the Files dialog. Existing client-local recording playback is separate.
+
 ## Session playback through file transfer
 
 The Admin PTT list now includes `recording_id` and `stop_reason`, allowing
