@@ -196,6 +196,18 @@ int main(void) {
    g_mutex_unlock(&tx44.mutex);
    /* Independent named modem PCM producers enter the same native-rate
     * playback sink without another converter or replacement worker. */
+   /* Narrowband stereo is its own interleaved 16 kHz stream. Feeding
+    * it as mono would double sample duration and corrupt L/R channels. */
+   const rr_pcm_stream_format_t source16stereo = {
+      .sample_rate_hz = 16000, .channels = 2, .format = RR_PCM_S16LE};
+   assert(rr_audio_engine_add_stream_format(playback44, "talker.16.stereo", &source16stereo));
+   assert(rr_audio_engine_route(playback44, "talker.16.stereo", 'S'));
+   int16_t stereo16[320 * 2];
+   for (unsigned i = 0; i < 320; i++) {
+      stereo16[2 * i] = 5400;
+      stereo16[2 * i + 1] = 2900;
+   }
+   assert(rr_audio_engine_push_pcm(playback44, "talker.16.stereo", stereo16, 320));
    assert(rr_audio_engine_add_stream_format(playback44, "modem.alpha", &source16));
    assert(rr_audio_engine_add_stream_format(playback44, "modem.beta", &source16));
    assert(rr_audio_engine_push_pcm(playback44, "modem.alpha", samples, G_N_ELEMENTS(samples)));
