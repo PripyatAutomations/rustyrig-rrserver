@@ -8,6 +8,7 @@
 #include <librustyaxe/core.h>
 bool rrserver_relay_proxy_tx_active(rrconn_t *client, const char *room, uint64_t at);
 bool rrserver_relay_media_valid(rrconn_t *client, const char *uuid, unsigned stream);
+bool rrserver_relay_media_stream_in_use(rrconn_t *client, unsigned stream);
 /* Never instantiate a local voice graph for an authoritative remote room. */
 bool rrserver_relay_room_is_remote(const char *room);
 /* Mesh room voice: a local client's negotiated stream is bound to its
