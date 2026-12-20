@@ -629,6 +629,7 @@ typedef struct {
    gint64 generator_next_us;
 } rr_graph_capture_t;
 static GPtrArray *graph_captures;
+static guint graph_generator_timer;
 static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *);
 static void server_audio_sync_rx_gains(rr_server_audio_host_t *);
 
@@ -916,7 +917,27 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
    }
    g_mutex_unlock(&server_audio_lock);
 }
+static gboolean graph_generator_tick(gpointer unused) {
+   (void)unused;
+   const gint64 now_us = g_get_monotonic_time();
+   for (guint i = 0; graph_captures && i < graph_captures->len; i++) {
+      rr_graph_capture_t *card = g_ptr_array_index(graph_captures, i);
+      if (!card->software_generator || !card->lanes->len ||
+          now_us < card->generator_next_us) continue;
+      int16_t pcm[960 * 2];
+      const unsigned frames = card->rate / 50u;
+      if (frames && frames <= 960 &&
+          rr_testgen_render(&card->generator, pcm, frames))
+         graph_capture_pcm(pcm, frames, card);
+      card->generator_next_us = now_us + 20000;
+   }
+   return G_SOURCE_CONTINUE;
+}
 static void graph_capture_stop(void) {
+   if (graph_generator_timer) {
+      g_source_remove(graph_generator_timer);
+      graph_generator_timer = 0;
+   }
    GPtrArray *old = graph_captures;
    graph_captures = NULL;
    if (!old) {
@@ -1068,8 +1089,18 @@ static bool graph_capture_start(void) {
    graph_captures = fresh;
    if (!ok) {
       graph_capture_stop();
+      return false;
    }
-   return ok;
+   for (guint i = 0; i < fresh->len; i++) {
+      const rr_graph_capture_t *card = g_ptr_array_index(fresh, i);
+      if (card->software_generator && card->lanes->len) {
+         graph_generator_timer = g_timeout_add(20, graph_generator_tick, NULL);
+         Log(LOG_INFO, "audio.testgen",
+             "Graph generator worker timer active at 20 ms (no PTT or implicit audio)");
+         break;
+      }
+   }
+   return true;
 }
 static void native_shared_rx_pcm(const int16_t *pcm, size_t frames, void *user) {
    shared_rx_card_t *card = user;
@@ -1079,18 +1110,8 @@ void rrserver_media_host_audio_poll(void) {
    /* Called on the server core tick, never on a host device thread. */
    for (guint i = 0; graph_captures && i < graph_captures->len; i++) {
       rr_graph_capture_t *card = g_ptr_array_index(graph_captures, i);
-      if (card->software_generator && card->lanes->len) {
-         /* Generate only while explicitly wired to an RX mixer. */
-         const gint64 now_us = g_get_monotonic_time();
-         if (now_us >= card->generator_next_us) {
-            int16_t pcm[960 * 2];
-            const unsigned frames = card->rate / 50u;
-            if (frames <= 960 &&
-                rr_testgen_render(&card->generator, pcm, frames))
-               graph_capture_pcm(pcm, frames, card);
-            card->generator_next_us = now_us + 20000;
-         }
-      }
+       /* Software PCM generators have their own 20 ms main-loop source;
+        * physical audio endpoint draining retains its existing schedule. */
       if (card->native) {
          const bool ready = rr_audio_host_endpoint_ready(card->native);
          if (ready != card->observed_ready) {
