@@ -632,6 +632,9 @@ typedef struct {
 } rr_graph_capture_t;
 static GPtrArray *graph_captures;
 static guint graph_audio_timer;
+static gint64 graph_audio_last_tick_us, graph_audio_stats_start_us;
+static guint64 graph_audio_tick_count, graph_audio_late_ticks;
+static guint graph_audio_max_gap_ms;
 void rrserver_media_host_audio_poll(void);
 static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *);
 static void server_audio_sync_rx_gains(rr_server_audio_host_t *);
@@ -950,10 +953,28 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
 static gboolean graph_audio_tick(gpointer unused) {
    (void)unused;
    if (g_atomic_int_get(&server_audio_stopping)) return G_SOURCE_CONTINUE;
+   const gint64 now_us = g_get_monotonic_time();
+   if (!graph_audio_stats_start_us) graph_audio_stats_start_us = now_us;
+   if (graph_audio_last_tick_us) {
+      const gint64 gap_us = now_us - graph_audio_last_tick_us;
+      if (gap_us > 30000) graph_audio_late_ticks++;
+      if (gap_us > 0)
+         graph_audio_max_gap_ms = MAX(graph_audio_max_gap_ms, (guint)(gap_us / 1000));
+   }
+   graph_audio_last_tick_us = now_us;
+   graph_audio_tick_count++;
+   if (now_us - graph_audio_stats_start_us >= 30000000) {
+      Log(graph_audio_late_ticks ? LOG_WARN : LOG_INFO, "audio.graph",
+          "Graph clock 30s: ticks=%llu late-over-30ms=%llu max-gap=%u ms target=20 ms",
+          (unsigned long long)graph_audio_tick_count,
+          (unsigned long long)graph_audio_late_ticks, graph_audio_max_gap_ms);
+      graph_audio_stats_start_us = now_us;
+      graph_audio_tick_count = graph_audio_late_ticks = 0;
+      graph_audio_max_gap_ms = 0;
+   }
    /* One main-context clock services physical PCM queues and software
     * generators. Rig/CAT polling keeps its own, slower scheduler. */
    rrserver_media_host_audio_poll();
-   const gint64 now_us = g_get_monotonic_time();
    for (guint i = 0; graph_captures && i < graph_captures->len; i++) {
       rr_graph_capture_t *card = g_ptr_array_index(graph_captures, i);
       if (!card->software_generator || !card->lanes->len ||
@@ -2397,8 +2418,12 @@ bool rrserver_media_audio_init(void) {
    const bool sinks_ok = graph_sinks_start();
    /* The audio graph owns its own 50 Hz scheduler. Never make audio wait
     * for the server's configurable CAT/housekeeping tick (usually 100 ms). */
-   if (!graph_audio_timer)
+   if (!graph_audio_timer) {
+      graph_audio_last_tick_us = graph_audio_stats_start_us = 0;
+      graph_audio_tick_count = graph_audio_late_ticks = 0;
+      graph_audio_max_gap_ms = 0;
       graph_audio_timer = g_timeout_add(20, graph_audio_tick, NULL);
+   }
    Log(graph_audio_timer ? LOG_INFO : LOG_WARN, "audio.graph",
        "Graph PCM clock: %s at 20 ms; physical capture and software sources share the clock",
        graph_audio_timer ? "active" : "unavailable");
