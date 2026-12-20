@@ -1279,28 +1279,6 @@ bool rrserver_audio_routing_playback_layout(const char *uuid, unsigned *channels
    g_mutex_unlock(&route_lock);
    return found;
 }
-bool rrserver_audio_routing_needs_engine(const char *snapshot) {
-   if (!snapshot) {
-      return false;
-   }
-   rr_audio_route_document_t *document = g_new0(rr_audio_route_document_t, 1);
-   bool valid = rr_audio_route_document_parse(snapshot, document, NULL, 0);
-   bool needed = false;
-   if (valid) {
-      needed = document->defaults.aux_to_playback;
-      for (unsigned i = 0; i < document->rig_count && !needed; i++) {
-         needed = document->rigs[i].state.aux_to_playback;
-      }
-      for (unsigned i = 0; i < document->modem_count && !needed; i++) {
-         const rr_audio_route_modem_t *worker = &document->modems[i];
-         bool network = false, playback = false;
-         rr_audio_route_document_modem_state(document, worker->rig_uuid, worker->name, &network, &playback);
-         needed = playback;
-      }
-   }
-   g_free(document);
-   return needed;
-}
 static const rr_audio_route_rig_t *route_rig(const rr_audio_route_document_t *document, const char *uuid) {
    if (!document || !uuid) {
       return NULL;
@@ -1564,36 +1542,6 @@ rrserver_audio_load_result_t rrserver_audio_routing_load(void) {
          Log(LOG_WARN,"routing","Saved SrvRouting graph rejected on startup: %s; runtime is using defaults; stored v5 document retained",
              reason[0]?reason:"runtime audio route validation failed");
          g_free(diagnostic);
-         /* HEAD-only development: old snapshots are reset, not migrated.
-          * Invalid v5 documents are left in SQLite for investigation. */
-         GKeyFile *stored = g_key_file_new();
-         GError *error = NULL;
-         int version = 0;
-         if (g_key_file_load_from_data(stored, value, -1, G_KEY_FILE_NONE, &error)) {
-            version = g_key_file_get_integer(stored, "audio-routing", "version", NULL);
-         }
-         g_clear_error(&error);
-         g_key_file_unref(stored);
-         if (version > 0 && version < 5) {
-            char *reset = rrserver_audio_routing_snapshot();
-            sqlite3_stmt *update = NULL;
-            if (reset && sqlite3_prepare_v2(configdb,
-                                            "UPDATE server_routing_graphs SET snapshot=?1,"
-                                            "revision=revision+1,updated_by='v5-schema-reset',"
-                                            "updated_at=strftime('%s','now') WHERE name='audio'",
-                                            -1, &update, NULL) == SQLITE_OK) {
-               sqlite3_bind_text(update, 1, reset, -1, SQLITE_TRANSIENT);
-               if (sqlite3_step(update) == SQLITE_DONE && sqlite3_changes(configdb) == 1) {
-                  Log(LOG_WARN, "routing",
-                      "Reset obsolete v%d PCM graph to v5 defaults "
-                      "(development schema; no migration)",
-                      version);
-                  result = RR_SRV_AUDIO_ROUTE_DEFAULT;
-               }
-            }
-            sqlite3_finalize(update);
-            g_free(reset);
-         }
       }
       g_free(value);
    } else if (step != SQLITE_DONE) {
