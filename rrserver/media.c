@@ -2192,10 +2192,11 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
             sent = rr_audio_engine_push(host->tx_hq, "rig.tx.16",
                                         samples, len / sizeof(int16_t));
          } else if (host->hq_rate == pcm_format.pcm_rate_hz &&
-                    pcm_format.pcm_rate_hz == 48000) {
-            /* The physical HQ playback engine already exists and owns the
-             * clock. Select an explicit mono or stereo input; never insert
-             * a hidden 48->16->48 converter on the TX sound-card path. */
+                    (pcm_format.pcm_rate_hz == 44100 ||
+                     pcm_format.pcm_rate_hz == 48000)) {
+            /* The physical HQ playback engine already owns the selected
+             * clock. Only accept matching 44.1/48 kHz, never silently
+             * convert HQ audio or bypass the explicit graph. */
             const char *source = pcm_format.pcm_channels == 2 ?
                "rig.tx.hq.stereo" : "rig.tx.hq.mono";
             sent = rr_audio_engine_push_pcm(host->tx_hq, source, samples,
