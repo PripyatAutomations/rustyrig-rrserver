@@ -2508,6 +2508,16 @@ static bool admin_audio_factory_visit(const rr_audio_gst_factory_info_t *info,
 }
 /* GRC YAML descriptors share the provider-neutral factory row contract.
  * They do not load Python or start GNU Radio until a worker validates them. */
+static bool admin_gr_pad_visit(const rr_audio_gr_port_info_t *pad,void *user) {
+   rr_admin_pad_buffer_t *out=user;
+   if(!pad || !pad->id || strlen(pad->id)>80 ||
+      out->text->len>3000) return false;
+   for(const unsigned char *p=(const unsigned char *)pad->id;*p;p++)
+      if(!g_ascii_isalnum(*p) && *p!='_' && *p!='-') return true;
+   g_string_append_printf(out->text,"%s,%u,0,%u;",
+      pad->id,(unsigned)pad->output,(unsigned)pad->signal_type);
+   return out->text->len<=3000;
+}
 static bool admin_gr_block_visit(const rr_audio_gr_block_info_t *info,
    void *user) {
    rr_admin_factory_scan_t *scan=user;
@@ -2518,6 +2528,11 @@ static bool admin_gr_block_visit(const rr_audio_gr_block_info_t *info,
    dict_add(row,"klass",info->category?info->category:"Other");
    dict_add(row,"description",info->label?info->label:"");
    dict_add(row,"plugin","grc");
+   GString *pads=g_string_new(NULL);
+   rr_admin_pad_buffer_t pad_state={.text=pads};
+   rr_audio_gr_port_foreach(info->filename,admin_gr_pad_visit,&pad_state);
+   dict_add(row,"pads",pads->str);
+   g_string_free(pads,TRUE);
    rrserver_admin_send(scan->client,"server-audio-plugins","row",row);
    dict_free(row);
    scan->emitted++;
