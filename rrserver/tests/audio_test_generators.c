@@ -24,6 +24,30 @@ int main(void) {
       }
       assert(nonzero == (kind != RR_TESTGEN_SILENCE));
    }
+   /* The shared palette must stay aligned across the two graph editors.
+    * LQ and HQ are independent per-instance contracts, never one worker
+    * simultaneously operating at multiple rates. */
+   assert(rr_testgen_kind_count() == 6);
+   assert(rr_testgen_kind_label(RR_TESTGEN_SINE) &&
+          !strcmp(rr_testgen_kind_label(RR_TESTGEN_SINE), "Sine Wave"));
+   assert(rr_testgen_kind_label(RR_TESTGEN_TWO_TONE) &&
+          !strcmp(rr_testgen_kind_label(RR_TESTGEN_TWO_TONE), "Two-Tone Test"));
+   assert(rr_testgen_kind_label(RR_TESTGEN_SWEEP) &&
+          !strcmp(rr_testgen_kind_label(RR_TESTGEN_SWEEP), "Frequency Sweep"));
+   assert(rr_testgen_kind_label(RR_TESTGEN_PINK) &&
+          !strcmp(rr_testgen_kind_label(RR_TESTGEN_PINK), "Pink Noise"));
+   assert(!rr_testgen_kind_label((rr_testgen_kind_t)99));
+   for (unsigned rate_index = 0; rate_index < 3; rate_index++) {
+      const unsigned rate = rate_index == 0 ? 16000u :
+                            rate_index == 1 ? 44100u : 48000u;
+      rr_testgen_t tone, sweep;
+      assert(rr_testgen_init(&tone, RR_TESTGEN_TWO_TONE, rate, 1));
+      assert(rr_testgen_init(&sweep, RR_TESTGEN_SWEEP, rate, 1));
+      assert(rr_testgen_render(&tone, samples, 160));
+      assert(rr_testgen_render(&sweep, samples, 160));
+      assert(tone.rate == rate && sweep.rate == rate);
+      assert(tone.phase > 0. && sweep.sweep_position > 0.);
+   }
    rr_testgen_t a, b;
    assert(rr_testgen_init(&a, RR_TESTGEN_WHITE, 44100, 1));
    assert(rr_testgen_init(&b, RR_TESTGEN_WHITE, 44100, 1));
