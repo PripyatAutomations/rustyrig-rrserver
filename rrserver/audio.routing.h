@@ -111,7 +111,6 @@ bool rrserver_audio_routing_devices_changed(const char *snapshot);
  * revisioned graph. Out values are always initialized on lookup. */
 bool rrserver_audio_routing_playback_layout(const char *rig_uuid, unsigned *channels, unsigned *left, unsigned *right);
 /* HQ mix requirements for a newly staged routing document. */
-bool rrserver_audio_routing_needs_engine(const char *snapshot);
 /* Persist server-owned physical cards independently of rigs. Card selection
  * alone never creates a network stream or opens a microphone. The admin
  * command controls access; only an authenticated owner may update cards. */
