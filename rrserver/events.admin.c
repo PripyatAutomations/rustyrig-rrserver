@@ -2488,6 +2488,23 @@ static bool admin_audio_factory_visit(const rr_audio_gst_factory_info_t *info,
    scan->emitted++;
    return true;
 }
+/* GRC YAML descriptors share the provider-neutral factory row contract.
+ * They do not load Python or start GNU Radio until a worker validates them. */
+static bool admin_gr_block_visit(const rr_audio_gr_block_info_t *info,
+   void *user) {
+   rr_admin_factory_scan_t *scan=user;
+   if(!info || !info->id || scan->emitted>=4096) return false;
+   dict *row=dict_new();
+   if(!row) return false;
+   dict_add(row,"factory",info->id);
+   dict_add(row,"klass",info->category?info->category:"Other");
+   dict_add(row,"description",info->label?info->label:"");
+   dict_add(row,"plugin","grc");
+   rrserver_admin_send(scan->client,"server-audio-plugins","row",row);
+   dict_free(row);
+   scan->emitted++;
+   return true;
+}
 static void admin_access_requests(rrconn_t *client, dict *request) {
    const char *action = dict_get(request, "talk.action", "");
    /* Explicit, audited remote request. No arbitrary PID or signal is accepted.
@@ -2560,6 +2577,7 @@ static void admin_access_requests(rrconn_t *client, dict *request) {
       rrserver_admin_send(client,"server-audio-plugins","begin",NULL);
       rr_admin_factory_scan_t scan={.client=client};
       rr_audio_gst_factory_foreach(admin_audio_factory_visit,&scan);
+      rr_audio_gr_block_foreach(admin_gr_block_visit,&scan);
       dict *end=dict_new();
       if(end) {
          dict_add_uint(end,"count",scan.emitted);
