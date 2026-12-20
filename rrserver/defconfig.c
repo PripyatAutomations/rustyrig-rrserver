@@ -91,46 +91,23 @@ defconfig_t defcfg[] = {
    {"peer.acl", "", "Named peer ACL; empty denies all"},
 
    {"rtp.enabled", "true", "Enable the default RTP pool", DEFCONFIG_BOOL, NULL},
-   {"rtp.bind", "", "RTP bind address; empty inherits media.direct.bind"},
-   {"rtp.host", "", "Advertised RTP host; empty inherits media.direct.host"},
-   {"rtp.ports", "", "Inclusive UDP range or one port; empty inherits media.direct.port"},
+   {"rtp.bind", "0.0.0.0", "RTP listener bind address"},
+   {"rtp.host", "", "Advertised RTP host; empty uses per-client IPv4 candidate discovery"},
+   {"rtp.ports", "8422-8499", "RTP listener UDP range or single port"},
    {"rtp.acl", "", "Named RTP ACL; empty inherits listener:media ACL"},
-   {"rtp.encrypt", "", "RTP encryption; empty inherits media.direct.encrypt"},
+   {"rtp.encrypt", "false", "Use encrypted SRTP if available", DEFCONFIG_BOOL, NULL},
    {"audio.device-rate", "48000",
     "Default rig Pulse/PipeWire sound-card clock; may be overridden "
     "per rig by audio.rate=44100|48000",
     DEFCONFIG_ENUM, "44100|48000"},
-   {"audio.device-backend", "pulse",
-    "Physical audio backend for generated server rig endpoints: "
-    "pulse (PulseAudio/PipeWire-Pulse) or alsa (headless GStreamer ALSA). "
-    "Per-rig audio.device-backend overrides this setting",
-    DEFCONFIG_ENUM, "pulse|alsa"},
-   {"audio.pipeline-mode", "generated",
-    "Use generated Pulse/PipeWire devices by default (no manual fwdsp "
-    "pipeline strings), or choose configured for legacy custom pipelines. "
-    "Uses the same "
-    "source and sink blocks as rrclient (native HQ capture/playback)",
-    DEFCONFIG_ENUM, "configured|generated"},
-   {"audio.routing.use-engine", "true",
-    "Use the shared RustyRig PCM mixer per server rig; false retains "
-    "the legacy immediate RX fan-out for compatibility",
-    DEFCONFIG_BOOL, NULL},
    {"audio.routing.file", "",
     "Optional server-local v5 audio-routing graph file; file-only mode "
     "uses it instead of persisted SQLite routing overrides"},
    {"sdr.rrsdr.path", "rrsdr",
     "Local rrsdr executable for read-only RTL-SDR enumeration; "
     "must be installed in PATH or set to an absolute executable path"},
-   {"audio.routing.auto", "true",
-    "Auto-connect default server RX PCM branches when no saved graph exists; "
-    "a saved administrator graph always overrides this setting",
-    DEFCONFIG_BOOL, NULL},
    {"media.direct.enabled", "true", "Enable authenticated direct RTP audio", DEFCONFIG_BOOL, NULL},
-   {"media.direct.bind", "0.0.0.0", "Direct RTP listener address"},
-   {"media.direct.port", "8422", "Direct RTP UDP port", DEFCONFIG_INT, NULL},
-   {"media.direct.host", "", "Optional client-reachable RTP host; empty uses per-client IPv4 route selection"},
    {"media.direct.exclude", "", "IPv4 addresses excluded from automatically advertised RTP candidates (comma-separated)"},
-   {"media.direct.encrypt", "false", "Encrypt RTP (requires WITH_RTP_ENCRYPTION=true)", DEFCONFIG_BOOL, NULL},
    {"net.mesh-linking", "true", "Enable automatic authenticated mesh links; false preserves configured tree links only", DEFCONFIG_BOOL, NULL},
    {"links.native.enabled", "true", "Enable authenticated dedicated mesh WSS listener", DEFCONFIG_BOOL, NULL},
    {"links.native.bind", "0.0.0.0", "IPv4 bind for dedicated mesh transport"},
