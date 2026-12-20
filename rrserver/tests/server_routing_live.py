@@ -74,6 +74,7 @@ with tempfile.TemporaryDirectory(prefix="rr-server-routing-") as temporary:
         # This checks the full protocol path using an authorized account.
         for uid, name, privs in [
             (1, "OWNER", "owner,admin,view,chat"),
+            (2, "ADMIN", "admin,view,chat"),
         ]:
             db.execute("INSERT INTO users(uid,name,enabled,password,maxsessions,permissions) "
                        "VALUES(?,?,1,?,3,?)",
@@ -179,6 +180,20 @@ enabled=false
             assert int(snapshot["revision"]) >= 0, snapshot
             assert "[audio-routing]" in snapshot["data"], snapshot
             assert snapshot["writable"] == "true", snapshot
+            # Regression: direct admins have the same destination graph
+            # write permission as relayed admins with equivalent grants.
+            admin = WebSocket(port, tls)
+            clients.append(admin)
+            login(admin, "ADMIN")
+            action(admin, "audio-routing-get")
+            admin_graph = result(admin, "server-audio-routing", "snapshot")
+            assert admin_graph["writable"] == "true", admin_graph
+            action(admin, "audio-routing-lock-acquire")
+            acquired = result(admin, "audio-routing-lock", "status")
+            assert acquired["result"] == "acquired" and acquired["lock.mine"] == "true", acquired
+            action(admin, "audio-routing-lock-release")
+            released = result(admin, "audio-routing-lock", "status")
+            assert released["result"] == "released" and released["lock.held"] == "false", released
             # A real rig result accompanies the graph snapshot, rather than
             # the unrelated 'users' table that the old dispatch returned.
             rig = result(owner, "server-audio-routing", "rig")
@@ -285,6 +300,9 @@ enabled=false
 
             # Commit an actual PCM gain change via the same revision-checked
             # action used by GTK. No physical TX or sound device is active.
+            action(owner, "audio-routing-lock-acquire")
+            own_lease = result(owner, "audio-routing-lock", "status")
+            assert own_lease["result"] == "acquired" and own_lease["lock.mine"] == "true", own_lease
             base_revision = int(editable["revision"])
             original = editable["data"]
             assert "remote_gain_percent=100" in original, original
