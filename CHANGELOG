@@ -1,5 +1,10 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Clock graph-owned physical capture and signal generators together on
+    an independent 20 ms GLib main-context timer, without accelerating rig
+    polling or housekeeping. Log 30-second scheduler lateness and per-source
+    15-second nonzero PCM/mixer-admission diagnostics.
+
   * Enable the server's registered 16 kHz decoded-talker input lane in
     its HQ playback mixer, behind the existing explicit transport-to-playback
     graph authorization. Diagnose zero PCM, mixer admission, rate mismatches
