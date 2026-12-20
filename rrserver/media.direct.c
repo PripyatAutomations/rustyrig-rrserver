@@ -234,12 +234,11 @@ static void pool_candidates(struct media_pool *pool, rrconn_t *client, char *out
    freeifaddrs(interfaces);
 }
 
-static const char *pool_setting(const char *section, const char *name, const char *legacy) {
+static const char *pool_setting(const char *section, const char *name) {
    char key[256];
    snprintf(key, sizeof(key), "%s.%s", section, name);
    const char *value = cfg_get(key);
-
-   return value && *value ? value : dict_get(cfg, legacy, "");
+   return value ? value : "";
 }
 
 static void open_pool(const char *section) {
@@ -249,11 +248,11 @@ static void open_pool(const char *section) {
    if (!cfg_get_bool(key, !strcmp(section, "rtp"))) {
       return;
    }
-   const char *host = pool_setting(section, "host", "media.direct.host");
-   const char *bind = pool_setting(section, "bind", "media.direct.bind");
+   const char *host = pool_setting(section, "host");
+   const char *bind = pool_setting(section, "bind");
+   if (!*bind) bind = "0.0.0.0";
    snprintf(key, sizeof(key), "%s.encrypt", section);
-   const char *mode = cfg_get(key);
-   bool encrypt = mode && *mode ? cfg_get_bool(key, false) : cfg_get_bool("media.direct.encrypt", false);
+   const bool encrypt = cfg_get_bool(key, false);
 
    if (strchr(host, ':') || !rr_rtp_supported(encrypt)) {
       return;
@@ -266,7 +265,7 @@ static void open_pool(const char *section) {
    }
    unsigned first, last;
 
-   if (!rrserver_rtp_ports(pool_setting(section, "ports", "media.direct.port"), &first, &last)) {
+   if (!rrserver_rtp_ports(pool_setting(section, "ports"), &first, &last)) {
       Log(LOG_CRIT, "media.direct", "Invalid port range in [%s]", section);
 
       return;
