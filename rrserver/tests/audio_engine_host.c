@@ -204,6 +204,28 @@ int main(void) {
    g_mutex_lock(&tx44.mutex);
    assert(tx44.calls > first_playback_calls && tx44.peak > 0);
    g_mutex_unlock(&tx44.mutex);
+   /* Native 44.1 kHz HQ talker PCM must be accepted without a
+    * forced 48 kHz clock or hidden round-trip through 16 kHz. */
+   const rr_pcm_stream_format_t hq_mono44 = {
+      .sample_rate_hz = 44100, .channels = 1, .format = RR_PCM_S16LE};
+   const rr_pcm_stream_format_t hq_stereo44 = {
+      .sample_rate_hz = 44100, .channels = 2, .format = RR_PCM_S16LE};
+   assert(rr_audio_engine_add_stream_format(playback44, "talker.hq.mono", &hq_mono44));
+   assert(rr_audio_engine_add_stream_format(playback44, "talker.hq.stereo", &hq_stereo44));
+   assert(rr_audio_engine_route(playback44, "talker.hq.mono", 'S'));
+   assert(rr_audio_engine_route(playback44, "talker.hq.stereo", 'S'));
+   int16_t hq_mono_pcm[882], hq_stereo_pcm[882 * 2];
+   for (size_t i = 0; i < 882; i++) {
+      hq_mono_pcm[i] = 5000;
+      hq_stereo_pcm[2 * i] = 5000;
+      hq_stereo_pcm[2 * i + 1] = 3500;
+   }
+   assert(rr_audio_engine_push_pcm(playback44, "talker.hq.mono", hq_mono_pcm, 882));
+   assert(rr_audio_engine_push_pcm(playback44, "talker.hq.stereo", hq_stereo_pcm, 882));
+   g_usleep(100000);
+   g_mutex_lock(&tx44.mutex);
+   assert(tx44.calls > first_playback_calls && tx44.peak > 0);
+   g_mutex_unlock(&tx44.mutex);
    rr_audio_engine_free(playback44);
    g_mutex_clear(&tx44.mutex);
    /* The same mixer must keep an idle physical sink supplied with
