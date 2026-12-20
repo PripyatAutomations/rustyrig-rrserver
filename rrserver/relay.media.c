@@ -117,9 +117,16 @@ void rrserver_relay_roomvoice_mapping(rrconn_t *client, const char *owner,
    if (!client) {
       return;
    }
-   roomvoice_forget(client, NULL, NULL);
-   if (remove || !owner || !room || !*room ||
-       stream < 128 || stream >= 160 || !client->authenticated ||
+   /* A client may subscribe to multiple independently owned voice rooms.
+    * Only replace the mapping for this particular room/owner.  Disconnect
+    * cleanup still calls roomvoice_forget(client, NULL, NULL). */
+   if (remove && (!room || !*room)) {
+      roomvoice_forget(client, owner, NULL);
+      return;
+   }
+   if (!owner || !*owner || !room || !*room) return;
+   roomvoice_forget(client, owner, room);
+   if (remove || stream < 128 || stream >= 160 || !client->authenticated ||
        !ws_client_in_room(client, room)) {
       return;
    }
