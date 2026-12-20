@@ -2270,13 +2270,21 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
       const guint64 active = rig_tx_pcm_nonzero_buffers[slot];
       const guint64 total = rig_tx_pcm_buffers[slot];
       const guint64 mixed = rig_tx_pcm_mixer_buffers[slot];
-      Log(active && mixed ? LOG_INFO : LOG_WARN, "media.talker",
-          "Rig %s: talker 10s PCM buffers=%llu nonzero=%llu mixer-queued=%llu, latest-mixer=%s (%s), playback=%s, rate=%u, channels=%u, serial=%s",
+      bool speaker_ready = false, speaker_failed = false;
+      const bool physical_sink = play &&
+         rrserver_media_audio_rig_device_ready(rr_server_rig_id(radio), false,
+                                                &speaker_ready, &speaker_failed);
+      const char *physical = !play ? "not-patched" :
+                             !physical_sink ? "NO_OUTPUT_DEVICE" :
+                             speaker_failed ? "DEVICE_FAILED" :
+                             speaker_ready ? "ready" : "opening";
+      Log(active && mixed && speaker_ready ? LOG_INFO : LOG_WARN, "media.talker",
+          "Rig %s: talker 10s PCM buffers=%llu nonzero=%llu mixer-queued=%llu, latest-mixer=%s (%s), playback=%s, physical-sink=%s, rate=%u, channels=%u, serial=%s",
           rr_rig_registry_alias(rig.rigs, radio),
           (unsigned long long)total, (unsigned long long)active,
           (unsigned long long)mixed,
           sent ? "queued" : "not-queued", sink_state,
-          play ? "wired" : "disconnected",
+          play ? "wired" : "disconnected", physical,
           pcm_format.pcm_rate_hz, pcm_format.pcm_channels,
           serial ? "wired" : "disconnected");
       rig_tx_pcm_buffers[slot] = 0;
