@@ -130,6 +130,19 @@ void rrserver_relay_roomvoice_mapping(rrconn_t *client, const char *owner,
        !ws_client_in_room(client, room)) {
       return;
    }
+   /* Stream numbers are scoped to the client WebSocket. Different remote
+    * owners may independently assign the same number; never route one room's
+    * microphone into another room on an ambiguous stream. A future session
+    * allocator must negotiate distinct client-facing stream IDs. */
+   for (rr_relay_roomvoice_t *existing = roomvoice_maps; existing;
+        existing = existing->next) {
+      if (existing->client == client && existing->stream == stream) {
+         Log(LOG_WARN, "roomvoice.mesh",
+             "Rejecting overlapping room voice wire stream %u for %s (already %s)",
+             stream, room, existing->room);
+         return;
+      }
+   }
    rr_relay_roomvoice_t *entry = calloc(1, sizeof(*entry));
    if (!entry) {
       return;
