@@ -4572,6 +4572,57 @@ static bool admin_security_revoke_server(const char *uuid, const char *key) {
 
 #endif /* USE_SQLITE */
 
+/* Temporary diagnostic logging is a server-local runtime override. Never
+ * mutate config, destinations, raw subscribers or AUDIT/security filters.
+ * The owner server checks the principal even on a relayed admin action. */
+static guint rr_log_diag_expiry_timer;
+static gboolean admin_log_diag_expiry(gpointer unused) {
+   (void)unused;
+   if (logger_diagnostic_override_remaining()) return G_SOURCE_CONTINUE;
+   rr_log_diag_expiry_timer = 0;
+   Log(LOG_AUDIT, "admin.logging", "Temporary server diagnostic logging expired; local logging policy restored");
+   return G_SOURCE_REMOVE;
+}
+static void admin_log_diagnostics(rrconn_t *client, const char *action,
+                                  const char *data) {
+   if (!admin_actor_has_priv(client, "admin|owner")) {
+      Log(LOG_AUDIT, "admin.logging",
+          "Denied remote diagnostic logging actor=%s", client->chatname);
+      ws_send_error(client, "Admin or owner privilege required for diagnostic logging");
+      return;
+   }
+   bool ok = true;
+   if (!strcmp(action, "log-diagnostics-set")) {
+      dict *args = json2dict(data ? data : "");
+      const char *spec = args ? dict_get(args, "spec", "") : "";
+      const unsigned seconds = args ? dict_get_uint(args, "seconds", 0) : 0;
+      ok = args && logger_diagnostic_override_set(spec, seconds);
+      if (ok) {
+         Log(LOG_AUDIT, "admin.logging",
+             "Temporary diagnostics %s by %s duration=%us (security/audit unchanged)",
+             seconds && *spec ? "enabled" : "cleared",
+             client->chatname, seconds);
+         if (rr_log_diag_expiry_timer) {
+            g_source_remove(rr_log_diag_expiry_timer);
+            rr_log_diag_expiry_timer = 0;
+         }
+         if (seconds && *spec)
+            rr_log_diag_expiry_timer = g_timeout_add_seconds(1, admin_log_diag_expiry, NULL);
+      }
+      if (args) dict_free(args);
+   }
+   dict *row = dict_new();
+   if (row) {
+      dict_add_bool(row, "ok", ok);
+      dict_add(row, "message", ok ? "Diagnostic override accepted; local security and audit logging are protected"
+                                  : "Invalid diagnostics: use named audio/routing/media/fwdsp/rig/etc patterns at info/debug for 5, 15, or 60 minutes");
+      dict_add(row, "target", cfg_get("station.name") ? cfg_get("station.name") : "server");
+      dict_add(row, "status", logger_diagnostic_override_remaining() ? "active" : "inactive");
+      dict_add_ullong(row, "remaining", logger_diagnostic_override_remaining());
+      rrserver_admin_send(client, "server-log-diagnostics", ok ? "status" : "rejected", row);
+      dict_free(row);
+   }
+}
 static void rrserver_handle_admin_cmd(const char *event, const char *data, rrconn_t *client, void *user) {
    (void)event;
    (void)user;
@@ -4586,6 +4637,12 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
       return;
    }
    const char *action = dict_get(request, "talk.action", "");
+   if (!strcmp(action, "log-diagnostics-set") ||
+       !strcmp(action, "log-diagnostics-get")) {
+      admin_log_diagnostics(client, action, dict_get(request, "talk.data", ""));
+      dict_free(request);
+      return;
+   }
    if (g_str_has_prefix(action, "audio-routing-")) {
       /* Correlate graph controls over direct and relay sessions without
        * recording routing payloads or authentication credentials. */
