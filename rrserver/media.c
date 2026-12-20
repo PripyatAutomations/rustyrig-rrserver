@@ -486,12 +486,12 @@ static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
          continue;
       }
 
-      /* Keep capture draining; select samples at the PCM hub, never pause the input. */
+      /* Keep capture draining; graph-owned network sink selects its own PCM. */
       if (media_rx_has_talker(radio, channel) != talkback) {
          continue;
       }
 
-      /* Tone and pink test codecs generate their own source in fwdsp. They must not also be fed from the rig PCM hub. */
+      /* Synthetic test codecs own their fwdsp source; never inject a second graph PCM source. */
       if (channel->codec[3] == 'T' || channel->codec[3] == 'P') {
          continue;
       }
@@ -531,7 +531,7 @@ static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
          channel->codec, true, channel->uuid, samples, len);
       if (queued && !rig_rx_pcm_queued_logged[i]) {
          rig_rx_pcm_queued_logged[i]=true;
-         Log(LOG_INFO,"pcm.hub",
+         Log(LOG_INFO,"media.encoder",
              "First encoded RX source PCM queued: codec=%.4s channel=%s rate=%u channels=%u bytes=%zu talkback=%s",
              channel->codec,channel->uuid,rate,channels,len,
              talkback?"yes":"no");
@@ -2065,7 +2065,7 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
    const time_t now = time(NULL);
    if (!rig_tx_pcm_seen[slot] || now < rig_tx_pcm_seen[slot] || now - rig_tx_pcm_seen[slot] >= 60) {
       rig_tx_pcm_seen[slot] = now;
-      Log(LOG_INFO, "pcm.hub", "Rig %s: accepted authenticated talker PCM (%zu samples, playback=%s, serial=%s, codec=%s)",
+      Log(LOG_INFO, "media.talker", "Rig %s: accepted authenticated talker PCM (%zu samples, playback=%s, serial=%s, codec=%s)",
           rr_rig_registry_alias(rig.rigs, radio), len / sizeof(int16_t),
           play ? "wired" : "disconnected", serial ? "wired" : "disconnected",
           codec ? "wired" : "disconnected");
@@ -2096,7 +2096,7 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
        (rig_tx_write_warned[slot] == 0 || now < rig_tx_write_warned[slot] || now - rig_tx_write_warned[slot] >= 5)) {
       rig_tx_write_warned[slot] = now;
       char description[512];
-      Log(LOG_WARN, "pcm.hub", "Unable to feed decoded talker PCM to graph playback (%s)",
+      Log(LOG_WARN, "media.talker", "Unable to feed decoded talker PCM to graph playback (%s)",
           media_chan_description(channel, cfg_get("station.name"), description, sizeof(description)));
    }
    if (serial && !hq_codec) {
@@ -3039,7 +3039,7 @@ static void rrserver_media_talker_frame(const char *event, const void *payload, 
 
    if (!fwdsp_write_audio_samples(channel->codec, channel->uuid, frame.data, frame.len, discontinuity)) {
       char description[512];
-      Log(LOG_WARN, "pcm.hub", "Unable to decode incoming TX audio for %s on channel %s", cptr->chatname,
+      Log(LOG_WARN, "media.decoder", "Unable to decode incoming TX audio for %s on channel %s", cptr->chatname,
           media_chan_description(channel, cfg_get("station.name"), description, sizeof(description)));
    } else if (channel->subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
               channel->direction == RR_BINFRAME_DIR_TX) {
