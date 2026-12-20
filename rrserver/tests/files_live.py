@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix='rr-files-live-') as temporary:
     dbpath = work / 'master.db'
     with sqlite3.connect(dbpath) as db:
         db.executescript((ROOT / 'sql/sqlite.master.sql').read_text())
-        for uid, name, permissions in [(1,'TEST','files.read,files.write,view,webcam'),(2,'READER','files.read'),(3,'DENIED','admin,owner')]:
+        for uid, name, permissions in [(1,'TEST','files.read,files.write,view,webcam'),(2,'READER','files.read'),(3,'DENIED','admin,owner'),(4,'OWNER','owner')]:
             db.execute('INSERT INTO users(uid,name,enabled,password,maxsessions,permissions) VALUES(?,?,1,?,3,?)',
                        (uid,name,test_password_hash(),permissions))
     with socket.socket() as reservation:
@@ -118,11 +118,15 @@ write=never.granted
         user=connect('TEST'); reader=connect('READER'); denied=connect('DENIED')
         assert {r['name'] for r in request(user,'list')}=={'public','readonly'}
         assert {r['name'] for r in request(denied,'list')}=={'recordings'}
+        owner=connect('OWNER')
+        assert {r['name'] for r in request(owner,'list')}=={'recordings'}
         listed=request(denied,'list','/recordings')
         assert {r['name'] for r in listed}=={'20261219.203826.radio.rx.flac'},listed
         assert all(r['readable'] and not r['writable'] for r in listed),listed
         result=request(denied,'read','/recordings/20261219.203826.radio.rx.flac',offset=0)
         assert base64.b64decode(result['data'])==sample
+        assert base64.b64decode(request(owner,'read',
+            '/recordings/20261219.203826.radio.rx.flac',offset=0)['data'])==sample
         request(denied,'begin','/recordings/new.flac',error=True)
         request(denied,'delete','/recordings/20261219.203826.radio.rx.flac',error=True)
         request(denied,'rename','/recordings/20261219.203826.radio.rx.flac',
