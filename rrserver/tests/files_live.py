@@ -53,7 +53,7 @@ rig.default=rig0
 path.db.master={dbpath}
 path.identity={identity}
 path.modules={work}/modules
-path.record-dir={recordings}
+path.record-dir={work}/unused-legacy-recordings
 log.file=-
 log.level=*:info
 net.http.bind=127.0.0.1
@@ -76,6 +76,7 @@ vfos=A
 [fwdsp]
 path={work}/absent-fwdsp
 pcm-hub=false
+recording.path={recordings}
 [callsign-lookup]
 enabled=false
 [share]
