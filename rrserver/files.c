@@ -151,7 +151,18 @@ static int resolve(rrconn_t *client, const char *path, const char *operation, ch
       return -1;
    }
    int fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-   int opened_errno = errno;
+   int opened_errno = fd < 0 ? errno : 0;
+   if (fd < 0 && record_root) {
+      /* A configured recording path is not evidence that the directory
+       * exists (especially in source-tree / non-package installations).
+       * Diagnose the actual attempted location in the server log; never
+       * disclose host paths through the file protocol. */
+      Log(LOG_WARN, "files.recordings",
+          "Cannot open recording directory '%s': %s. Check "
+          "fwdsp:recording.path (fallback path.record-dir), directory "
+          "existence, and rrserver filesystem permissions.",
+          root, strerror(opened_errno));
+   }
    g_free(record_root);
    errno = opened_errno;
 
@@ -222,7 +233,16 @@ static void result(rrconn_t *client, dict *request, int error) {
    if (!d) {
       return;
    }
-   dict_add(d, "file.error", error ? strerror(error) : "");
+   const char *requested = dict_get(request, "file.path", "");
+   const bool recording_request =
+      !strcmp(requested, "/recordings") ||
+      g_str_has_prefix(requested, "/recordings/");
+   dict_add(d, "file.error", !error ? "" :
+      recording_request && error == ENOENT ?
+      "Recording directory or requested file does not exist on the server; check fwdsp:recording.path and recording activity" :
+      recording_request && error == EACCES ?
+      "Recording directory is not accessible (requires admin/owner and server filesystem read permissions)" :
+      strerror(error));
    file_send(client, d);
 }
 
