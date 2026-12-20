@@ -46,9 +46,20 @@ static GAsyncQueue *flushed;
  * active server-side recording directory. No administrator must configure
  * an unrelated general-purpose share to expose this directory. */
 #define RR_RECORDINGS_SHARE "recordings"
+/* Match the active fwdsp recorder and PTT filename policy. The fwdsp
+ * override wins; older path.record-dir remains the fallback. */
+static char *recordings_directory(void) {
+   char *directory = cfg_get_path("fwdsp:recording.path");
+   if (!directory || !*directory) {
+      free(directory);
+      directory = cfg_get_path("path.record-dir");
+   }
+   return directory;
+}
 static bool recordings_configured(void) {
-   const char *directory = cfg_get("path.record-dir");
-   return directory && *directory;
+   const char *override = cfg_get("fwdsp:recording.path");
+   const char *fallback = cfg_get("path.record-dir");
+   return (override && *override) || (fallback && *fallback);
 }
 static bool recordings_allowed(rrconn_t *client, const char *operation) {
    if (!client || !client->authenticated || !client->user ||
@@ -130,7 +141,7 @@ static int resolve(rrconn_t *client, const char *path, const char *operation, ch
     * recordings; keep the resolved pathname private to the file service.
     * A name collision with [share:recordings] cannot weaken this policy. */
    char *record_root = !strcmp(buffer, RR_RECORDINGS_SHARE) ?
-      cfg_get_path("path.record-dir") : NULL;
+      recordings_directory() : NULL;
    const char *root = record_root ? record_root : cfg_get(key);
 
    if (!root || !*root) {
