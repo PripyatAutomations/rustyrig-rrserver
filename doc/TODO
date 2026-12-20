@@ -1,5 +1,27 @@
 Immediate needs
 ---------------
+
+[Optional DSP add-on packages — after graph-only audio is stable]
+* Package FFTW as an optional PCM/spectrum provider, NOT a core dependency.
+  - FFT analysis, spectrum/waterfall, convolution and frequency-domain FIR;
+    runtime capability enumeration and Resource Explorer metadata.
+  - Plan FFTs off the real-time thread and expose per-instance CPU/memory costs.
+* Package OpenHPSDR WDSP as a separate optional fwdsp provider, NOT core.
+  - Candidate blocks: AGC, noise reduction, noise blankers, notch filters,
+    adaptive filters, FM stereo processing and SDR-specific DSP.
+  - Check license compatibility, CPU footprint and available precision/builds;
+    keep the native 16 kHz and selected 44.1/48 kHz paths independent.
+* Keep plugins independently installable/removable, with exact type and
+  rate/channel pin contracts; unavailable providers must be visible as
+  inactive blocks without silently bypassing audio or manufacturing cables.
+* Standardize server and client Add menus from the client category structure:
+  Signal Generators, Audio Effects, DSP, Mixers, Resamplers, Routing, Logic,
+  Gates, Timers, Controls and Indicators. Only list EXECUTABLE providers.
+* Implement built-in signal-generator PCM blocks first (sine, two-tone,
+  sweep, pink/white noise, silence) using librustyrig/audio.test-generators.h;
+  wireable graph nodes, explicit output rates, separate instance lifecycle,
+  no automatic PTT and no hidden mixing. Add headless runtime tests.
+
 If someone else sends TX audio into the VFO, we want to hear it.
 We don't need to hear our talk-back audio.
 
