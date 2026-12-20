@@ -1871,6 +1871,7 @@ static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *rad
       const rr_pcm_stream_format_t capture = {.sample_rate_hz = host->hq_rate, .channels = 2, .format = RR_PCM_S16LE};
       const rr_pcm_stream_format_t downmix = {.sample_rate_hz = host->hq_rate, .channels = 1, .format = RR_PCM_S16LE};
       const rr_pcm_stream_format_t narrow = {.sample_rate_hz = 16000, .channels = 1, .format = RR_PCM_S16LE};
+      const rr_pcm_stream_format_t narrow_stereo = {.sample_rate_hz = 16000, .channels = 2, .format = RR_PCM_S16LE};
       const rr_pcm_stream_format_t native_mono = {.sample_rate_hz = host->hq_rate, .channels = 1, .format = RR_PCM_S16LE};
       const rr_pcm_stream_format_t native_stereo = {.sample_rate_hz = host->hq_rate, .channels = 2, .format = RR_PCM_S16LE};
       if (!host->engine || !host->transport_mix || !host->aux_mix || !host->rx_hq || !host->tx_hq ||
@@ -1883,6 +1884,8 @@ static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *rad
            * Only the explicit transport -> playback graph cable permits
            * decoded PCM to be submitted to this input. */
           !rr_audio_engine_route(host->tx_hq, "rig.tx.16", 'S') ||
+          !rr_audio_engine_add_stream_format(host->tx_hq, "rig.tx.16.stereo", &narrow_stereo) ||
+          !rr_audio_engine_route(host->tx_hq, "rig.tx.16.stereo", 'S') ||
           !rr_audio_engine_add_stream_format(host->tx_hq, "rig.tx.hq.mono", &native_mono) ||
           !rr_audio_engine_add_stream_format(host->tx_hq, "rig.tx.hq.stereo", &native_stereo) ||
           !rr_audio_engine_route(host->tx_hq, "rig.tx.hq.mono", 'L') ||
@@ -2192,10 +2195,14 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
       if (host && host->execution_bound &&
            host->execution_route.playback_to_device && host->tx_hq) {
          sink_state = "ready";
-         if (!hq_codec) {
-            sent = rr_audio_engine_push(host->tx_hq, "rig.tx.16",
-                                        samples, len / sizeof(int16_t));
-         } else if (host->hq_rate == pcm_format.pcm_rate_hz &&
+         if (!hq_codec && pcm_format.pcm_rate_hz == 16000) {
+            /* Use actual PCM frames so stereo interleaving cannot double
+             * the duration or masquerade as a mono sample stream. */
+            const char *source = pcm_format.pcm_channels == 2 ?
+               "rig.tx.16.stereo" : "rig.tx.16";
+            sent = rr_audio_engine_push_pcm(host->tx_hq, source, samples,
+                 len / (sizeof(int16_t) * pcm_format.pcm_channels));
+         } else if (hq_codec && host->hq_rate == pcm_format.pcm_rate_hz &&
                     (pcm_format.pcm_rate_hz == 44100 ||
                      pcm_format.pcm_rate_hz == 48000)) {
             /* The physical HQ playback engine already owns the selected
