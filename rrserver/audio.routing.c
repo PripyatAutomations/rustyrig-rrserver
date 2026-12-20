@@ -795,6 +795,9 @@ rrserver_audio_route_t rrserver_audio_routing_current_rig(const char *uuid) {
    /* A saved per-rig input edge is a real graph cable for backend PCM,
     * not a reason to open a sound card. Physical source ownership remains
     * exclusively in capture_edges. Unknown rigs have no inherited audio. */
+   /* Legacy state bits cannot claim a physical RX capture or TX playback
+    * path. Only committed card-to-rig and rig-to-card cables may do that. */
+   current.capture_to_rx = false;
    current.playback_to_device = false;
    if (route_doc && uuid) {
       for (unsigned i = 0; i < route_doc->capture_edge_count; i++) {
