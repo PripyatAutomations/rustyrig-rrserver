@@ -17,20 +17,22 @@ this change does not claim an ESP32 libSRTP build has been validated.
 Payload encryption is optional at compile time. The default uses authenticated,
 unencrypted SRTP/SRTCP with NULL cipher and HMAC-SHA1-80. Build with
 `WITH_RTP_ENCRYPTION=true` to also permit AES-128-CM/HMAC-SHA1-80. Authentication
-is required in both modes. The server selects its mode with `media.direct.encrypt`;
+is required in both modes. The server selects its mode with `rtp.encrypt`;
 a build lacking that mode does not advertise direct media.
 
-Configure these keys in the server's `[general]` section:
+Configure the canonical RTP pool in the server's `[rtp]` section:
 
 ```ini
-media.direct.enabled=true
-media.direct.bind=0.0.0.0
-media.direct.port=8422
-media.direct.host=radio.example.net
-media.direct.encrypt=false
+[rtp]
+enabled=true
+bind=0.0.0.0
+ports=8422-8499
+host=radio.example.net
+encrypt=false
 ```
 
-An explicit `media.direct.host` is advertised first and must be reachable by the client,
+Set `media.direct.enabled=false` in `[general]` to disable all pools.
+An explicit `rtp.host` is advertised first and must be reachable by the client,
 including through any necessary UDP port forwarding. The server also advertises
 up to eight automatically discovered candidate RTP URLs (`media.direct-candidates`),
 with the route-selected local IPv4 address first, followed by active non-loopback
@@ -172,10 +174,11 @@ incoming and outgoing media. The first eligible active pool is advertised.
 Disable `[rtp]` when using only named pools. Named pools without an ACL deny.
 See [access-control.md](access-control.md) for ordered rules and groups.
 
-For compatibility, empty default-pool fields inherit `media.direct.bind`,
-`media.direct.host`, `media.direct.port`, `media.direct.encrypt`, and the
-`[listener:media]` ACL. `media.direct.enabled=false` disables every pool.
-Changing bind addresses or ranges requires a restart; ACL checks read current
+Each RTP pool uses its own `bind`, `host`, `ports`, and `encrypt`
+settings. The unnamed `[rtp]` pool can use the `[listener:media]` ACL
+when its own `acl` is unset. No deprecated `media.direct.*` address, port,
+or encryption settings are accepted. `media.direct.enabled=false` disables
+every pool. Changing bind addresses or ranges requires a restart; ACL checks read current
 configuration. Hosts may be IPv4 addresses or DNS names.
 
 The origin reports the connected user's numeric IP alongside linked requests.
