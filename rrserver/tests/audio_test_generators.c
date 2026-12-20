@@ -50,6 +50,20 @@ int main(void) {
       assert(tone.rate == rate && sweep.rate == rate);
       assert(tone.phase > 0. && sweep.sweep_position > 0.);
    }
+   /* Persisted testgen: source IDs are exact and fail closed. */
+   rr_testgen_kind_t parsed = RR_TESTGEN_SINE;
+   for (unsigned kind = 0; kind < rr_testgen_kind_count(); kind++) {
+      char source[64];
+      snprintf(source, sizeof(source), "testgen:%s:%u",
+               rr_testgen_kind_id((rr_testgen_kind_t)kind), kind + 1);
+      assert(rr_testgen_source_parse(source, &parsed));
+      assert(parsed == (rr_testgen_kind_t)kind);
+   }
+   assert(!rr_testgen_source_parse("testgen:pink:0", &parsed));
+   assert(!rr_testgen_source_parse("testgen:pink:", &parsed));
+   assert(!rr_testgen_source_parse("testgen:pink:2junk", &parsed));
+   assert(!rr_testgen_source_parse("testgen:unknown:1", &parsed));
+   assert(!rr_testgen_source_parse("pulse:default", &parsed));
    rr_testgen_t a, b;
    assert(rr_testgen_init(&a, RR_TESTGEN_WHITE, 44100, 1));
    assert(rr_testgen_init(&b, RR_TESTGEN_WHITE, 44100, 1));
