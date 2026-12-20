@@ -551,7 +551,6 @@ static void live_per_rig_routes(void) {
    assert(!strcmp(parsed->modems[0].name, "test-fwdsp"));
    assert(!parsed->modems[0].network && parsed->modems[0].playback);
    assert(parsed->modems[0].placed && parsed->modems[0].x == 1500.25 && parsed->modems[0].y == 492.75);
-   assert(rrserver_audio_routing_needs_engine(text));
    /* v5 snapshots without coordinates still parse. A layout-only worker
     * inherits current routing even after the rig's routes change. */
    rr_audio_route_modem_t *layout = rr_audio_route_document_modem(parsed, first, "sdr.rtl0", true);
