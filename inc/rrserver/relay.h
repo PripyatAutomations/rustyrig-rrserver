@@ -12,8 +12,11 @@ bool rrserver_relay_media_valid(rrconn_t *client, const char *uuid, unsigned str
 bool rrserver_relay_room_is_remote(const char *room);
 /* Mesh room voice: a local client's negotiated stream is bound to its
  * authenticated remote room owner and revoked on PART/disconnect. */
-void rrserver_relay_roomvoice_mapping(rrconn_t *client, const char *owner,
-                                      const char *room, unsigned stream, bool remove);
+unsigned rrserver_relay_roomvoice_mapping(rrconn_t *client, const char *owner,
+                                          const char *room, unsigned owner_stream, bool remove);
+bool rrserver_relay_roomvoice_stream_in_use(rrconn_t *client, unsigned stream);
+bool rrserver_relay_roomvoice_translate_reply(rrconn_t *client,
+                                              const char *owner, const char *room, dict *reply);
 bool rrserver_relay_roomvoice_incoming(rrconn_t *client,
                                       const void *frame, size_t bytes, unsigned stream);
 bool rrserver_relay_remote_session_live(rrconn_t *client);
