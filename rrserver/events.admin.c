@@ -2466,6 +2466,28 @@ static gboolean admin_lifecycle_finish(gpointer arg) {
 static void admin_graph_property(rrconn_t *client, dict *request, int op);
 static void admin_graph_lock(rrconn_t *client,const char *action);
 
+/* Read-only factory inventory of the processing host. This is the same
+ * GStreamer registry adapter used by the client; the core dynamically loads
+ * GStreamer and never executes an element during enumeration. */
+typedef struct {
+   rrconn_t *client;
+   unsigned emitted;
+} rr_admin_factory_scan_t;
+static bool admin_audio_factory_visit(const rr_audio_gst_factory_info_t *info,
+                                      void *user) {
+   rr_admin_factory_scan_t *scan=user;
+   if(!info || !info->factory || scan->emitted>=4096) return false;
+   dict *row=dict_new();
+   if(!row) return false;
+   dict_add(row,"factory",info->factory);
+   dict_add(row,"klass",info->klass?info->klass:"");
+   dict_add(row,"description",info->description?info->description:"");
+   dict_add(row,"plugin",info->plugin?info->plugin:"");
+   rrserver_admin_send(scan->client,"server-audio-plugins","row",row);
+   dict_free(row);
+   scan->emitted++;
+   return true;
+}
 static void admin_access_requests(rrconn_t *client, dict *request) {
    const char *action = dict_get(request, "talk.action", "");
    /* Explicit, audited remote request. No arbitrary PID or signal is accepted.
@@ -2530,6 +2552,21 @@ static void admin_access_requests(rrconn_t *client, dict *request) {
          return;
       }
       admin_backend_stage(client, request);
+      return;
+   }
+   if (!strcmp(action, "audio-plugin-catalog")) {
+      /* Catalogs belong to the owning server, never the client's local
+       * registry. Factory descriptions convey no graph or TX authority. */
+      rrserver_admin_send(client,"server-audio-plugins","begin",NULL);
+      rr_admin_factory_scan_t scan={.client=client};
+      rr_audio_gst_factory_foreach(admin_audio_factory_visit,&scan);
+      dict *end=dict_new();
+      if(end) {
+         dict_add_uint(end,"count",scan.emitted);
+         rrserver_admin_send(client,"server-audio-plugins","end",end);
+         dict_free(end);
+      }
+      dict_free(request);
       return;
    }
    if (!strcmp(action, "pipeline-inventory")) {
