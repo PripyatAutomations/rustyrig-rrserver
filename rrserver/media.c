@@ -1421,8 +1421,13 @@ bool rrserver_media_audio_rig_device_ready(const char *uuid, bool capture, bool 
             const rr_graph_capture_lane_t *edge = g_ptr_array_index(card->lanes, n);
             if (!g_ascii_strcasecmp(edge->rig_uuid, uuid)) {
                found = true;
-               all_ready = all_ready && rr_audio_host_endpoint_ready(card->native);
-               any_failed |= rr_audio_host_endpoint_failed(card->native);
+               /* Synthetic graph sources are ready without a host
+                * soundcard; their execution is governed by the saved
+                * capture cable and the graph's 20 ms PCM scheduler. */
+               if (!card->software_generator) {
+                  all_ready = all_ready && rr_audio_host_endpoint_ready(card->native);
+                  any_failed |= rr_audio_host_endpoint_failed(card->native);
+               }
                break;
             }
          }
