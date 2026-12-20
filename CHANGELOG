@@ -1,5 +1,14 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Remove retired per-rig capture, engine-mode checks and legacy graph
+    migration paths. Audio hardware is selected only by graph-owned cards.
+  * Drop obsolete rig audio and RTP configuration aliases from runtime,
+    setup wizard, catalog and Resource Explorer; use [rtp] pool settings.
+  * Enforce version-7 PCM snapshots, reject phantom speaker-card imports,
+    and remove obsolete v6 example and compatibility accessor tests.
+  * Update first-QSO, direct-RTP and graph-routing documentation to match
+    the current graph-only runtime and explicit cabling.
+
   * Report final graph speaker sink PCM and hardware readiness separately
     from codec/mixer admission, including a no-output-device diagnostic.
     A software test generator is ready without a physical capture card.
@@ -96,7 +105,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Sun, 20 Dec 2026 18:00:00 +0000
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Sun, 20 Dec 2026 12:59:25 -0500
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 
