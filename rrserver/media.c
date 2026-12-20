@@ -629,7 +629,8 @@ typedef struct {
    gint64 generator_next_us;
 } rr_graph_capture_t;
 static GPtrArray *graph_captures;
-static guint graph_generator_timer;
+static guint graph_audio_timer;
+void rrserver_media_host_audio_poll(void);
 static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *);
 static void server_audio_sync_rx_gains(rr_server_audio_host_t *);
 
@@ -917,8 +918,12 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
    }
    g_mutex_unlock(&server_audio_lock);
 }
-static gboolean graph_generator_tick(gpointer unused) {
+static gboolean graph_audio_tick(gpointer unused) {
    (void)unused;
+   if (g_atomic_int_get(&server_audio_stopping)) return G_SOURCE_CONTINUE;
+   /* One main-context clock services physical PCM queues and software
+    * generators. Rig/CAT polling keeps its own, slower scheduler. */
+   rrserver_media_host_audio_poll();
    const gint64 now_us = g_get_monotonic_time();
    for (guint i = 0; graph_captures && i < graph_captures->len; i++) {
       rr_graph_capture_t *card = g_ptr_array_index(graph_captures, i);
@@ -934,10 +939,8 @@ static gboolean graph_generator_tick(gpointer unused) {
    return G_SOURCE_CONTINUE;
 }
 static void graph_capture_stop(void) {
-   if (graph_generator_timer) {
-      g_source_remove(graph_generator_timer);
-      graph_generator_timer = 0;
-   }
+   /* The graph timer is owned by media startup/shutdown, not by each
+    * graph revision. Reloading a device must not stop PCM scheduling. */
    GPtrArray *old = graph_captures;
    graph_captures = NULL;
    if (!old) {
@@ -1091,15 +1094,6 @@ static bool graph_capture_start(void) {
       graph_capture_stop();
       return false;
    }
-   for (guint i = 0; i < fresh->len; i++) {
-      const rr_graph_capture_t *card = g_ptr_array_index(fresh, i);
-      if (card->software_generator && card->lanes->len) {
-         graph_generator_timer = g_timeout_add(20, graph_generator_tick, NULL);
-         Log(LOG_INFO, "audio.testgen",
-             "Graph generator worker timer active at 20 ms (no PTT or implicit audio)");
-         break;
-      }
-   }
    return true;
 }
 static void native_shared_rx_pcm(const int16_t *pcm, size_t frames, void *user) {
@@ -1107,7 +1101,7 @@ static void native_shared_rx_pcm(const int16_t *pcm, size_t frames, void *user) 
    shared_rx_pcm(NULL, pcm, frames * 2 * sizeof(*pcm), card);
 }
 void rrserver_media_host_audio_poll(void) {
-   /* Called on the server core tick, never on a host device thread. */
+   /* Called on the 20 ms graph clock, never on a host device thread. */
    for (guint i = 0; graph_captures && i < graph_captures->len; i++) {
       rr_graph_capture_t *card = g_ptr_array_index(graph_captures, i);
        /* Software PCM generators have their own 20 ms main-loop source;
@@ -2048,6 +2042,10 @@ void rrserver_media_audio_detach_rig(rr_server_rig_t *radio) {
 }
 void rrserver_media_audio_shutdown(void) {
    g_atomic_int_set(&server_audio_stopping, 1);
+   if (graph_audio_timer) {
+      g_source_remove(graph_audio_timer);
+      graph_audio_timer = 0;
+   }
    graph_io_runtime_initialized=false;
    if (graph_io_reconcile_source) {
       g_source_remove(graph_io_reconcile_source);
@@ -2368,6 +2366,13 @@ bool rrserver_media_audio_init(void) {
    const bool captures_ok = shared_rx_start();
    const bool graph_caps_ok = graph_capture_start();
    const bool sinks_ok = graph_sinks_start();
+   /* The audio graph owns its own 50 Hz scheduler. Never make audio wait
+    * for the server's configurable CAT/housekeeping tick (usually 100 ms). */
+   if (!graph_audio_timer)
+      graph_audio_timer = g_timeout_add(20, graph_audio_tick, NULL);
+   Log(graph_audio_timer ? LOG_INFO : LOG_WARN, "audio.graph",
+       "Graph PCM clock: %s at 20 ms; physical capture and software sources share the clock",
+       graph_audio_timer ? "active" : "unavailable");
    graph_io_runtime_initialized=true;
    if(!server_ic_retry_source)
       server_ic_retry_source=g_timeout_add_seconds(2,server_ic_retry,NULL);
