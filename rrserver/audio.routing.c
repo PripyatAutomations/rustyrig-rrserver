@@ -1182,23 +1182,6 @@ char *rrserver_audio_routing_snapshot(void) {
    return text;
 }
 
-static const rr_audio_route_rig_t *route_rig(const rr_audio_route_document_t *document, const char *uuid) {
-   if (!document || !uuid) {
-      return NULL;
-   }
-   for (unsigned i = 0; i < document->rig_count; i++) {
-      if (!g_ascii_strcasecmp(document->rigs[i].uuid, uuid)) {
-         return &document->rigs[i];
-      }
-   }
-   return NULL;
-}
-static bool route_speaker_layout_differs(const rr_audio_route_document_t *before, const rr_audio_route_document_t *after, const char *uuid) {
-   const rr_audio_route_rig_t *a = route_rig(before, uuid);
-   const rr_audio_route_rig_t *b = route_rig(after, uuid);
-   unsigned ac = a ? a->playback_channels : 0, bc = b ? b->playback_channels : 0;
-   return ac != bc || (ac && (a->playback_left_channel != b->playback_left_channel || a->playback_right_channel != b->playback_right_channel));
-}
 bool rrserver_audio_routing_devices_changed(const char *snapshot) {
    if (!snapshot) {
       return false;
@@ -1256,46 +1239,6 @@ bool rrserver_audio_routing_devices_changed(const char *snapshot) {
          if (a->capture_index != b->capture_index || a->source_channel != b->source_channel || g_ascii_strcasecmp(a->rig_uuid, b->rig_uuid) ||
              a->target_channel != b->target_channel || a->gain_percent != b->gain_percent) {
             changed = true;
-         }
-      }
-      if (route_doc) {
-         for (unsigned i = 0; i < route_doc->rig_count && !changed; i++) {
-            const char *uuid = route_doc->rigs[i].uuid;
-            const rr_audio_route_rig_t *before = route_rig(route_doc, uuid);
-            const rr_audio_route_rig_t *after = route_rig(next, uuid);
-            if ((before ? before->capture_channel : 0) != (after ? after->capture_channel : 0)) {
-               changed = true;
-               break;
-            }
-            if (route_speaker_layout_differs(route_doc, next, uuid)) {
-               changed = true;
-               break;
-            }
-            for (unsigned direction = 0; direction < 2; direction++) {
-               if (strcmp(route_device(route_doc, uuid, direction == 0), route_device(next, uuid, direction == 0))) {
-                  changed = true;
-                  break;
-               }
-            }
-         }
-      }
-      for (unsigned i = 0; i < next->rig_count && !changed; i++) {
-         const char *uuid = next->rigs[i].uuid;
-         const rr_audio_route_rig_t *before = route_rig(route_doc, uuid);
-         const rr_audio_route_rig_t *after = route_rig(next, uuid);
-         if ((before ? before->capture_channel : 0) != (after ? after->capture_channel : 0)) {
-            changed = true;
-            break;
-         }
-         if (route_speaker_layout_differs(route_doc, next, uuid)) {
-            changed = true;
-            break;
-         }
-         for (unsigned direction = 0; direction < 2; direction++) {
-            if (strcmp(route_device(route_doc, uuid, direction == 0), route_device(next, uuid, direction == 0))) {
-               changed = true;
-               break;
-            }
          }
       }
       g_mutex_unlock(&route_lock);
