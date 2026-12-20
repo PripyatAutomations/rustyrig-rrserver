@@ -1,5 +1,11 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Report final graph speaker sink PCM and hardware readiness separately
+    from codec/mixer admission, including a no-output-device diagnostic.
+    A software test generator is ready without a physical capture card.
+    Route HQ mono talker audio to both L/R playback channels with a
+    dedicated 44.1 kHz mixer regression test.
+
   * Accept matching 44.1 and 48 kHz HQ decoded talker PCM, and route
     16 kHz mono/stereo through separate correctly typed playback streams.
     Aggregate codec PCM energy and mixer admission across full 10s intervals
