@@ -1,5 +1,10 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Enable the server's registered 16 kHz decoded-talker input lane in
+    its HQ playback mixer, behind the existing explicit transport-to-playback
+    graph authorization. Diagnose zero PCM, mixer admission, rate mismatches
+    and disconnected playback during live TX.
+
   * Route outbound mesh enrollment through RustyAxe's fail-closed,
     SPKI-pinned HTTPS provider instead of linking curl into server helpers.
     Keep issuer identity checks, ticket persistence and signed redemption.
@@ -74,7 +79,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Sat, 12 Dec 2026 12:19:16 +0000
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Sun, 20 Dec 2026 18:00:00 +0000
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 
