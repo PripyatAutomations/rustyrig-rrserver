@@ -2059,23 +2059,30 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
    if (!rr_audio_codec_format(channel->codec, &pcm_format))
       pcm_format = (rr_audio_codec_format_t){16000, 1, 0};
    const bool hq_codec = rr_audio_codec_is_hq(channel->codec);
-   if ((len % (sizeof(int16_t) * pcm_format.pcm_channels)) != 0)
+   if ((pcm_format.pcm_channels != 1 && pcm_format.pcm_channels != 2) ||
+       !pcm_format.pcm_rate_hz ||
+       (len % (sizeof(int16_t) * pcm_format.pcm_channels)) != 0)
       return;
    size_t slot = channel - media_channels;
    const time_t now = time(NULL);
-   if (!rig_tx_pcm_seen[slot] || now < rig_tx_pcm_seen[slot] || now - rig_tx_pcm_seen[slot] >= 60) {
-      rig_tx_pcm_seen[slot] = now;
-      Log(LOG_INFO, "media.talker", "Rig %s: accepted authenticated talker PCM (%zu samples, playback=%s, serial=%s, codec=%s)",
-          rr_rig_registry_alias(rig.rigs, radio), len / sizeof(int16_t),
-          play ? "wired" : "disconnected", serial ? "wired" : "disconnected",
-          codec ? "wired" : "disconnected");
+   /* Sample actual PCM only in the periodic diagnostic window. A PTT
+    * assertion or decoder callback alone cannot prove speech is present. */
+   const bool report = !rig_tx_pcm_seen[slot] || now < rig_tx_pcm_seen[slot] ||
+                       now - rig_tx_pcm_seen[slot] >= 10;
+   bool nonzero = false;
+   if (report) {
+      const int16_t *pcm = samples;
+      for (size_t i = 0; i < len / sizeof(*pcm); i++)
+         if (pcm[i]) { nonzero = true; break; }
    }
    bool sent = false;
+   const char *sink_state = play ? "no-host" : "unwired";
    if (play && server_audio_use_engine) {
       g_mutex_lock(&server_audio_lock);
       rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
       if (host && host->execution_bound &&
-          host->execution_route.playback_to_device && host->tx_hq) {
+           host->execution_route.playback_to_device && host->tx_hq) {
+         sink_state = "ready";
          if (!hq_codec) {
             sent = rr_audio_engine_push(host->tx_hq, "rig.tx.16",
                                         samples, len / sizeof(int16_t));
@@ -2088,9 +2095,28 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
                "rig.tx.hq.stereo" : "rig.tx.hq.mono";
             sent = rr_audio_engine_push_pcm(host->tx_hq, source, samples,
                                              len / (sizeof(int16_t) * pcm_format.pcm_channels));
+         } else {
+            sink_state = "hq-rate-mismatch";
          }
+      } else if (host && !host->execution_bound) {
+         sink_state = "graph-not-bound";
+      } else if (host && !host->execution_route.playback_to_device) {
+         sink_state = "playback-not-patched";
+      } else if (host && !host->tx_hq) {
+         sink_state = "playback-mixer-missing";
       }
       g_mutex_unlock(&server_audio_lock);
+   }
+   if (report) {
+      rig_tx_pcm_seen[slot] = now;
+      Log(nonzero && sent ? LOG_INFO : LOG_WARN, "media.talker",
+          "Rig %s: talker PCM %s, mixer=%s (%s), playback=%s, rate=%u, channels=%u, samples=%zu, serial=%s",
+          rr_rig_registry_alias(rig.rigs, radio),
+          nonzero ? "nonzero" : "ZERO",
+          sent ? "queued" : "not-queued", sink_state,
+          play ? "wired" : "disconnected",
+          pcm_format.pcm_rate_hz, pcm_format.pcm_channels,
+          len / sizeof(int16_t), serial ? "wired" : "disconnected");
    }
    if (play && !sent &&
        (rig_tx_write_warned[slot] == 0 || now < rig_tx_write_warned[slot] || now - rig_tx_write_warned[slot] >= 5)) {
