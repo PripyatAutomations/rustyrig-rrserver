@@ -3332,9 +3332,9 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
     * A device can later be rebound without changing the rig's UUID. */
    for (unsigned device = 0; device < 2; device++) {
       const bool capture = device == 0;
-      if (!(capture ? rx : tx)) {
-         continue;
-      }
+      /* Publish endpoint capabilities independently of graph connectivity.
+       * Runtime readiness is reported above; only an explicit graph cable
+       * can activate PCM, and endpoint discovery never grants TX/PTT. */
       char device_id[128];
       rr_audio_route_port_descriptor_t port;
       if (rr_audio_route_device_id(id, capture, device_id, sizeof(device_id)) && rr_audio_route_device_port_at(device_id, capture, rate, &port) &&
