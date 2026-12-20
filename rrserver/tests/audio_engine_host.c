@@ -55,21 +55,21 @@ static void output(const int16_t *stereo, size_t frames, void *userdata) {
 static void output_hq_44100(const int16_t *stereo, size_t frames, void *userdata) {
    output_t *state = userdata;
    assert(frames == 882 && stereo);
-   int peak = 0;
-   for (size_t i = 0; i < frames * 2; i++) {
-      int value = stereo[i];
-      if (value < 0) {
-         value = -value;
-      }
-      if (value > peak) {
-         peak = value;
-      }
+   int peak = 0, left_peak = 0, right_peak = 0;
+   for (size_t i = 0; i < frames; i++) {
+      int left = stereo[2 * i], right = stereo[2 * i + 1];
+      left = left < 0 ? -left : left;
+      right = right < 0 ? -right : right;
+      if (left > left_peak) left_peak = left;
+      if (right > right_peak) right_peak = right;
+      if (left > peak) peak = left;
+      if (right > peak) peak = right;
    }
    g_mutex_lock(&state->mutex);
    state->calls++;
-   if (peak > state->peak) {
-      state->peak = peak;
-   }
+   if (peak > state->peak) state->peak = peak;
+   if (left_peak > state->peak_left) state->peak_left = left_peak;
+   if (right_peak > state->peak_right) state->peak_right = right_peak;
    g_mutex_unlock(&state->mutex);
 }
 static void output_device_44100(const int16_t *stereo, size_t frames, void *userdata) {
@@ -226,17 +226,30 @@ int main(void) {
    assert(rr_audio_engine_add_stream_format(playback44, "talker.hq.stereo", &hq_stereo44));
    assert(rr_audio_engine_route(playback44, "talker.hq.mono", 'S'));
    assert(rr_audio_engine_route(playback44, "talker.hq.stereo", 'S'));
-   int16_t hq_mono_pcm[882], hq_stereo_pcm[882 * 2];
-   for (size_t i = 0; i < 882; i++) {
+   /* Supply >=80 ms so a fresh stream can prime independently.
+    * Mono must be audible on both output channels, not just L. */
+   int16_t hq_mono_pcm[882 * 5], hq_stereo_pcm[882 * 5 * 2];
+   for (size_t i = 0; i < 882 * 5; i++) {
       hq_mono_pcm[i] = 5000;
       hq_stereo_pcm[2 * i] = 5000;
       hq_stereo_pcm[2 * i + 1] = 3500;
    }
-   assert(rr_audio_engine_push_pcm(playback44, "talker.hq.mono", hq_mono_pcm, 882));
-   assert(rr_audio_engine_push_pcm(playback44, "talker.hq.stereo", hq_stereo_pcm, 882));
-   g_usleep(100000);
    g_mutex_lock(&tx44.mutex);
-   assert(tx44.calls > first_playback_calls && tx44.peak > 0);
+   tx44.peak_left = tx44.peak_right = 0;
+   g_mutex_unlock(&tx44.mutex);
+   assert(rr_audio_engine_push_pcm(playback44, "talker.hq.mono",
+                                   hq_mono_pcm, G_N_ELEMENTS(hq_mono_pcm)));
+   g_usleep(140000);
+   g_mutex_lock(&tx44.mutex);
+   assert(tx44.calls > first_playback_calls &&
+          tx44.peak_left > 0 && tx44.peak_right > 0);
+   tx44.peak_left = tx44.peak_right = 0;
+   g_mutex_unlock(&tx44.mutex);
+   assert(rr_audio_engine_push_pcm(playback44, "talker.hq.stereo",
+                                   hq_stereo_pcm, 882 * 5));
+   g_usleep(140000);
+   g_mutex_lock(&tx44.mutex);
+   assert(tx44.peak_left > 0 && tx44.peak_right > 0);
    g_mutex_unlock(&tx44.mutex);
    rr_audio_engine_free(playback44);
    g_mutex_clear(&tx44.mutex);
