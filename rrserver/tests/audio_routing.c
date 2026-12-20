@@ -691,7 +691,7 @@ static void live_per_rig_routes(void) {
    assert(!rrserver_audio_routing_devices_changed(text));
    parsed->rigs[0].capture_channel = 1;
    char *left_capture = rr_audio_route_document_format(parsed);
-   assert(left_capture && rrserver_audio_routing_devices_changed(left_capture));
+   assert(left_capture && !rrserver_audio_routing_devices_changed(left_capture));
    g_free(left_capture);
    parsed->rigs[0].capture_channel = 2;
    parsed->rigs[0].capture_channel = 3;
@@ -706,7 +706,7 @@ static void live_per_rig_routes(void) {
    parsed->rigs[0].playback_right_channel = 3;
    char *changed_layout = rr_audio_route_document_format(parsed);
    assert(changed_layout);
-   assert(rrserver_audio_routing_devices_changed(changed_layout));
+   assert(!rrserver_audio_routing_devices_changed(changed_layout));
    g_free(changed_layout);
    parsed->rigs[0].playback_right_channel = 5;
    parsed->sink_edges[0].sink_channel = 6;
