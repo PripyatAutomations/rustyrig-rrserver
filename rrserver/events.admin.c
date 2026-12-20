@@ -1318,7 +1318,7 @@ static void admin_graph_lock(rrconn_t *client,const char *action) {
    /* Always return a structured lease status, including a permission
     * denial. A relayed caller must not be stranded at "Requesting edit
     * lease" just because the destination declined authorization. */
-   const gboolean authorized=admin_actor_has_priv(client,"owner|superadmin");
+   const gboolean authorized=admin_actor_has_priv(client,"admin|owner|superadmin");
    Log(LOG_INFO,"routing",
        "Server graph lease request: action=%s actor=%s relayed=%d authorized=%d",
        action,client->chatname,rr_relay_remote_for(client)!=NULL,authorized);
@@ -1328,7 +1328,7 @@ static void admin_graph_lock(rrconn_t *client,const char *action) {
       gboolean existing=admin_graph_lease_live();
       if (denied) {
          dict_add(denied,"result","denied");
-         dict_add(denied,"reason","Destination requires an explicit owner or superadmin site grant");
+         dict_add(denied,"reason","Destination requires an explicit admin, owner, or superadmin site grant");
          dict_add_bool(denied,"lock.mine",FALSE);
          admin_graph_lease_row(denied,existing);
       }
@@ -3438,8 +3438,8 @@ static bool admin_graph_property_list_one(const rr_property_descriptor_t *descri
 static void admin_graph_property(rrconn_t *client, dict *request, int op) {
    const bool write=op==1;
    const bool listing=op==2;
-   if (write && !admin_actor_has_priv(client, "owner|superadmin")) {
-      admin_routing_failed(client, true, "Only owner or superadmin may edit Server Routing");
+   if (write && !admin_actor_has_priv(client, "admin|owner|superadmin")) {
+      admin_routing_failed(client, true, "Admin, owner or superadmin privilege required for Server Routing edits");
       return;
    }
    const char *block=dict_get(request,"talk.target","");
@@ -3526,9 +3526,9 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
       return;
    }
    const char *graph_name = audio ? "audio" : "default";
-   const gboolean editable = admin_actor_has_priv(client, "owner|superadmin");
+   const gboolean editable = admin_actor_has_priv(client, "admin|owner|superadmin");
    if (write && !editable) {
-      admin_routing_failed(client, audio, "Only owner or superadmin may edit Server Routing");
+      admin_routing_failed(client, audio, "Admin, owner or superadmin privilege required for Server Routing edits");
       return;
    }
    if (write && audio && !admin_graph_lease_owned(client)) {
