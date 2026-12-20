@@ -1210,6 +1210,9 @@ static gpointer graph_sink_clock(gpointer data) {
    int16_t *output = g_new0(int16_t, samples);
    rr_audio_channel_edge_t *edges = g_new0(rr_audio_channel_edge_t, MAX(sink->lane_count, 1u));
    gint64 next = g_get_monotonic_time();
+   gint64 stats_at = next;
+   guint64 periods = 0, ready_lane_periods = 0, audible_periods = 0;
+   guint64 submitted_periods = 0, device_ready_periods = 0;
    while (true) {
       gint64 now = g_get_monotonic_time();
       if (now < next) {
@@ -1235,6 +1238,7 @@ static gpointer graph_sink_clock(gpointer data) {
          if (epoch_valid) server_pcm_output_end();
          break;
       }
+      unsigned ready_lanes = 0;
       for (unsigned i = 0; i < sink->lane_count; i++) {
          rr_graph_sink_lane_t *lane = &sink->lanes[i];
          /* The publication writer gate excludes a concurrent graph swap.
@@ -1242,6 +1246,7 @@ static gpointer graph_sink_clock(gpointer data) {
          const bool live = epoch_valid && rrserver_audio_routing_sink_edge_live(
             lane->rig_uuid, sink->device, sink->rate, sink->channels, lane->source_channel,
             lane->sink_channel, lane->gain_percent);
+         if (lane->ready && live) ready_lanes++;
          if (!lane->ready || !live)
             memset(lane->samples, 0, sink->frames * sizeof(int16_t));
          lane->ready = false;
@@ -1256,9 +1261,39 @@ static gpointer graph_sink_clock(gpointer data) {
       else
          memset(output, 0, samples * sizeof(*output));
       g_mutex_unlock(&sink->lock);
+      bool nonzero_output = false;
+      if (mixed && ready_lanes)
+         for (size_t k = 0; k < samples; k++)
+            if (output[k]) { nonzero_output = true; break; }
+      const bool device_ready = sink->native &&
+         rr_audio_host_endpoint_ready(sink->native);
       const bool submitted = mixed && sink->native &&
          rr_audio_host_endpoint_submit(sink->native, output, sink->frames);
       if (epoch_valid) server_pcm_output_end();
+      periods++;
+      ready_lane_periods += ready_lanes;
+      if (nonzero_output) audible_periods++;
+      if (device_ready) device_ready_periods++;
+      if (submitted) submitted_periods++;
+      /* The TX mixer queue is not the physical soundcard. Report the
+       * final sink stage so a silent transmitter can be diagnosed as
+       * no incoming PCM, all-zero output, unopened hardware or queueing. */
+      const gint64 report_now = g_get_monotonic_time();
+      if (report_now - stats_at >= 15000000) {
+         Log((ready_lane_periods && (!audible_periods || !device_ready_periods)) ?
+                LOG_WARN : LOG_INFO, "audio.graph.playback",
+             "Sink %s: periods=%llu live-lane-periods=%llu nonzero-output=%llu device-ready=%llu queued=%llu (%u Hz/%u ch)",
+             sink->device,
+             (unsigned long long)periods,
+             (unsigned long long)ready_lane_periods,
+             (unsigned long long)audible_periods,
+             (unsigned long long)device_ready_periods,
+             (unsigned long long)submitted_periods,
+             sink->rate, sink->channels);
+         periods = ready_lane_periods = audible_periods = 0;
+         device_ready_periods = submitted_periods = 0;
+         stats_at = report_now;
+      }
       if (!submitted) {
          Log(LOG_WARN, "audio.device", "Graph playback worker stopped: %s (rate=%u Hz, channels=%u)",
              mixed ? "PCM device write failed or disconnected" : "PCM channel mix failed",
