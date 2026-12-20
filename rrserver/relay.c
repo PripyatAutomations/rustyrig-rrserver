@@ -1679,7 +1679,7 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
                   rrserver_relay_roomvoice_mapping(c->client, origin, voice_room,
                                                    dict_get_uint(d, "roomvoice.stream", 0), false);
                } else if (!strcmp(voice_cmd, "left")) {
-                  rrserver_relay_roomvoice_mapping(c->client, NULL, NULL, 0, true);
+                  rrserver_relay_roomvoice_mapping(c->client, origin, voice_room, 0, true);
                }
             }
 
