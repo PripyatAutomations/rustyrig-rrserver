@@ -1,5 +1,9 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Publish installed GStreamer/LV2 PCM and static GNU Radio stream pad
+    descriptors with the signed, owner-scoped Remote plugin catalog.
+    Descriptors never create devices, worker processes, wires or TX grants.
+
   * Remove retired per-rig capture, engine-mode checks and legacy graph
     migration paths. Audio hardware is selected only by graph-owned cards.
   * Drop obsolete rig audio and RTP configuration aliases from runtime,
