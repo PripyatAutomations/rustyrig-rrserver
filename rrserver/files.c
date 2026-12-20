@@ -41,6 +41,27 @@ struct upload {
 static struct upload *uploads[FILE_JOBS];
 static GThreadPool *flush_workers;
 static GAsyncQueue *flushed;
+
+/* The reserved recordings export is read-only, virtual and based on the
+ * active server-side recording directory. No administrator must configure
+ * an unrelated general-purpose share to expose this directory. */
+#define RR_RECORDINGS_SHARE "recordings"
+static bool recordings_configured(void) {
+   const char *directory = cfg_get("path.record-dir");
+   return directory && *directory;
+}
+static bool recordings_allowed(rrconn_t *client, const char *operation) {
+   if (!client || !client->authenticated || !client->user ||
+       rr_files_operation_writes(operation) || !recordings_configured())
+      return false;
+   /* A remote principal must satisfy the owner's site-specific file ACL as
+    * well as the admin/owner requirement. Never trust an origin-site role
+    * or grant alone. */
+   if (rr_relay_remote_for(client))
+      return has_priv(client->user->uid, "admin|owner") &&
+             rr_relay_remote_file_allowed(client, RR_RECORDINGS_SHARE, operation);
+   return has_priv(client->user->uid, "admin|owner");
+}
 bool rrserver_files_valid_name(const char *s) {
    if (!s || !*s || strlen(s) > 255 || !strcmp(s, ".") || !strcmp(s, "..") || !strncmp(s, ".rr-upload-", 11)) {
       return false;
@@ -60,6 +81,8 @@ bool rrserver_files_valid_name(const char *s) {
 }
 
 static bool permission(rrconn_t *client, const char *share, const char *operation) {
+   if (share && !strcmp(share, RR_RECORDINGS_SHARE))
+      return recordings_allowed(client, operation);
    bool write = rr_files_operation_writes(operation);
    char key[320];
    snprintf(key, sizeof(key), "share:%s.enabled", share);
@@ -103,14 +126,23 @@ static int resolve(rrconn_t *client, const char *path, const char *operation, ch
    }
    char key[320];
    snprintf(key, sizeof(key), "share:%s.path", buffer);
-   const char *root = cfg_get(key);
+   /* cfg_get_path expands the same configured location used by server
+    * recordings; keep the resolved pathname private to the file service.
+    * A name collision with [share:recordings] cannot weaken this policy. */
+   char *record_root = !strcmp(buffer, RR_RECORDINGS_SHARE) ?
+      cfg_get_path("path.record-dir") : NULL;
+   const char *root = record_root ? record_root : cfg_get(key);
 
    if (!root || !*root) {
+      g_free(record_root);
       errno = ENOENT;
 
       return -1;
    }
    int fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+   int opened_errno = errno;
+   g_free(record_root);
+   errno = opened_errno;
 
    if (fd < 0) {
       return -1;
@@ -201,6 +233,10 @@ static void list(rrconn_t *client, dict *request) {
    const char *path = dict_get(request, "file.path", "/");
 
    if (!strcmp(path, "/")) {
+      if (recordings_allowed(client, "list")) {
+         struct stat recordings = {.st_mode = S_IFDIR};
+         entry(client, request, RR_RECORDINGS_SHARE, &recordings, true, false);
+      }
       const char *key;
       char *value;
       int rank = 0;
@@ -221,6 +257,7 @@ static void list(rrconn_t *client, dict *request) {
          }
          memcpy(share, key + 6, n);
          share[n] = 0;
+         if (!strcmp(share, RR_RECORDINGS_SHARE)) continue;
          bool read = permission(client, share, "list"), write = permission(client, share, "begin-create") || permission(client, share, "begin-overwrite");
          struct stat st = {.st_mode = S_IFDIR};
 
@@ -913,6 +950,19 @@ static void binary_upload(const char *event, const void *data, size_t length, rr
 
 static void inventory_rows(dict *request, rrconn_t *client, const rr_inventory_catalog_t *catalog) {
    if (!strcmp(dict_get(request, "inventory.scope", ""), "station")) {
+      if (recordings_configured() && (catalog || recordings_allowed(client, "list"))) {
+         dict *row = rr_inventory_row(dict_get(request, "request.id", ""),
+              dict_get_uint(request, "inventory.depth", 1),
+              "share", RR_RECORDINGS_SHARE, NULL);
+         if (row) {
+            dict_add(row, "inventory.parent", dict_get(request, "inventory.parent", ""));
+            dict_add(row, "inventory.state", "read-only");
+            dict_add(row, "inventory.action", "/files");
+            dict_add(row, "inventory.access", "admin|owner (read-only)");
+            if (catalog) catalog->emit(row, catalog->context);
+            else rr_inventory_send(client, row);
+         }
+      }
       const char *key;
       char *value;
       int rank = 0;
@@ -930,6 +980,7 @@ static void inventory_rows(dict *request, rrconn_t *client, const rr_inventory_c
          }
          memcpy(name, key + 6, n);
          name[n] = 0;
+         if (!strcmp(name, RR_RECORDINGS_SHARE)) continue;
          char enabled[320];
          snprintf(enabled, sizeof(enabled), "share:%s.enabled", name);
 
