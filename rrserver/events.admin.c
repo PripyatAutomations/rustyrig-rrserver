@@ -2473,6 +2473,17 @@ typedef struct {
    rrconn_t *client;
    unsigned emitted;
 } rr_admin_factory_scan_t;
+typedef struct {GString *text;} rr_admin_pad_buffer_t;
+static bool admin_audio_pad_visit(const rr_audio_gst_pad_info_t *pad,void *user) {
+   rr_admin_pad_buffer_t *out=user;
+   if(!pad || !pad->name_template || strlen(pad->name_template)>80 ||
+      out->text->len>3000) return false;
+   for(const unsigned char *p=(const unsigned char *)pad->name_template;*p;p++)
+      if(!g_ascii_isalnum(*p) && *p!='_' && *p!='%' && *p!='-') return true;
+   g_string_append_printf(out->text,"%s,%u,%u;",
+      pad->name_template,(unsigned)pad->output,(unsigned)pad->request);
+   return out->text->len<=3000;
+}
 static bool admin_audio_factory_visit(const rr_audio_gst_factory_info_t *info,
                                       void *user) {
    rr_admin_factory_scan_t *scan=user;
@@ -2483,6 +2494,13 @@ static bool admin_audio_factory_visit(const rr_audio_gst_factory_info_t *info,
    dict_add(row,"klass",info->klass?info->klass:"");
    dict_add(row,"description",info->description?info->description:"");
    dict_add(row,"plugin",info->plugin?info->plugin:"");
+   /* Publish only the owning host's actual declared pad templates.
+    * REQUEST pads are descriptors, not live connections or processes. */
+   GString *pads=g_string_new(NULL);
+   rr_admin_pad_buffer_t pad_state={.text=pads};
+   rr_audio_gst_pad_foreach(info->factory,admin_audio_pad_visit,&pad_state);
+   dict_add(row,"pads",pads->str);
+   g_string_free(pads,TRUE);
    rrserver_admin_send(scan->client,"server-audio-plugins","row",row);
    dict_free(row);
    scan->emitted++;
