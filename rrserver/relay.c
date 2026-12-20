@@ -1676,10 +1676,28 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
                   break; /* Never accept voice from a different room owner. */
                }
                if (!strcmp(voice_cmd, "joined")) {
-                  rrserver_relay_roomvoice_mapping(c->client, origin, voice_room,
-                                                   dict_get_uint(d, "roomvoice.stream", 0), false);
+                  unsigned client_stream = rrserver_relay_roomvoice_mapping(
+                     c->client, origin, voice_room,
+                     dict_get_uint(d, "roomvoice.stream", 0), false);
+                  if (!client_stream) {
+                     Log(LOG_WARN, "roomvoice.mesh", "Unable to allocate voice stream for %s", voice_room);
+                     break;
+                  }
+                  dict_add_uint(d, "roomvoice.stream", client_stream);
+               } else if (!strcmp(voice_cmd, "frame")) {
+                  if (!rrserver_relay_roomvoice_translate_reply(
+                         c->client, origin, voice_room, d)) break;
                } else if (!strcmp(voice_cmd, "left")) {
                   rrserver_relay_roomvoice_mapping(c->client, origin, voice_room, 0, true);
+               } else if (!strcmp(voice_cmd, "status") ||
+                          !strcmp(voice_cmd, "changed") ||
+                          !strcmp(voice_cmd, "speaker-left")) {
+                  /* Remote owner stream IDs are never sent to the client. */
+                  unsigned client_stream = rrserver_relay_roomvoice_mapping(
+                     c->client, origin, voice_room,
+                     dict_get_uint(d, "roomvoice.stream", 0), false);
+                  if (!client_stream) break;
+                  dict_add_uint(d, "roomvoice.stream", client_stream);
                }
             }
 
