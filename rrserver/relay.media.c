@@ -29,6 +29,8 @@ extern struct GlobalState rig;
 #include <rrserver/relay.internal.h>
 static uint32_t rr_relay_media_sequence;
 static unsigned rr_relay_media_map_count;
+extern bool rrserver_roomvoice_stream_reserved(rrconn_t *, unsigned);
+bool rrserver_relay_roomvoice_stream_in_use(rrconn_t *, unsigned);
 struct relay_media *rr_relay_media_maps;
 
 /* Find or allocate a session-local stream mapping within the relay limits. */
@@ -59,7 +61,8 @@ struct relay_media *rr_relay_media_map(rrconn_t *client, const char *uuid, bool 
          }
       }
 
-      if (!used) {
+      if (!used && !rrserver_relay_roomvoice_stream_in_use(client, stream) &&
+          !rrserver_roomvoice_stream_reserved(client, stream)) {
          m->stream = stream;
          break;
       }
@@ -86,13 +89,14 @@ bool rrserver_relay_media_valid(rrconn_t *client, const char *uuid, unsigned str
 
 /* Room voice uses the authoritative room owner's codec and speaker slots.
  * Bind the client's wire stream to the signed catalog authority, never to
- * a client-supplied destination. One active remote room per session. */
+ * a client-supplied destination. Each room has a unique home-side wire ID. */
 typedef struct rr_relay_roomvoice {
    struct rr_relay_roomvoice *next;
    rrconn_t *client;
    char token[sizeof(((rrconn_t *)0)->token)];
    char owner[37], room[128];
-   unsigned stream;
+   unsigned stream; /* home websocket ID */
+   unsigned owner_stream; /* authoritative owner ID */
    uint64_t frame_window;
    unsigned frame_count;
    size_t window_bytes;
@@ -112,48 +116,107 @@ static void roomvoice_forget(rrconn_t *client, const char *owner, const char *ro
       }
    }
 }
-void rrserver_relay_roomvoice_mapping(rrconn_t *client, const char *owner,
-                                      const char *room, unsigned stream, bool remove) {
-   if (!client) {
-      return;
-   }
-   /* A client may subscribe to multiple independently owned voice rooms.
-    * Only replace the mapping for this particular room/owner.  Disconnect
-    * cleanup still calls roomvoice_forget(client, NULL, NULL). */
+/* Allocate a collision-free stream on the home websocket; preserve the
+ * owner's independent wire index inside signed inter-node messages. */
+unsigned rrserver_relay_roomvoice_mapping(rrconn_t *client, const char *owner,
+                                          const char *room, unsigned owner_stream,
+                                          bool remove) {
+   if (!client) return 0;
    if (remove && (!room || !*room)) {
       roomvoice_forget(client, owner, NULL);
-      return;
+      return 0;
    }
-   if (!owner || !*owner || !room || !*room) return;
-   roomvoice_forget(client, owner, room);
-   if (remove || stream < 128 || stream >= 160 || !client->authenticated ||
-       !ws_client_in_room(client, room)) {
-      return;
+   if (!owner || !*owner || !room || !*room) return 0;
+   if (remove) {
+      roomvoice_forget(client, owner, room);
+      return 0;
    }
-   /* Stream numbers are scoped to the client WebSocket. Different remote
-    * owners may independently assign the same number; never route one room's
-    * microphone into another room on an ambiguous stream. A future session
-    * allocator must negotiate distinct client-facing stream IDs. */
-   for (rr_relay_roomvoice_t *existing = roomvoice_maps; existing;
-        existing = existing->next) {
-      if (existing->client == client && existing->stream == stream) {
-         Log(LOG_WARN, "roomvoice.mesh",
-             "Rejecting overlapping room voice wire stream %u for %s (already %s)",
-             stream, room, existing->room);
-         return;
-      }
+   if (owner_stream < 128 || owner_stream >= 160 || !client->authenticated ||
+       !ws_client_in_room(client, room)) return 0;
+   rr_relay_roomvoice_t *existing = NULL;
+   for (rr_relay_roomvoice_t *p = roomvoice_maps; p; p = p->next)
+      if (p->client == client && !strcmp(p->owner, owner) &&
+          !strcasecmp(p->room, room)) { existing = p; break; }
+   if (existing && existing->owner_stream == owner_stream &&
+       !strcmp(existing->token, client->token)) return existing->stream;
+   unsigned allocated = 0;
+   /* Owner's original ID is used when unoccupied, retaining the fast path. */
+   for (unsigned i = 0; i < 32; i++) {
+      unsigned candidate = i ? 128 + (i - 1) : owner_stream;
+      if (candidate == owner_stream && i) continue;
+      if (rrserver_roomvoice_stream_reserved(client, candidate)) continue;
+      bool in_use = false;
+      for (rr_relay_roomvoice_t *p = roomvoice_maps; p; p = p->next)
+         if (p != existing && p->client == client && p->stream == candidate) {
+            in_use = true; break;
+         }
+      for (struct relay_media *m = rr_relay_media_maps; m && !in_use; m = m->next)
+         if (m->client == client && m->stream == candidate) in_use = true;
+      if (!in_use) { allocated = candidate; break; }
    }
-   rr_relay_roomvoice_t *entry = calloc(1, sizeof(*entry));
+   if (!allocated) {
+      Log(LOG_WARN, "roomvoice.mesh", "No free voice stream for %s", room);
+      return 0;
+   }
+   rr_relay_roomvoice_t *entry = existing;
    if (!entry) {
-      return;
+      entry = calloc(1, sizeof(*entry));
+      if (!entry) return 0;
+      entry->next = roomvoice_maps;
+      roomvoice_maps = entry;
    }
    entry->client = client;
    snprintf(entry->token, sizeof(entry->token), "%s", client->token);
    snprintf(entry->owner, sizeof(entry->owner), "%s", owner);
    snprintf(entry->room, sizeof(entry->room), "%s", room);
-   entry->stream = stream;
-   entry->next = roomvoice_maps;
-   roomvoice_maps = entry;
+   entry->stream = allocated;
+   entry->owner_stream = owner_stream;
+   return allocated;
+}
+bool rrserver_relay_roomvoice_stream_in_use(rrconn_t *client, unsigned stream) {
+   for (rr_relay_roomvoice_t *p = roomvoice_maps; p; p = p->next)
+      if (p->client == client && p->stream == stream &&
+          !strcmp(p->token, client->token)) return true;
+   return false;
+}
+/* Signed owner replies may contain unmodified Opus frames. The room and
+ * stream must match the authenticated owner mapping before translation. */
+bool rrserver_relay_roomvoice_translate_reply(rrconn_t *client,
+                                              const char *owner,
+                                              const char *room, dict *reply) {
+   if (!client || !owner || !room || !reply) return false;
+   rr_relay_roomvoice_t *entry = NULL;
+   for (rr_relay_roomvoice_t *p = roomvoice_maps; p; p = p->next)
+      if (p->client == client && !strcmp(p->owner, owner) &&
+          !strcasecmp(p->room, room) &&
+          !strcmp(p->token, client->token)) { entry = p; break; }
+   if (!entry || !client->authenticated || !ws_client_in_room(client, room))
+      return false;
+   const char *encoded = dict_get(reply, "roomvoice.data", "");
+   size_t encoded_size = strlen(encoded);
+   if (!encoded_size || encoded_size > 5600 || encoded_size % 4) return false;
+   gsize size = 0;
+   uint8_t *raw = g_base64_decode(encoded, &size);
+   struct rr_binframe f;
+   bool valid = raw && size >= RR_BINFRAME_HDR_LEN &&
+                size <= RR_BINFRAME_HDR_LEN + 4096 &&
+                !rr_binframe_parse(raw, size, &f) &&
+                size == RR_BINFRAME_HDR_LEN + f.len &&
+                f.hdr.stream == entry->owner_stream &&
+                f.hdr.direction == RR_BINFRAME_DIR_RX &&
+                f.hdr.subsystem == RR_BINFRAME_SUBSYS_AUDIO;
+   uint8_t *translated = NULL;
+   int length = valid ? rr_binframe_frame(&translated, f.hdr.subsystem,
+               f.hdr.codec, f.hdr.direction, f.hdr.vfo, f.hdr.rig,
+               entry->stream, f.hdr.seq, f.hdr.ts, f.data, f.len) : -1;
+   g_free(raw);
+   if (length <= 0 || !translated) { free(translated); return false; }
+   char *result = g_base64_encode(translated, (gsize)length);
+   free(translated);
+   if (!result) return false;
+   dict_add(reply, "roomvoice.data", result);
+   g_free(result);
+   return true;
 }
 bool rrserver_relay_roomvoice_incoming(rrconn_t *client,
                                       const void *frame, size_t bytes, unsigned stream) {
@@ -190,7 +253,20 @@ bool rrserver_relay_roomvoice_incoming(rrconn_t *client,
       if (!origin) {
          return true;
       }
-      char *encoded = g_base64_encode(frame, bytes);
+      struct rr_binframe original;
+      if (rr_binframe_parse(frame, bytes, &original) ||
+          original.hdr.stream != entry->stream ||
+          original.hdr.subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
+          original.hdr.direction != RR_BINFRAME_DIR_TX ||
+          bytes != RR_BINFRAME_HDR_LEN + original.len) return true;
+      uint8_t *translated = NULL;
+      int converted = rr_binframe_frame(&translated, original.hdr.subsystem,
+               original.hdr.codec, original.hdr.direction, original.hdr.vfo,
+               original.hdr.rig, entry->owner_stream, original.hdr.seq,
+               original.hdr.ts, original.data, original.len);
+      if (converted <= 0 || !translated) { free(translated); return true; }
+      char *encoded = g_base64_encode(translated, (gsize)converted);
+      free(translated);
       dict *message = dict_new();
       if (encoded && message) {
          dict_add(message, "msg.type", "roomvoice");
