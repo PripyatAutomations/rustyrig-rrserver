@@ -599,7 +599,6 @@ typedef struct {
  * native-rate clock, regardless of how many rigs feed its speaker pins.
  * Rig callbacks only publish per-lane PCM; the sink thread mixes and
  * writes precisely one interleaved frame per device clock tick. */
-static bool server_audio_use_engine;
 static unsigned server_audio_rate(rr_server_rig_t *radio);
 
 /* Independent graph capture cards are unrelated to per-rig hardware
@@ -884,12 +883,6 @@ static bool graph_capture_start(void) {
       if (!count) {
          Log(LOG_INFO, "routing", "Capture %s: saved but not connected to any rig RX input (worker intentionally inactive)", node->name);
          continue;
-      }
-      if (!server_audio_use_engine) {
-         Log(LOG_WARN, "routing", "Capture %s has %u RX edge(s), but audio.routing.use-engine is disabled",
-             node->name, count);
-         ok = false;
-         break;
       }
       rr_graph_capture_t *card = g_new0(rr_graph_capture_t, 1);
       g_strlcpy(card->name, node->name, sizeof(card->name));
@@ -1340,10 +1333,6 @@ static bool graph_sinks_start(void) {
       if (!ok) {
          break;
       }
-      if (!server_audio_use_engine) {
-         ok = false;
-         break;
-      }
       rr_graph_sink_t *sink = g_new0(rr_graph_sink_t, 1);
       g_strlcpy(sink->device, node->name, sizeof(sink->device));
       sink->rate = node->sample_rate_hz;
@@ -1432,12 +1421,9 @@ static void graph_sinks_submit(const char *uuid, unsigned rate, const int16_t *s
    g_mutex_unlock(&graph_sinks_lock);
 }
 
-/* An explicit graph capture cable supersedes the old rig-owned device
- * worker. This is essential for exclusive ALSA hw: devices: the one
- * Patchbay card worker must be the only opener for that input. Legacy
- * fwdsp capture remains available for explicitly custom pipelines. */
+/* Only a saved graph capture cable can open and feed a physical capture card. */
 static bool graph_capture_connected(const char *uuid) {
-   if (!uuid || !*uuid || !server_audio_use_engine) {
+   if (!uuid || !*uuid) {
       return false;
    }
    rr_audio_route_document_t *doc = g_new0(rr_audio_route_document_t, 1);
@@ -1453,9 +1439,9 @@ static bool graph_capture_connected(const char *uuid) {
    g_free(doc);
    return linked;
 }
-/* A wired physical speaker card supersedes rig-local playback. */
+/* Physical playback exists only through saved graph sink edges. */
 static bool graph_playback_connected(const char *uuid) {
-   if (!uuid || !*uuid || !server_audio_use_engine) {
+   if (!uuid || !*uuid) {
       return false;
    }
    rr_audio_route_document_t *doc = g_new0(rr_audio_route_document_t, 1);
@@ -1705,7 +1691,7 @@ static void server_audio_host_free(rr_server_audio_host_t *host) {
 /* Caller owns server_audio_lock through submission. Detach waits for that
  * lock, then joins the mixer output thread before the rig is freed. */
 static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *radio) {
-   if (!radio || !server_audio_use_engine || g_atomic_int_get(&server_audio_stopping) ||
+   if (!radio || g_atomic_int_get(&server_audio_stopping) ||
        (server_audio_detached && g_hash_table_contains(server_audio_detached, radio))) {
       return NULL;
    }
@@ -1994,9 +1980,8 @@ void rrserver_media_audio_shutdown(void) {
    rrserver_audio_routing_tone_reset(NULL);
 }
 
-/* Runtime adapter for rx.codec: fwdsp decoder PCM enters the server
- * patchbay only after the existing PTT/talker arbitration has accepted it.
- * The downstream TX mixer or legacy sink is unchanged. */
+/* Decoder PCM enters the graph transport only after PTT/talker arbitration.
+ * Playback is permitted solely through a committed graph sink edge. */
 static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *channel, const void *samples, size_t len) {
    if (!radio || !channel || !samples || !len || (len & 1u) || !media_rx_has_talker(radio, channel)) {
       return;
@@ -2042,9 +2027,8 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
    const bool report = !rig_tx_pcm_seen[slot] || now < rig_tx_pcm_seen[slot] ||
                        now - rig_tx_pcm_seen[slot] >= 10;
    bool sent = false;
-   const char *sink_state = !play ? "unwired" :
-                            !server_audio_use_engine ? "engine-disabled" : "no-host";
-   if (play && server_audio_use_engine) {
+   const char *sink_state = play ? "no-host" : "unwired";
+   if (play) {
       g_mutex_lock(&server_audio_lock);
       rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
       if (host && host->execution_bound &&
@@ -2119,7 +2103,7 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
    if (serial && !hq_codec) {
       const void *source = rrserver_audio_routing_process(samples, len, plan.gain[RR_AUDIO_ROUTE_SINK_AUX_PCM]);
       bool mixed = false;
-      if (source && server_audio_use_engine) {
+      if (source) {
          g_mutex_lock(&server_audio_lock);
          rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
          if (host && host->aux_mix) {
@@ -2261,7 +2245,6 @@ bool rrserver_media_audio_reload_devices(void) {
 void rrserver_media_audio_routing_init(void) {
    /* Beta graph-only routing: there is no supported direct-to-device
     * compatibility executor. All producers and sinks use published topology. */
-   server_audio_use_engine = true;
    rrserver_serial_modem_pcm_set_output(server_audio_modem_source, NULL);
    int selected = cfg_get_int("audio.device-rate", 48000);
    server_audio_default_rate = (selected == 44100 || selected == 48000) ? (unsigned)selected : 48000u;
@@ -2488,7 +2471,7 @@ bool rrserver_media_activate_ptt(rr_vfo_t vfo, rrconn_t *talker) {
 
    if (!fwdsp_codec_set_pcm_callback(channel->codec, channel->uuid, rrserver_talker_pcm, NULL)) {
       char description[512];
-      Log(LOG_CRIT, "ws.media", "Unable to connect decoded TX PCM from %s to sink.rig0",
+      Log(LOG_CRIT, "ws.media", "Unable to connect decoded TX PCM from %s to graph transport",
           media_chan_description(channel, cfg_get("station.name"), description, sizeof(description)));
 
       return false;
