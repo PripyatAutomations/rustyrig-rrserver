@@ -19,6 +19,10 @@ with tempfile.TemporaryDirectory(prefix='rr-files-live-') as temporary:
     identity.mkdir(mode=0o700)
     identity.chmod(0o700)
     share = work / 'export'; share.mkdir()
+    recordings = work / 'recordings'; recordings.mkdir()
+    sample = b'FLAC recording owned by the test server\n'
+    (recordings / '20261219.203826.radio.rx.flac').write_bytes(sample)
+    (recordings / 'secret-link').symlink_to(work / 'private')
     (share / 'existing.cfg').write_text('original\n')
     (share / 'nested').mkdir()
     (work / 'private').write_text('secret')
@@ -49,6 +53,7 @@ rig.default=rig0
 path.db.master={dbpath}
 path.identity={identity}
 path.modules={work}/modules
+path.record-dir={recordings}
 log.file=-
 log.level=*:info
 net.http.bind=127.0.0.1
@@ -112,7 +117,19 @@ write=never.granted
     try:
         user=connect('TEST'); reader=connect('READER'); denied=connect('DENIED')
         assert {r['name'] for r in request(user,'list')}=={'public','readonly'}
-        assert request(denied,'list')==[]
+        assert {r['name'] for r in request(denied,'list')}=={'recordings'}
+        listed=request(denied,'list','/recordings')
+        assert {r['name'] for r in listed}=={'20261219.203826.radio.rx.flac'},listed
+        assert all(r['readable'] and not r['writable'] for r in listed),listed
+        result=request(denied,'read','/recordings/20261219.203826.radio.rx.flac',offset=0)
+        assert base64.b64decode(result['data'])==sample
+        request(denied,'begin','/recordings/new.flac',error=True)
+        request(denied,'delete','/recordings/20261219.203826.radio.rx.flac',error=True)
+        request(denied,'rename','/recordings/20261219.203826.radio.rx.flac',
+                dest='/public/moved.flac',error=True)
+        request(denied,'read','/recordings/secret-link',error=True)
+        request(user,'list','/recordings',error=True)
+        request(reader,'read','/recordings/20261219.203826.radio.rx.flac',error=True)
         user.send({'msg':{'type':'object'},'object':{'cmd':'inventory'},'request':{'id':'all-resources'}})
         resources=[]
         def complete(message):
@@ -121,7 +138,7 @@ write=never.granted
             return message.get('object',{}).get('cmd')=='inventory-end'
         user.until(complete)
         assert any(row.get('subsystem')==2 and row.get('name')=='station.webcam.rx' for row in resources),resources
-        assert {row['name'] for row in resources if row.get('kind')=='share'}=={'public','readonly'},resources
+        assert {row['name'] for row in resources if row.get('kind')=='share'}=={'public','readonly','recordings'},resources
         entries=request(user,'list','/public')
         assert {'existing.cfg','nested'}=={r['name'] for r in entries},entries
         assert 'export' not in str(entries) and str(work) not in str(entries)
@@ -207,7 +224,7 @@ write=never.granted
         assert not list(share.glob('.rr-upload-*'))
         with sqlite3.connect(dbpath) as db:
             assert db.execute("SELECT count(*) FROM audit_log WHERE event_type='files'").fetchone()[0]>=6
-        print('PASS: virtual exports, permissions, traversal/symlink rejection, chunked binary transfer, atomic editing, rename/move/delete, audit and disconnect cleanup')
+        print('PASS: read-only admin/owner recordings, virtual exports, permissions, traversal/symlink rejection, chunked binary transfer, atomic editing, rename/move/delete, audit and disconnect cleanup')
     except Exception:
         print((work/'console.log').read_text()); raise
     finally:
