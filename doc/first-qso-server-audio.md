@@ -11,7 +11,8 @@ Use current `main` builds of both `librustyaxe` and `rustyrig-fw`.
 The server requires the installed ALSA or Pulse host-audio module matching
 the shared RustyAxe ABI. A headless Devuan server should normally choose
 ALSA unless an actual user-session Pulse/PipeWire server is available.
-Check that `audio.routing.use-engine=true` is set on rrserver.
+The PCM graph engine is mandatory; there is no legacy execution toggle.
+Choose and wire physical capture/playback cards explicitly in SrvRouting.
 
 In SrvRouting, confirm the selected sound-card blocks have real edges:
 - **Rig RX**: physical capture L/R -> rig RX input -> transport RX encoder
@@ -82,7 +83,8 @@ before SQLite commits its revision. Synchronous activation failure
 restores the preceding live graph and keeps the saved snapshot.
 On asynchronous device loss, graph connections persist and the native
 device worker logs failed opens/disconnects and retries automatically.
-Review `routing`, `pcm.hub`, `ptt`, and `audio.device` entries.
+Review `routing`, `audio.graph.capture`, `audio.graph.playback`,
+`media.talker`, `ptt`, and `audio.device` entries.
 
 If uncertain, share logs beginning with server startup, through a
 routing refresh and one **receive-only** check. Redact credentials,
