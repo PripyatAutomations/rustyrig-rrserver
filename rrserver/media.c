@@ -1928,7 +1928,7 @@ static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *rad
           !rr_audio_engine_route(host->tx_hq, "rig.tx.16.stereo", 'S') ||
           !rr_audio_engine_add_stream_format(host->tx_hq, "rig.tx.hq.mono", &native_mono) ||
           !rr_audio_engine_add_stream_format(host->tx_hq, "rig.tx.hq.stereo", &native_stereo) ||
-          !rr_audio_engine_route(host->tx_hq, "rig.tx.hq.mono", 'L') ||
+          !rr_audio_engine_route(host->tx_hq, "rig.tx.hq.mono", 'S') ||
           !rr_audio_engine_route(host->tx_hq, "rig.tx.hq.stereo", 'S') ||
           !rr_audio_engine_add_stream_format(host->tx_hq, "monitor.rx.16", &narrow) ||
           !rr_audio_engine_add_stream_format(host->tx_hq, "monitor.rx.hq", &capture) || !rr_audio_engine_start(host->aux_mix) ||
