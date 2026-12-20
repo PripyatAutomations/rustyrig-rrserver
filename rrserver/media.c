@@ -602,20 +602,6 @@ typedef struct {
 static bool server_audio_use_engine;
 static unsigned server_audio_rate(rr_server_rig_t *radio);
 
-/* One physical stereo capture client, owned by fwdsp, fans out to mono rigs. */
-typedef struct {
-   char uuid[64];
-   unsigned side;
-} shared_rx_lane_t;
-typedef struct {
-   char device[256], worker[80];
-   unsigned rate;
-   rr_pipeline_backend_t backend;
-   GPtrArray *lanes;
-   rr_audio_host_endpoint_t *native;
-   bool observed_ready;
-} shared_rx_card_t;
-static GPtrArray *shared_rx_cards;
 /* Independent graph capture cards are unrelated to per-rig hardware
  * backends. The card exists once, and its lanes feed selected HQ mixers. */
 typedef struct {
@@ -729,159 +715,6 @@ static void server_audio_rebind_hosts_locked(gint generation) {
 }
 
 static bool graph_capture_connected(const char *uuid);
-static int shared_rx_side(rr_server_rig_t *radio) {
-   int graph = rrserver_audio_routing_capture_channel(rr_server_rig_id(radio));
-   if (graph >= 0) {
-      return graph;
-   }
-   return rr_rig_config_get_int(rr_rig_registry_alias(rig.rigs, radio), "audio.capture-channel", -1);
-}
-static bool shared_rx_enabled(rr_server_rig_t *radio) {
-   /* The old rig-owned card fan-out is retired. Independently wired
-    * graph cards provide the same stereo fan-out through native PCM. */
-   (void)radio;
-   return false;
-}
-static void shared_rx_pcm(const char *name, const void *pcm, size_t bytes, void *user) {
-   (void)name;
-   shared_rx_card_t *card = user;
-   if (!card || !pcm || (bytes & 3u) || g_atomic_int_get(&server_audio_stopping)) {
-      return;
-   }
-   const size_t frames = bytes / 4u;
-   if (!frames || frames > 4800u) {
-      return;
-   }
-   const int16_t *source = pcm;
-   int16_t *selected = g_new(int16_t, frames * 2u);
-   g_mutex_lock(&server_audio_lock);
-   for (guint i = 0; i < card->lanes->len; i++) {
-      shared_rx_lane_t *lane = g_ptr_array_index(card->lanes, i);
-      rr_server_rig_t *radio = rr_rig_registry_find_uuid(rig.rigs, lane->uuid);
-      if (!radio || (server_audio_detached && g_hash_table_contains(server_audio_detached, radio)) ||
-          !rrserver_audio_routing_current_rig(lane->uuid).capture_to_rx) {
-         continue;
-      }
-      rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
-      if (!host || host->hq_rate != card->rate || !host->rx_hq) {
-         continue;
-      }
-      if (!rr_audio_channels_capture_lane_s16(selected, source, frames, lane->side)) {
-         continue;
-      }
-      server_audio_sync_rx_gains(host);
-      rr_audio_engine_push_pcm(host->rx_hq, "soundcard.rx", selected, frames);
-   }
-   g_mutex_unlock(&server_audio_lock);
-   g_free(selected);
-}
-static void shared_rx_stop(void) {
-   GPtrArray *cards = shared_rx_cards;
-   shared_rx_cards = NULL;
-   if (!cards) {
-      return;
-   }
-   for (guint i = 0; i < cards->len; i++) {
-      shared_rx_card_t *card = g_ptr_array_index(cards, i);
-      if (card->native) {
-         rr_audio_host_endpoint_close(card->native);
-         card->native = NULL;
-      } else if (card->worker[0]) {
-         fwdsp_processor_stop(card->worker);
-      }
-      g_ptr_array_free(card->lanes, TRUE);
-      g_free(card);
-   }
-   g_ptr_array_free(cards, TRUE);
-}
-static bool shared_rx_collect(rr_server_rig_t *radio, void *userdata) {
-   if (!shared_rx_enabled(radio)) {
-      return false;
-   }
-   GPtrArray *cards = userdata;
-   const char *alias = rr_rig_registry_alias(rig.rigs, radio);
-   char override[256];
-   const char *device = rrserver_audio_routing_device_for_rig(rr_server_rig_id(radio), true, override, sizeof(override))
-                           ? override
-                           : rr_rig_config_get(alias, "audio.capture-device");
-   if (!device || !*device) {
-      device = "default";
-   }
-   const unsigned rate = server_audio_rate(radio);
-   const char *backend = rr_rig_config_get(alias, "audio.device-backend");
-   if (!backend || !*backend) {
-      backend = cfg_get("audio.device-backend");
-   }
-   /* An explicit device prefix wins over the rig's default backend. */
-   const bool explicit_alsa = g_str_has_prefix(device, "alsa:") || g_str_has_prefix(device, "alsa://");
-   const bool explicit_pulse = g_str_has_prefix(device, "pulse:") || g_str_has_prefix(device, "pulse://");
-   const rr_pipeline_backend_t backend_type = explicit_alsa                                       ? RR_PIPELINE_BACKEND_ALSA
-                                              : explicit_pulse                                    ? RR_PIPELINE_BACKEND_PULSE
-                                              : (backend && !g_ascii_strcasecmp(backend, "alsa")) ? RR_PIPELINE_BACKEND_ALSA
-                                                                                                  : RR_PIPELINE_BACKEND_PULSE;
-   shared_rx_card_t *card = NULL;
-   for (guint i = 0; i < cards->len; i++) {
-      shared_rx_card_t *item = g_ptr_array_index(cards, i);
-      if (item->rate == rate && item->backend == backend_type && !strcmp(item->device, device)) {
-         card = item;
-         break;
-      }
-   }
-   if (!card) {
-      card = g_new0(shared_rx_card_t, 1);
-      g_strlcpy(card->device, device, sizeof(card->device));
-      card->rate = rate;
-      card->backend = backend_type;
-      card->lanes = g_ptr_array_new_with_free_func(g_free);
-      g_ptr_array_add(cards, card);
-   }
-   shared_rx_lane_t *lane = g_new0(shared_rx_lane_t, 1);
-   g_strlcpy(lane->uuid, rr_server_rig_id(radio), sizeof(lane->uuid));
-   lane->side = (unsigned)shared_rx_side(radio);
-   g_ptr_array_add(card->lanes, lane);
-   return false;
-}
-static bool shared_rx_start(void) {
-   GPtrArray *cards = g_ptr_array_new();
-   shared_rx_cards = cards;
-   rr_rig_registry_foreach(rig.rigs, shared_rx_collect, cards);
-   for (guint i = 0; i < cards->len; i++) {
-      shared_rx_card_t *card = g_ptr_array_index(cards, i);
-      char *id = g_strdup_printf("%u:%s:%u", card->backend, card->device, card->rate);
-      char *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, id, -1);
-      g_snprintf(card->worker, sizeof(card->worker), "src.graph.%.16s", digest);
-      g_free(id);
-      g_free(digest);
-      const char *backend = card->backend == RR_PIPELINE_BACKEND_ALSA ? "alsa" : "pulse";
-      const char *name = card->device;
-      if (g_str_has_prefix(name, "alsa://")) {
-         name += 7;
-      } else if (g_str_has_prefix(name, "pulse://")) {
-         name += 8;
-      } else if (g_str_has_prefix(name, "alsa:")) {
-         name += 5;
-      } else if (g_str_has_prefix(name, "pulse:")) {
-         name += 6;
-      }
-      if (!*name || !strcmp(name, "default")) {
-         name = NULL;
-      }
-      const rr_audio_host_pcm_format_t format = {.sample_rate = card->rate, .channels = 2};
-      char dsp_name[32];
-      g_snprintf(dsp_name, sizeof(dsp_name), "rrserver-card%u", i);
-      card->native = rr_audio_host_endpoint_new_named(backend, name, RR_AUDIO_HOST_CAPTURE, &format, dsp_name);
-      const bool ok = card->native != NULL;
-      if (!ok) {
-         Log(LOG_WARN, "audio.device", "Shared capture %s: failed opening %s device '%s' at %u Hz / 2 channels",
-             card->device, backend, name ? name : "default", card->rate);
-         shared_rx_stop();
-         return false;
-      }
-      Log(LOG_INFO, "audio.device", "Shared capture %s: %s worker created for '%s' at %u Hz / 2 channels; physical open pending",
-          card->device, backend, name ? name : "default", card->rate);
-   }
-   return true;
-}
 /* The RustyAxe device worker never calls a mixer. Drain its bounded
  * capture queue here on the server core context and fan out independent
  * source channels into each explicitly wired rig's HQ L/R mixer lane. */
@@ -1150,10 +983,6 @@ static bool graph_capture_start(void) {
    }
    return true;
 }
-static void native_shared_rx_pcm(const int16_t *pcm, size_t frames, void *user) {
-   shared_rx_card_t *card = user;
-   shared_rx_pcm(NULL, pcm, frames * 2 * sizeof(*pcm), card);
-}
 void rrserver_media_host_audio_poll(void) {
    /* Called on the 20 ms graph clock, never on a host device thread. */
    for (guint i = 0; graph_captures && i < graph_captures->len; i++) {
@@ -1170,19 +999,6 @@ void rrserver_media_host_audio_poll(void) {
          rr_audio_host_endpoint_drain(card->native, graph_capture_pcm, card, 8);
       }
    }
-   for (guint i = 0; shared_rx_cards && i < shared_rx_cards->len; i++) {
-      shared_rx_card_t *card = g_ptr_array_index(shared_rx_cards, i);
-      if (card->native) {
-         const bool ready = rr_audio_host_endpoint_ready(card->native);
-         if (ready != card->observed_ready) {
-            Log(ready ? LOG_INFO : LOG_WARN, "audio.device", "Shared capture %s physical device %s",
-                card->device, ready ? "ready" : "disconnected; retrying");
-            card->observed_ready = ready;
-         }
-         rr_audio_host_endpoint_drain(card->native, native_shared_rx_pcm, card, 8);
-      }
-   }
-
 }
 typedef struct {
    char rig_uuid[64];
@@ -1917,8 +1733,7 @@ static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *rad
       if (!host->engine || !host->transport_mix || !host->aux_mix || !host->rx_hq || !host->tx_hq ||
           !rr_audio_engine_add_stream(host->transport_mix, "capture.16") || !rr_audio_engine_add_stream(host->engine, "rig.rx") ||
           !rr_audio_engine_add_stream_format(host->engine, "rig.rx.hq", &downmix) || !rr_audio_engine_add_stream(host->aux_mix, "capture.16") ||
-          !rr_audio_engine_add_stream(host->aux_mix, "transport.16") || !rr_audio_engine_add_stream_format(host->rx_hq, "soundcard.rx", &capture) ||
-          !rr_audio_engine_add_stream_format(host->tx_hq, "rig.tx.16", &narrow) ||
+          !rr_audio_engine_add_stream(host->aux_mix, "transport.16") || !rr_audio_engine_add_stream_format(host->tx_hq, "rig.tx.16", &narrow) ||
           /* Mono talker PCM is duplicated at the physical stereo mixer
            * boundary, matching the engine's historical default 'S' route.
            * Only the explicit transport -> playback graph cable permits
@@ -2153,7 +1968,6 @@ void rrserver_media_audio_shutdown(void) {
       g_hash_table_remove_all(server_script_sources);
    }
    rrserver_serial_modem_pcm_set_output(NULL, NULL);
-   shared_rx_stop();
    graph_capture_stop();
    graph_sinks_stop();
    server_virtual_devices_shutdown();
@@ -2429,20 +2243,18 @@ bool rrserver_media_audio_reload_devices(void) {
       return false;
    }
    Log(LOG_INFO, "audio.device", "Server audio device reload requested; closing existing capture/playback endpoints");
-   shared_rx_stop();
    graph_capture_stop();
    graph_sinks_stop(); /* release endpoints before removing Pulse modules */
    Log(LOG_INFO, "audio.device", "Server audio endpoints closed; reopening configured PCM devices");
    const bool virtual_ok = server_virtual_devices_sync();
    const bool rigs_ok = !rr_rig_registry_foreach(rig.rigs, reload_rig_audio, NULL);
-   const bool captures_ok = shared_rx_start();
    const bool graph_caps_ok = graph_capture_start();
    const bool sinks_ok = graph_sinks_start();
-   Log((virtual_ok && rigs_ok && captures_ok && graph_caps_ok && sinks_ok) ? LOG_INFO : LOG_WARN,
-       "audio.device", "Server audio device reload: virtual=%s rig_pcm=%s shared_capture=%s graph_mics=%s graph_speakers=%s",
+   Log((virtual_ok && rigs_ok && graph_caps_ok && sinks_ok) ? LOG_INFO : LOG_WARN,
+       "audio.device", "Server audio device reload: virtual=%s rig_pcm=%s graph_mics=%s graph_speakers=%s",
        virtual_ok ? "ready" : "failed", rigs_ok ? "ready" : "failed",
-       captures_ok ? "ready" : "failed", graph_caps_ok ? "ready" : "failed", sinks_ok ? "ready" : "failed");
-   return virtual_ok && rigs_ok && captures_ok && graph_caps_ok && sinks_ok;
+       graph_caps_ok ? "ready" : "failed", sinks_ok ? "ready" : "failed");
+   return virtual_ok && rigs_ok && graph_caps_ok && sinks_ok;
 }
 /* Legacy config-to-graph import has been retired. New physical devices
  * are created explicitly in SrvRouting; saved graph documents are retained. */
@@ -2485,7 +2297,6 @@ bool rrserver_media_audio_init(void) {
    }
    const bool virtual_ok = server_virtual_devices_sync();
    const bool rigs_ok = !rr_rig_registry_foreach(rig.rigs, start_rig_audio, NULL);
-   const bool captures_ok = shared_rx_start();
    const bool graph_caps_ok = graph_capture_start();
    const bool sinks_ok = graph_sinks_start();
    /* The audio graph owns its own 50 Hz scheduler. Never make audio wait
@@ -2503,11 +2314,11 @@ bool rrserver_media_audio_init(void) {
    if(!server_ic_retry_source)
       server_ic_retry_source=g_timeout_add_seconds(2,server_ic_retry,NULL);
    server_ic_schedule();
-   Log((virtual_ok && rigs_ok && captures_ok && graph_caps_ok && sinks_ok) ? LOG_INFO : LOG_WARN,
-       "audio.device", "Server audio startup: virtual=%s rig_pcm=%s shared_capture=%s graph_mics=%s graph_speakers=%s",
+   Log((virtual_ok && rigs_ok && graph_caps_ok && sinks_ok) ? LOG_INFO : LOG_WARN,
+       "audio.device", "Server audio startup: virtual=%s rig_pcm=%s graph_mics=%s graph_speakers=%s",
        virtual_ok ? "ready" : "failed", rigs_ok ? "ready" : "failed",
-       captures_ok ? "ready" : "failed", graph_caps_ok ? "ready" : "failed", sinks_ok ? "ready" : "failed");
-   return virtual_ok && rigs_ok && captures_ok && graph_caps_ok && sinks_ok;
+       graph_caps_ok ? "ready" : "failed", sinks_ok ? "ready" : "failed");
+   return virtual_ok && rigs_ok && graph_caps_ok && sinks_ok;
 }
 
 static bool media_record_log_transition(const char *uuid, bool active) {
