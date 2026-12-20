@@ -43,8 +43,10 @@ bash tests/run-tests.sh fwdsp
 
 ## Administrative recordings in Resource Explorer
 
-When `path.record-dir` is configured, **Resource Explorer → Files**
-automatically exposes the server-owned, read-only `/recordings` directory.
+When `fwdsp:recording.path` is configured (falling back to `path.record-dir`),
+**Resource Explorer → Files** automatically exposes the server-owned,
+read-only `/recordings` directory. This follows the actual fwdsp/recording
+configuration, not an unrelated legacy directory.
 Authenticated users with **admin** or **owner** may list the folder and
 download completed recording files through the existing bounded file-transfer
 protocol. Files cannot be uploaded, renamed, or deleted through this share,
