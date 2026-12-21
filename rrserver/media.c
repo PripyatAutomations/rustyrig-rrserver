@@ -3425,7 +3425,7 @@ static void rrserver_media_talker_frame(const char *event, const void *payload, 
          char description[512];
          Log(LOG_WARN,"media.decoder",
              "TX decoder input failed: user=%s codec=%s stream=%u "
-             "seq=%u encoded-bytes=%u discontinuity=%d "
+             "seq=%u encoded-bytes=%zu discontinuity=%d "
              "failed-packets=%u (all channels since last report) "
              "channel=%s; check decoder worker, codec headers and "
              "media subscription. No decoded PCM confirmed.",
