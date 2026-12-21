@@ -739,6 +739,7 @@ typedef struct {
    char rig_uuid[64], stream_id[48];
    unsigned source_channel, target_channel, gain_percent;
    guint64 accepted_frames, rejected_frames; /* 15s physical RX diagnosis */
+   const char *reported_rejection;
 } rr_graph_capture_lane_t;
 typedef struct {
    char name[256];
@@ -916,7 +917,8 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
    const gint64 now_us = g_get_monotonic_time();
    if (!capture->stats_at_us) capture->stats_at_us = now_us;
    if (now_us - capture->stats_at_us >= 15000000) {
-      Log(capture->admitted_frames && capture->nonzero_buffers ? LOG_INFO : LOG_WARN,
+      /* Idle/squelched audio is normally silent. Only a failed route is a warning. */
+      Log(LOG_DEBUG,
           "audio.graph.capture",
           "%s %s: pcm-buffers=%llu nonzero-buffers=%llu mixer-admitted-frames=%llu rejected-frames=%llu rate=%u channels=%u",
           capture->software_generator ? "Generator" : "Capture", capture->name,
@@ -931,6 +933,9 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
       for (guint i = 0; i < capture->lanes->len; i++) {
          rr_graph_capture_lane_t *lane = g_ptr_array_index(capture->lanes, i);
          if (!lane->rejected_frames) {
+            if (lane->accepted_frames) {
+               lane->reported_rejection = NULL;
+            }
             lane->accepted_frames = 0;
             continue;
          }
@@ -946,7 +951,19 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
             status.route == 'M' ? "capture-route-disconnected" :
             status.source.channels != 1 || status.source.sample_rate_hz != capture->rate ?
                "capture-stream-format-mismatch" : "capture-queue-rejected";
-         Log(LOG_WARN, "audio.graph.capture",
+         if (g_strcmp0(lane->reported_rejection, reason)) {
+            lane->reported_rejection = reason;
+            const char *next = !host || !host->rx_hq ? "Check the rig's RX mixer in Remote Routing." :
+               !stream_exists || status.route == 'M' ? "Refresh Remote Routing and verify the capture cable and mixer input." :
+               status.source.channels != 1 || status.source.sample_rate_hz != capture->rate ?
+                  "Match the input format or add an explicit resampler in the graph." :
+                  "Check capture queue and mixer timing with Audio devices / no sound.";
+            Log(LOG_WARN, "audio.graph.capture",
+                "Capture %s: RX mixer rejected PCM for rig %s, input %s (%s). %s",
+                capture->name, radio ? rr_rig_registry_alias(rig.rigs, radio) : lane->rig_uuid,
+                lane->stream_id, reason, next);
+         }
+         Log(LOG_DEBUG, "audio.graph.capture",
              "Capture %s lane=%s rig=%s source-ch=%u target-ch=%u "
              "15s-admitted=%llu 15s-rejected=%llu "
              "reason=%s registered=%s route=%c rate=%u mixer-rate=%u "
@@ -1292,8 +1309,7 @@ static gpointer graph_sink_clock(gpointer data) {
        * no incoming PCM, all-zero output, unopened hardware or queueing. */
       const gint64 report_now = g_get_monotonic_time();
       if (report_now - stats_at >= 15000000) {
-         Log((ready_lane_periods && (!audible_periods || !device_ready_periods)) ?
-                LOG_WARN : LOG_INFO, "audio.graph.playback",
+         Log(LOG_DEBUG, "audio.graph.playback",
              "Sink %s: periods=%llu live-lane-periods=%llu nonzero-output=%llu device-ready=%llu queued=%llu (%u Hz/%u ch)",
              sink->device,
              (unsigned long long)periods,
@@ -1307,9 +1323,12 @@ static gpointer graph_sink_clock(gpointer data) {
          stats_at = report_now;
       }
       if (!submitted) {
-         Log(LOG_WARN, "audio.device", "Graph playback worker stopped: %s (rate=%u Hz, channels=%u)",
-             mixed ? "PCM device write failed or disconnected" : "PCM channel mix failed",
-             sink->rate, sink->channels);
+         Log(LOG_WARN, "audio.device",
+             "Playback stopped on %s (%u Hz/%u ch): %s. %s",
+             sink->device, sink->rate, sink->channels,
+             mixed ? "device did not accept PCM" : "channel mix failed",
+             mixed ? "Check that the output is present and available on the server, then retry the sound card."
+                   : "Check the configured channel mapping and rate in Remote Routing.");
          break;
       }
    }
