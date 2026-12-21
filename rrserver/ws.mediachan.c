@@ -888,7 +888,8 @@ bool ws_handle_mediachan_msg(rrconn_t *cptr, dict *d) {
       const char *codecs = dict_get(d, "media.codecs", NULL);
 
       if (!codecs || !*codecs || strlen(codecs) >= sizeof(cptr->media_codecs)) {
-         ws_send_error(cptr, "Invalid media codec capability list");
+         ws_send_error(cptr,
+            "Invalid media codec capability list: expected a space-separated list of supported four-character codec IDs.");
 
          return false;
       }
@@ -902,7 +903,9 @@ bool ws_handle_mediachan_msg(rrconn_t *cptr, dict *d) {
 
       if (!common || !*common) {
          free(common);
-         ws_send_error(cptr, "No audio codecs in common with server");
+         ws_send_error(cptr,
+            "Media negotiation failed: client and server have no audio codecs in common. "
+            "Compare codecs.allowed on both ends; list the negotiated codecs with /txcodec LIST or /rxcodec LIST.");
 
          return false;
       }
@@ -1023,8 +1026,13 @@ bool ws_handle_mediachan_msg(rrconn_t *cptr, dict *d) {
          cp = media_chan_add((uint8_t)subsys, (uint8_t)dir, (uint8_t)vfo, (uint8_t)rig, codec, descr);
 
          if (!cp) {
-            Log(LOG_WARN, "ws.media", "Subscribe-create failed for %s (table full?)", cptr->chatname);
-            ws_send_error(cptr, "media.%s: no channel with UUID %s; use /media list", media_cmd, uuid ? uuid : "(missing)");
+            Log(LOG_WARN, "ws.media",
+                "Media channel creation rejected: user=%s subsystem=%u direction=%u vfo=%u rig=%u (registry full, invalid route or allocation failure)",
+                cptr->chatname,subsys,dir,vfo,rig);
+            ws_send_error(cptr,
+                "Cannot create media channel (subsystem %u, direction %u, VFO %u, rig %u). "
+                "The server channel registry may be full or this route may be invalid; review server media limits.",
+                subsys,dir,vfo,rig);
 
             return false;
          }
@@ -1041,7 +1049,10 @@ bool ws_handle_mediachan_msg(rrconn_t *cptr, dict *d) {
       // Channel id is 1 + table index; 0 means "no channel" in the
       // rx_channels/tx_channels arrays
       if (!cp->codec[0] && !media_init_channel_codec(cptr, cp)) {
-         ws_send_error(cptr, "No negotiated codec is available for media channel %s (%s) in room %s", cp->name, cp->uuid, cp->room);
+         ws_send_error(cptr,
+            "Cannot subscribe to media %s (%s) in %s: no mutually supported codec was negotiated. "
+            "Check codecs.allowed and the /txcodec LIST or /rxcodec LIST results.",
+            cp->name, cp->uuid, cp->room);
 
          return false;
       }
@@ -1050,7 +1061,10 @@ bool ws_handle_mediachan_msg(rrconn_t *cptr, dict *d) {
       bool is_tx = (cp->direction == RR_BINFRAME_DIR_TX);
 
       if (cp->subsystem == RR_BINFRAME_SUBSYS_AUDIO && cp->codec[0] && !media_client_supports_codec(cptr, cp->codec)) {
-         ws_send_error(cptr, "This client does not support codec %s required by media channel %s (%s)", cp->codec, cp->name, cp->uuid);
+         ws_send_error(cptr,
+            "Cannot subscribe to %s (%s): the room uses codec %s, which this client did not advertise. "
+            "Enable a common codec on both ends or ask an administrator to change the channel codec.",
+            cp->name, cp->uuid, cp->codec);
 
          return false;
       }

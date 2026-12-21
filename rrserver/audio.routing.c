@@ -1303,13 +1303,22 @@ const void *rrserver_audio_routing_process(const void *pcm, size_t bytes, unsign
 }
 bool rrserver_audio_routing_import_save(const char *snapshot) {
 #ifdef USE_SQLITE
-   if (!snapshot || !rrserver_audio_routing_document_validate(snapshot,NULL,0)) {
-      Log(LOG_WARN,"routing","Cannot import SrvRouting graph: empty or invalid snapshot");
+   char validation_error[256]={0};
+   if (!snapshot || !*snapshot ||
+       !rrserver_audio_routing_document_validate(snapshot,validation_error,sizeof(validation_error))) {
+      Log(LOG_WARN,"routing",
+          "SrvRouting import rejected: %s; the active graph was not changed. "
+          "Check the saved graph format and pin/cable compatibility.",
+          !snapshot || !*snapshot ? "snapshot is empty" :
+          validation_error[0] ? validation_error : "graph validation failed");
       return false;
    }
    sqlite3 *db=rr_server_config_db();
    if (!db || sqlite3_exec(db,"BEGIN IMMEDIATE",NULL,NULL,NULL)!=SQLITE_OK) {
-      Log(LOG_WARN,"routing","Cannot import SrvRouting graph: configuration database unavailable or transaction refused%s%s",
+      Log(LOG_WARN,"routing",
+          "SrvRouting import not saved: %s%s%s; existing graph is unchanged. "
+          "Check database availability, locks and filesystem permissions.",
+          db ? "SQLite transaction refused" : "configuration database unavailable",
           db ? ": " : "",db ? sqlite3_errmsg(db) : "");
       return false;
    }
@@ -1324,7 +1333,9 @@ bool rrserver_audio_routing_import_save(const char *snapshot) {
    sqlite3_finalize(st);
    if (ok) ok=sqlite3_exec(db,"COMMIT",NULL,NULL,NULL)==SQLITE_OK;
    if (!ok) {
-      Log(LOG_WARN,"routing","SrvRouting graph import not saved: %s",sqlite3_errmsg(db));
+      Log(LOG_WARN,"routing",
+          "SrvRouting import rolled back: %s; saved graph was not replaced.",
+          sqlite3_errmsg(db));
       sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);
    } else Log(LOG_INFO,"routing","Imported initial SrvRouting snapshot into configuration database");
    return ok;
@@ -1382,7 +1393,9 @@ rrserver_audio_load_result_t rrserver_audio_routing_load(void) {
     * file graph has already initialized the effective runtime state. */
    sqlite3 *configdb = rr_server_config_db();
    if (!configdb) {
-      Log(LOG_WARN,"routing","SrvRouting configuration database unavailable; defaults active");
+      Log(LOG_WARN,"routing",
+          "SrvRouting SQLite configuration database unavailable; using disconnected/default graph. "
+          "Check configuration database path and filesystem permissions.");
       return RR_SRV_AUDIO_ROUTE_DB_ERROR;
    }
    if (sqlite3_exec(configdb,
@@ -1391,6 +1404,9 @@ rrserver_audio_load_result_t rrserver_audio_routing_load(void) {
                     "snapshot TEXT NOT NULL, updated_by TEXT NOT NULL,"
                     "updated_at INTEGER NOT NULL)",
                     NULL, NULL, NULL) != SQLITE_OK) {
+      Log(LOG_WARN,"routing",
+          "Cannot initialize server_routing_graphs SQLite table: %s; existing runtime graph retained.",
+          sqlite3_errmsg(configdb));
       return RR_SRV_AUDIO_ROUTE_DB_ERROR;
    }
    if (sqlite3_exec(configdb,
@@ -1398,10 +1414,14 @@ rrserver_audio_load_result_t rrserver_audio_routing_load(void) {
                     "card_name TEXT PRIMARY KEY, selected INTEGER NOT NULL,"
                     "profile TEXT NOT NULL)",
                     NULL, NULL, NULL) != SQLITE_OK) {
+      Log(LOG_WARN,"routing",
+          "Cannot initialize server_audio_cards SQLite table: %s; physical card selections not loaded.",
+          sqlite3_errmsg(configdb));
       return RR_SRV_AUDIO_ROUTE_DB_ERROR;
    }
    sqlite3_stmt *card_query = NULL;
    if (sqlite3_prepare_v2(configdb, "SELECT card_name,selected,profile FROM server_audio_cards", -1, &card_query, NULL) != SQLITE_OK) {
+      Log(LOG_WARN,"routing","Cannot query saved physical cards: %s",sqlite3_errmsg(configdb));
       sqlite3_finalize(card_query);
       return RR_SRV_AUDIO_ROUTE_DB_ERROR;
    }
@@ -1418,10 +1438,12 @@ rrserver_audio_load_result_t rrserver_audio_routing_load(void) {
    }
    sqlite3_finalize(card_query);
    if (card_step != SQLITE_DONE) {
+      Log(LOG_WARN,"routing","Failed reading saved physical cards: %s",sqlite3_errmsg(configdb));
       return RR_SRV_AUDIO_ROUTE_DB_ERROR;
    }
    sqlite3_stmt *statement = NULL;
    if (sqlite3_prepare_v2(configdb, "SELECT snapshot FROM server_routing_graphs WHERE name='audio'", -1, &statement, NULL) != SQLITE_OK) {
+      Log(LOG_WARN,"routing","Cannot query saved SrvRouting snapshot: %s",sqlite3_errmsg(configdb));
       sqlite3_finalize(statement);
       return RR_SRV_AUDIO_ROUTE_DB_ERROR;
    }
@@ -1433,6 +1455,9 @@ rrserver_audio_load_result_t rrserver_audio_routing_load(void) {
       sqlite3_finalize(statement);
       statement = NULL; /* Release the SELECT before any schema-reset UPDATE. */
       result = value && rrserver_audio_routing_apply(value) ? RR_SRV_AUDIO_ROUTE_SAVED : RR_SRV_AUDIO_ROUTE_INVALID;
+      if (result == RR_SRV_AUDIO_ROUTE_INVALID && !value)
+         Log(LOG_WARN,"routing",
+             "Saved SrvRouting snapshot is NULL or could not be copied; disconnected/default graph retained.");
       if (result == RR_SRV_AUDIO_ROUTE_INVALID && value) {
          rr_audio_route_document_t *diagnostic=g_new0(rr_audio_route_document_t,1);
          char reason[256]={0};

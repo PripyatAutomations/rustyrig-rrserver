@@ -564,20 +564,34 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
    if (ptt && rrserver_audio_routing_ptt_allowed && (!target_rig || !rrserver_audio_routing_ptt_allowed(rr_server_rig_id(target_rig)))) {
       Log(LOG_AUDIT, "ptt", "TX key-down rejected: rig=%s reason=graph PTT cable disconnected",
           target_rig ? rr_rig_registry_public_alias(rig.rigs, target_rig) : "unknown");
+      if (ptt_talker)
+         ws_send_error(ptt_talker,
+            "TX not started: rig %s has no connected server-side PTT control cable. "
+            "Inspect the rig's PTT input in Remote Routing.",
+            target_rig ? rr_rig_registry_public_alias(rig.rigs, target_rig) : "(unavailable)");
       return true;
    }
 
    if (ptt && rr_rig_halted(target_rig)) {
       Log(LOG_AUDIT, "ptt", "TX key-down rejected: rig=%s uuid=%s reason=halted", target_rig ? rr_rig_registry_public_alias(rig.rigs, target_rig) : "unknown",
           target_rig ? rr_server_rig_id(target_rig) : "unknown");
-
+      if (ptt_talker)
+         ws_send_error(ptt_talker,
+            "TX not started: rig %s is halted. Check its backend and clear the halt before trying PTT again.",
+            target_rig ? rr_rig_registry_public_alias(rig.rigs, target_rig) : "(unavailable)");
       return true;
    }
 
    if (ptt && rr_ptt_check_blocked()) {
       Log(LOG_WARN, "ptt", "TX key-down rejected: rig=%s reason=%s%s", target_rig ? rr_rig_registry_public_alias(rig.rigs, target_rig) : "unknown",
           accounting_locked ? "accounting locked" : "TX interlock blocked", accounting_locked && rig.tx_blocked ? " (hardware interlock also blocked)" : "");
-
+      if (ptt_talker)
+         ws_send_error(ptt_talker,
+            "TX not started on %s: %s. %s",
+            target_rig ? rr_rig_registry_public_alias(rig.rigs, target_rig) : "(unavailable)",
+            accounting_locked ? "accounting is locked" : "transmit interlock is active",
+            accounting_locked ? "An administrator must resolve the accounting failure." :
+                                 "Check radio interlocks and release state.");
       return true;
    }
 
@@ -593,7 +607,9 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
 
          if (credits <= 0) {
             Log(LOG_AUDIT, "ptt", "TX quota: %s denied TX (%d credits)", caller->chatname, credits);
-
+            ws_send_error(caller, credits < 0 ?
+               "TX not started: could not verify your remaining TX quota. Contact a server administrator." :
+               "TX not started: your TX quota is exhausted. Contact a server administrator to renew credits.");
             return true;
          }
       }
@@ -635,6 +651,10 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
 
       if (!pending) {
          Log(LOG_WARN,"ptt","PTT %s request rejected: cannot allocate worker request (VFO=%s)",ptt ? "ON" : "OFF",vfo_name(vfo));
+         if (ptt && ptt_talker)
+            ws_send_error(ptt_talker,
+               "TX not started on VFO %s: server could not allocate a PTT request (memory pressure).",
+               vfo_name(vfo));
          return true;
       }
       pending->reason = strdup(reason ? reason : "requested");
@@ -645,6 +665,12 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
          Log(LOG_WARN,"ptt","PTT %s request rejected: rig=%s VFO=%s reason=%s",
              ptt ? "ON" : "OFF",rr_backend_instance_alias(backend),vfo_name(vfo),
              !pending->reason ? "out of memory" : "VFO not found in backend");
+         if (ptt && ptt_talker)
+            ws_send_error(ptt_talker,
+               "TX not started on rig %s VFO %s: %s.",
+               rr_backend_instance_alias(backend),vfo_name(vfo),
+               !pending->reason ? "server could not allocate request details" :
+                                  "VFO is not available on this backend");
          free(pending->reason);
          free(pending);
 
@@ -659,6 +685,10 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
       if (rr_backend_worker_submit(backend, target, RR_BACKEND_PTT, (dict_value_t){.i = ptt}, ptt_worker_completed, pending)) {
          Log(LOG_WARN,"ptt","PTT %s worker request rejected: rig=%s VFO=%s (worker stopped, busy, or unavailable)",
              ptt ? "ON" : "OFF",rr_backend_instance_alias(backend),vfo_name(vfo));
+         if (ptt && ptt_talker)
+            ws_send_error(ptt_talker,
+               "TX not started on rig %s VFO %s: radio control worker is stopped, busy, or unavailable. Check the backend status and retry.",
+               rr_backend_instance_alias(backend),vfo_name(vfo));
          free(pending->reason);
          free(pending);
 
@@ -714,6 +744,11 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
       Log(LOG_WARN, "ptt", "PTT %s failed: rig=%s VFO=%s talker=%s path=%s; see backend log; RF %s", ptt ? "ON" : "OFF", failed_alias, vfo_name(vfo),
           ptt_talker ? ptt_talker->chatname : "(none)", completing_ptt ? "backend-worker" : "synchronous",
           ptt ? "key-down not confirmed" : "release not confirmed");
+
+      if (ptt && !completing_ptt && ptt_talker)
+         ws_send_error(ptt_talker,
+            "TX not started on rig %s VFO %s: backend did not confirm RF key-down. Inspect the server backend log.",
+            failed_alias,vfo_name(vfo));
 
       // A failed key-down must not leave an open database session or a
       // recording ID that will be attached to a later transmission.

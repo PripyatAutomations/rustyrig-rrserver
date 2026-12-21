@@ -307,7 +307,18 @@ static void server_ic_output_forward(const char *name,const void *pcm,
                media_feed_rx_format(radio,pcm,bytes,false,targets[i].rate,1);
          }
       } else {
-         (void)fwdsp_processor_write(targets[i].target,pcm,bytes);
+         if(!fwdsp_processor_write(targets[i].target,pcm,bytes)) {
+            static gint64 last_ic_write_warn_us;
+            const gint64 now_us=g_get_monotonic_time();
+            if(!last_ic_write_warn_us ||
+               now_us-last_ic_write_warn_us>=5*G_USEC_PER_SEC) {
+               Log(LOG_WARN,"ic.worker",
+                   "IC PCM output could not reach next worker: from=%s to=%s rate=%u bytes=%zu; "
+                   "check child readiness and explicit worker cable",
+                   source,targets[i].target,targets[i].rate,bytes);
+               last_ic_write_warn_us=now_us;
+            }
+         }
       }
    }
    server_pcm_output_end();
@@ -2162,40 +2173,70 @@ void rrserver_media_audio_shutdown(void) {
    rrserver_audio_routing_tone_reset(NULL);
 }
 
+/* Report unexpected decoded TX failures without spamming the 20 ms audio
+ * callback. Expected silence while PTT is idle is never a warning. */
+static void server_talker_graph_drop(const rr_server_rig_t *radio,
+                                    const struct rr_mediachan *channel,
+                                    const char *reason) {
+   static gint64 last_log_us;
+   static guint suppressed;
+   const gint64 now_us=g_get_monotonic_time();
+   suppressed++;
+   if(last_log_us && now_us-last_log_us<5*G_USEC_PER_SEC) return;
+   Log(LOG_WARN,"media.talker",
+       "Decoded TX could not enter rig graph: rig=%s channel=%s codec=%s reason=%s "
+       "suppressed=%u; check Remote Routing transport pin, rate and playback cables",
+       radio && rig.rigs ? rr_rig_registry_alias(rig.rigs,(rr_server_rig_t *)radio) : "(unknown)",
+       channel ? channel->uuid : "(unknown)",
+       channel && channel->codec[0] ? channel->codec : "(none)",
+       reason,suppressed-1);
+   last_log_us=now_us;
+   suppressed=0;
+}
 /* Decoder PCM enters the graph transport only after PTT/talker arbitration.
  * Playback is permitted solely through a committed graph sink edge. */
 static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *channel, const void *samples, size_t len) {
-   if (!radio || !channel || !samples || !len || (len & 1u) || !media_rx_has_talker(radio, channel)) {
+   if (!radio || !channel || !samples || !len || (len & 1u)) {
+      if (radio && channel && len && (len & 1u))
+         server_talker_graph_drop(radio,channel,"decoded PCM has an incomplete 16-bit sample");
       return;
    }
+   if (!media_rx_has_talker(radio, channel))
+      return; /* No PTT/talker grant: expected, not an audio graph error. */
    char id[128];
    rr_audio_route_port_descriptor_t port;
    rr_audio_codec_format_t decoded_contract = {0};
-   if (!rr_audio_codec_format(channel->codec, &decoded_contract))
-      decoded_contract = (rr_audio_codec_format_t){16000, 1, 0};
+   if (!rr_audio_codec_format(channel->codec, &decoded_contract)) {
+      server_talker_graph_drop(radio,channel,"unrecognized codec PCM contract");
+      return; /* Never reinterpret an unknown codec as hidden 16k PCM. */
+   }
    if (!rr_audio_route_transport_id(rr_server_rig_id(radio), id, sizeof(id)) ||
        !rr_audio_route_transport_port_format_at(
           id, true, decoded_contract.pcm_rate_hz,
           decoded_contract.pcm_channels, 0, &port) || !port.output ||
-       port.rate_hz != decoded_contract.pcm_rate_hz) return;
+       port.rate_hz != decoded_contract.pcm_rate_hz) {
+      server_talker_graph_drop(radio,channel,"no matching typed transport output pin");
+      return;
+   }
    /* Talker eligibility was verified before entering the transport
     * decoder's PCM output. The graph decides destinations, not PTT rights.
     * Codec processes are still started lazily by media_feed_rx. */
    rr_audio_route_matrix_t plan;
    if (!rrserver_audio_routing_plan_rig(rr_server_rig_id(radio), &plan)) {
+      server_talker_graph_drop(radio,channel,"rig routing matrix unavailable");
       return;
    }
    const bool play = rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_TRANSPORT, RR_AUDIO_ROUTE_SINK_PLAYBACK);
    const bool serial = rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_TRANSPORT, RR_AUDIO_ROUTE_SINK_AUX_PCM);
    const bool codec = rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_TRANSPORT, RR_AUDIO_ROUTE_SINK_TRANSPORT);
-   rr_audio_codec_format_t pcm_format = {0};
-   if (!rr_audio_codec_format(channel->codec, &pcm_format))
-      pcm_format = (rr_audio_codec_format_t){16000, 1, 0};
+   const rr_audio_codec_format_t pcm_format = decoded_contract;
    const bool hq_codec = rr_audio_codec_is_hq(channel->codec);
    if ((pcm_format.pcm_channels != 1 && pcm_format.pcm_channels != 2) ||
        !pcm_format.pcm_rate_hz ||
-       (len % (sizeof(int16_t) * pcm_format.pcm_channels)) != 0)
+       (len % (sizeof(int16_t) * pcm_format.pcm_channels)) != 0) {
+      server_talker_graph_drop(radio,channel,"decoded PCM length or channel count does not match codec");
       return;
+   }
    size_t slot = channel - media_channels;
    const time_t now = time(NULL);
    /* Aggregate the entire diagnostic interval, not one arbitrary codec
