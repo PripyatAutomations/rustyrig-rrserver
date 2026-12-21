@@ -161,6 +161,10 @@ static void server_ic_plan_test(void) {
    g_strlcpy(native_in.target,id_a,sizeof(native_in.target));
    g_strlcpy(native_in.target_pin,"PCM_IN",sizeof(native_in.target_pin));
    assert(rr_audio_route_document_ic_link_put(doc,&native_in,error,sizeof(error)));
+   rr_audio_route_ic_link_t mismatched=native_in;
+   g_snprintf(mismatched.source,sizeof(mismatched.source),"%s.mix.rx.hq",rig_uuid);
+   assert(!rr_audio_route_document_ic_link_put(doc,&mismatched,error,sizeof(error)));
+   error[0]=0;
    g_strlcpy(native_out.source,id_b,sizeof(native_out.source));
    g_strlcpy(native_out.source_pin,"PCM_OUT",sizeof(native_out.source_pin));
    g_snprintf(native_out.target,sizeof(native_out.target),"%s.transport.pcm.in",rig_uuid);
