@@ -187,6 +187,8 @@ static gboolean graph_io_reconcile(gpointer unused);
 typedef struct {
    char definition[160];
    uint64_t revision;
+   gint64 started_us;
+   gboolean ready;
 } server_ic_running_t;
 /* fwdsp has a short flat processor namespace. Preserve human-readable
  * IDs for ordinary ic.N instances; encode nested instance paths with a
@@ -239,6 +241,9 @@ static char *server_ic_gst_pipeline(const rr_compound_catalog_t *catalog,
    for(size_t i=0;i<wires;i++) {
       rr_compound_wire_view_t wire={0};
       if(!rr_compound_graph_wire_at(graph,i,&wire)) return NULL;
+      /* The linear recipe uses implicit standard src/sink pads. Do not
+       * silently compile a different pad than the schematic specifies. */
+      if(strcmp(wire.output,"src") || strcmp(wire.input,"sink")) return NULL;
       size_t from=count,to=count;
       for(size_t j=0;j<count;j++) {
          if(!strcmp(nodes[j].instance_id,wire.source)) from=j;
@@ -274,10 +279,12 @@ static char *server_ic_gst_pipeline(const rr_compound_catalog_t *catalog,
       rr_compound_binding_view_t binding={0};
       if(!rr_compound_graph_binding_at(graph,i,&binding)) return NULL;
       if(!strcmp(binding.external_id,input.id) && !binding.output &&
-         !strcmp(binding.node_id,nodes[first].instance_id))
+         !strcmp(binding.node_id,nodes[first].instance_id) &&
+         !strcmp(binding.port_id,"sink"))
          input_bound=TRUE;
       else if(!strcmp(binding.external_id,output.id) && binding.output &&
-         !strcmp(binding.node_id,nodes[last].instance_id))
+         !strcmp(binding.node_id,nodes[last].instance_id) &&
+         !strcmp(binding.port_id,"src"))
          output_bound=TRUE;
       else return NULL;
    }
@@ -332,7 +339,7 @@ static gboolean server_ic_reconcile(gpointer unused) {
    g_hash_table_iter_init(&it,server_ic_workers);
    while(g_hash_table_iter_next(&it,&key,&value)) {
       const char *name=key;
-      const server_ic_running_t *running=value;
+      server_ic_running_t *running=value;
       gboolean keep=FALSE,alive=FALSE;
       char worker_name[80];
       rrserver_ic_processor_name(name,worker_name);
@@ -343,6 +350,18 @@ static gboolean server_ic_reconcile(gpointer unused) {
             !strcmp(desired[j].definition_id,running->definition) &&
             desired[j].definition_revision==running->revision &&
             !strcmp(desired[j].provider,"gst-host")) keep=TRUE;
+      if(keep && alive) {
+         const gboolean ready=fwdsp_audio_native_processor_ready(worker_name);
+         if(ready && !running->ready)
+            Log(LOG_INFO,"ic.worker","IC %s acknowledged PLAYING; pins disconnected",name);
+         running->ready=ready;
+         /* A PID is not a ready pipeline. Retire stuck startup attempts;
+          * the existing per-revision retry backoff applies to replacements. */
+         if(!ready && g_get_monotonic_time()-running->started_us>10*G_TIME_SPAN_SECOND) {
+            Log(LOG_WARN,"ic.worker","IC %s did not acknowledge PLAYING",name);
+            alive=FALSE;
+         }
+      }
       if(!keep || !alive) {
          char worker[80];
          rrserver_ic_processor_name(name,worker);
@@ -385,17 +404,16 @@ static gboolean server_ic_reconcile(gpointer unused) {
       }
       char worker[80];
       rrserver_ic_processor_name(host->instance_path,worker);
-      gboolean started=rate==16000?
-         fwdsp_processor_start(worker,pipeline,
-                              server_ic_output_discard,NULL):
-         fwdsp_audio_native_processor_start(worker,pipeline,
+      /* Native mode provides the same readiness contract at every PCM rate. */
+      gboolean started=fwdsp_audio_native_processor_start(worker,pipeline,
                                            server_ic_output_discard,NULL);
       if(started) {
          server_ic_running_t *running=g_new0(server_ic_running_t,1);
          g_strlcpy(running->definition,host->definition_id,sizeof(running->definition));
          running->revision=host->definition_revision;
+         running->started_us=g_get_monotonic_time();
          g_hash_table_insert(server_ic_workers,g_strdup(host->instance_path),running);
-         Log(LOG_INFO,"ic.worker","Started isolated %u Hz GStreamer IC %s (%s rev 0x%llx); pins disconnected",
+         Log(LOG_INFO,"ic.worker","Spawned isolated %u Hz GStreamer IC %s (%s rev 0x%llx); awaiting PLAYING; pins disconnected",
              rate,host->instance_path,host->definition_id,
              (unsigned long long)host->definition_revision);
       } else {
