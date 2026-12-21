@@ -150,6 +150,7 @@ static gboolean server_ic_reconcile(gpointer unused);
 static void server_ic_schedule(void);
 static void server_ic_shutdown(void);
 static void server_ic_routes_clear(void);
+static void server_ic_rx_pcm(const char *rig_uuid,const int16_t *mono,size_t frames);
 static volatile gint server_audio_route_epoch;
 static void server_audio_rebind_hosts_locked(gint generation);
 void rrserver_media_audio_route_epoch_begin(void) {
@@ -181,10 +182,16 @@ static GHashTable *server_audio_detached;
 static gint server_audio_stopping;
 static GHashTable *server_script_sources;
 static GHashTable *server_ic_workers; /* owned name -> definition/revision */
-typedef struct { char source[80], target[80]; } server_ic_pcm_route_t;
+typedef struct {
+   char source[128], target[128];
+   char rig_uuid[64]; /* Only for an explicit native destination. */
+} server_ic_pcm_route_t;
 static server_ic_pcm_route_t server_ic_routes[RR_AUDIO_ROUTE_MAX_IC_LINKS];
 static unsigned server_ic_route_count;
 static GMutex server_ic_route_lock;
+static volatile gint server_ic_queued; /* Bound main-context PCM input queue. */
+static void server_codec_tx_pcm(rr_server_rig_t *radio, const void *pcm,
+                                size_t bytes, bool talkback);
 static GHashTable *server_ic_attempts; /* identity+revision -> last attempt usec */
 static guint server_ic_reconcile_source;
 static guint server_ic_retry_source;
@@ -212,24 +219,77 @@ static void server_ic_routes_clear(void) {
  * callback. Copy only the validated, current-generation ready connections
  * under a short lock, then fan out through explicit processor stdin frames.
  * A missing cable, failed worker, or incompatible rate is always silence. */
+/* Audio-source clocks must never write to a child pipe. Queue the captured
+ * mono buffer to the fwdsp manager's GLib context with bounded backlog,
+ * and revoke it immediately if graph publication changes the epoch. */
+typedef struct {
+   char worker[80];
+   gint epoch;
+   size_t bytes;
+   int16_t samples[960];
+} server_ic_pcm_feed_t;
+static gboolean server_ic_feed_idle(gpointer data) {
+   server_ic_pcm_feed_t *work=data;
+   if(!g_atomic_int_get(&server_audio_stopping) &&
+      work->epoch==g_atomic_int_get(&server_audio_route_epoch) &&
+      fwdsp_audio_native_processor_ready(work->worker))
+      (void)fwdsp_processor_write(work->worker,work->samples,work->bytes);
+   g_atomic_int_add(&server_ic_queued,-1);
+   return G_SOURCE_REMOVE;
+}
+static void server_ic_rx_pcm(const char *uuid,const int16_t *mono,size_t frames) {
+   if(!uuid || !mono || frames==0 || frames>960 ||
+      g_atomic_int_get(&server_audio_stopping)) return;
+   char id[128];
+   g_snprintf(id,sizeof(id),"%s.capture.lq",uuid);
+   char workers[RR_AUDIO_ROUTE_MAX_IC_LINKS][80];
+   unsigned count=0;
+   g_mutex_lock(&server_ic_route_lock);
+   for(unsigned i=0;i<server_ic_route_count;i++)
+      if(!strcmp(server_ic_routes[i].source,id) &&
+         !g_str_has_prefix(server_ic_routes[i].target,"native:"))
+         g_strlcpy(workers[count++],server_ic_routes[i].target,
+                   sizeof(workers[0]));
+   g_mutex_unlock(&server_ic_route_lock);
+   for(unsigned i=0;i<count;i++) {
+      if(g_atomic_int_get(&server_ic_queued)>=64) break;
+      server_ic_pcm_feed_t *work=g_new0(server_ic_pcm_feed_t,1);
+      g_strlcpy(work->worker,workers[i],sizeof(work->worker));
+      work->epoch=g_atomic_int_get(&server_audio_route_epoch);
+      work->bytes=frames*sizeof(int16_t);
+      memcpy(work->samples,mono,work->bytes);
+      g_atomic_int_inc(&server_ic_queued);
+      g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,server_ic_feed_idle,
+                      work,g_free);
+   }
+}
+/* fwdsp emits callbacks from its manager context, with borrowed PCM.
+ * Native network codec consumers are explicit 16 kHz mono S16LE sinks.
+ * Neither this adapter nor a published IC can assert RF PTT. */
 static void server_ic_output_forward(const char *name,const void *pcm,
                                      size_t bytes,void *unused) {
    (void)unused;
-   if(!name || !pcm || !bytes || (bytes&1)) return;
+   if(!name || !pcm || !bytes || (bytes&1) ||
+      g_atomic_int_get(&server_audio_stopping)) return;
    char source[80];
    if(g_snprintf(source,sizeof(source),"proc.%s",name)>=(int)sizeof(source))
       return;
-   char targets[RR_AUDIO_ROUTE_MAX_IC_LINKS][80];
+   server_ic_pcm_route_t targets[RR_AUDIO_ROUTE_MAX_IC_LINKS];
    unsigned count=0;
    g_mutex_lock(&server_ic_route_lock);
-   for(unsigned i=0;i<server_ic_route_count;i++) {
-      const server_ic_pcm_route_t *edge=&server_ic_routes[i];
-      if(!strcmp(edge->source,source))
-         g_strlcpy(targets[count++],edge->target,sizeof(targets[0]));
-   }
+   for(unsigned i=0;i<server_ic_route_count;i++)
+      if(!strcmp(server_ic_routes[i].source,source))
+         targets[count++]=server_ic_routes[i];
    g_mutex_unlock(&server_ic_route_lock);
-   for(unsigned i=0;i<count;i++)
-      (void)fwdsp_processor_write(targets[i],pcm,bytes);
+   for(unsigned i=0;i<count;i++) {
+      if(targets[i].rig_uuid[0]) {
+         rr_server_rig_t *radio=rig.rigs?
+            rr_rig_registry_find_uuid(rig.rigs,targets[i].rig_uuid):NULL;
+         if(radio) server_codec_tx_pcm(radio,pcm,bytes,false);
+      } else {
+         (void)fwdsp_processor_write(targets[i].target,pcm,bytes);
+      }
+   }
 }
 static void server_ic_routes_publish(const rr_audio_route_document_t *doc) {
    server_ic_pcm_route_t next[RR_AUDIO_ROUTE_MAX_IC_LINKS]={0};
@@ -241,14 +301,38 @@ static void server_ic_routes_publish(const rr_audio_route_document_t *doc) {
          g_hash_table_lookup(server_ic_workers,edge->source):NULL;
       const server_ic_running_t *dst=server_ic_workers?
          g_hash_table_lookup(server_ic_workers,edge->target):NULL;
-      /* Only ready, identical-clock GStreamer hosts may exchange mono
-       * S16LE frames. Native graph endpoints require separate host adapters
-       * and are intentionally NOT bound by this processor-to-processor path. */
-      if(!src || !dst || !src->ready || !dst->ready ||
-         !src->rate || src->rate!=dst->rate) continue;
-      rrserver_ic_processor_name(edge->source,next[count].source);
-      rrserver_ic_processor_name(edge->target,next[count].target);
-      count++;
+      if(src && src->ready && src->rate==16000 && !dst) {
+         /* Exact native target already passed shared-document validation. */
+         for(unsigned j=0;j<doc->rig_count;j++) {
+            char endpoint[128];
+            g_snprintf(endpoint,sizeof(endpoint),"%s.transport.pcm.in",
+                       doc->rigs[j].uuid);
+            if(strcmp(edge->target,endpoint)) continue;
+            rrserver_ic_processor_name(edge->source,next[count].source);
+            g_strlcpy(next[count].target,"native:network-codec",
+                      sizeof(next[count].target));
+            g_strlcpy(next[count].rig_uuid,doc->rigs[j].uuid,
+                      sizeof(next[count].rig_uuid));
+            count++;
+            break;
+         }
+      } else if(dst && dst->ready && dst->rate==16000 && !src) {
+         for(unsigned j=0;j<doc->rig_count;j++) {
+            char endpoint[128];
+            g_snprintf(endpoint,sizeof(endpoint),"%s.capture.lq",
+                       doc->rigs[j].uuid);
+            if(strcmp(edge->source,endpoint)) continue;
+            g_strlcpy(next[count].source,edge->source,sizeof(next[count].source));
+            rrserver_ic_processor_name(edge->target,next[count].target);
+            count++;
+            break;
+         }
+      } else if(src && dst && src->ready && dst->ready &&
+                src->rate && src->rate==dst->rate) {
+         rrserver_ic_processor_name(edge->source,next[count].source);
+         rrserver_ic_processor_name(edge->target,next[count].target);
+         count++;
+      }
    }
    g_mutex_lock(&server_ic_route_lock);
    if(count) memcpy(server_ic_routes,next,count*sizeof(next[0]));
