@@ -271,7 +271,11 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
    }
 
    // Must always send a command and username during auth
-   if (!cmd || (!user && !token)) {
+   if (!cmd || !*cmd || (!user && !token)) {
+      Log(LOG_WARN,"auth",
+          "Authentication message rejected: missing command or account/session identity");
+      ws_send_error(cptr,
+          "Authentication request is incomplete: command and account or session identity required.");
       return false;
    }
 
@@ -282,7 +286,7 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
    }
 
    if ((!strcasecmp(cmd, "login") || !strcasecmp(cmd, "pass") || !strcasecmp(cmd, "key-login") || !strcasecmp(cmd, "key-proof")) && !auth_tls_connection(cptr)) {
-      ws_kick_client(cptr, "Password login requires TLS");
+      ws_kick_client(cptr, "Authentication requires verified TLS. Check the certificate and trust settings.");
 
       return false;
    }
@@ -295,8 +299,9 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
 
    if (strcasecmp(cmd, "login") == 0 || strcasecmp(cmd, "key-login") == 0) {
       if (!user || !*user) {
-         Log(LOG_WARN, "auth", "Login request did not include a username");
-
+         Log(LOG_WARN,"auth","Authentication request rejected: empty username");
+         ws_kick_client(cptr,
+            "Login username is missing. Configure a username in this server profile.");
          return false;
       }
       char resp_buf[HTTP_WS_MAX_MSG + 1];
@@ -361,7 +366,8 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
             Log(LOG_AUDIT, "auth.users", "User session limit reached for %s: %d sessions exceeds max %d", cptr->user->name, cptr->user->sessions,
                 cptr->user->max_sessions);
             // Kick the client
-            ws_kick_client(cptr, "Too many sessions");
+            ws_kick_client(cptr,
+               "Account session limit reached. Disconnect another session, then retry.");
 
             return false;
          }
@@ -370,6 +376,13 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
       }
       auth_generate_nonce(cptr->nonce, sizeof(cptr->nonce));
       dict *auth_msg = dict_new();
+      if (!auth_msg) {
+         Log(LOG_CRIT,"auth",
+             "Cannot allocate authentication challenge for %s; server memory exhausted",
+             user);
+         ws_kick_client(cptr,"Server cannot allocate an authentication challenge; retry later.");
+         return false;
+      }
       dict_add(auth_msg, "msg.type", "auth");
       dict_add(auth_msg, "auth.cmd", "challenge");
       dict_add(auth_msg, "auth.method", !strcasecmp(cmd, "key-login") ? "ed25519-v1" : "tls-password-v1");
@@ -442,7 +455,7 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
          guchar *signature = g_base64_decode(signature_b64, &size);
          gchar *canonical = signature && size == 64 ? g_base64_encode(signature, size) : NULL;
          gchar *payload = g_strdup_printf("rustyrig-confirm-key-v1\n%s\n%s", cptr->user->name, token);
-         valid = canonical && !strcmp(canonical, signature_b64) && payload &&
+         valid = masterdb && canonical && !strcmp(canonical, signature_b64) && payload &&
                  db_user_key_verify(masterdb, cptr->user->name, key_id, payload, strlen(payload), signature);
          g_free(payload);
          g_free(canonical);
@@ -525,7 +538,7 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
 
       if (login_uid < 0 || login_uid >= HTTP_MAX_USERS) {
          Log(LOG_WARN, "auth", "Invalid uid for username |%s| from IP %s:%d", cptr->chatname, ip, port);
-         ws_kick_client(cptr, "Invalid login/passowrd");
+         ws_kick_client(cptr, "Invalid login/password");
 
          return false;
       }
@@ -710,7 +723,12 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
             ws_send_dict(NULL, cptr, capab_msg, WEBSOCKET_OP_TEXT);
             dict_free(capab_msg);
          } else {
-            Log(LOG_CRIT, "ws.media", ">> No codecs negotiated");
+            Log(LOG_CRIT,"ws.media",
+                "No audio codec capabilities could be advertised on login: "
+                "check server codecs.allowed and fwdsp codec configuration; chat remains available");
+            ws_send_error(cptr,
+                "Audio is unavailable: the server could not advertise codec capabilities. "
+                "Ask the administrator to check codecs.allowed and fwdsp pipelines.");
          }
          // Every authenticated session joins the site lobby; rig rooms are opt-in.
          ws_client_join_room(cptr, ws_site_room());
@@ -721,6 +739,11 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
          /////////////////////
          // XXX: We should move this out to it's own function like
          dict *talk_msg = dict_new();
+         if (!talk_msg) {
+            Log(LOG_CRIT,"auth",
+                "Cannot allocate room-join notification after login: user=%s",cptr->chatname);
+            return false;
+         }
          dict_add(talk_msg, "msg.type", "talk");
          dict_add_ulong(talk_msg, "msg.ts", now);
          dict_add(talk_msg, "talk.cmd", "join");
@@ -739,6 +762,11 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
          ws_send_users(NULL);
          dict_free(talk_msg);
          talk_msg = dict_new();
+         if (!talk_msg) {
+            Log(LOG_CRIT,"auth",
+                "Cannot allocate chat-replay request after login: user=%s",cptr->chatname);
+            return false;
+         }
          dict_add(talk_msg, "msg.type", "talk");
          dict_add_ulong(talk_msg, "msg.ts", now);
          dict_add(talk_msg, "talk.target", ws_site_room());

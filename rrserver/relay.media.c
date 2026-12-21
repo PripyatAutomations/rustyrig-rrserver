@@ -53,7 +53,7 @@ struct relay_media *rr_relay_media_map(rrconn_t *client, const char *uuid, bool 
          Log(LOG_WARN,"relay.media",
              "Cannot allocate media mapping for channel %s: relay map limit reached (%u/%u). "
              "Remove stale channel subscriptions or raise the relay limit.",
-             uuid,rr_relay_media_map_count,MAX_RELAY_MEDIA);
+             uuid,rr_relay_media_map_count,(unsigned)MAX_RELAY_MEDIA);
          last_limit_log_us=at;
       }
       return NULL;
