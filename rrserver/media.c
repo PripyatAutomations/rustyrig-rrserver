@@ -594,6 +594,7 @@ static unsigned server_audio_rate(rr_server_rig_t *radio);
 typedef struct {
    char rig_uuid[64], stream_id[48];
    unsigned source_channel, target_channel, gain_percent;
+   guint64 accepted_frames, rejected_frames; /* 15s physical RX diagnosis */
 } rr_graph_capture_lane_t;
 typedef struct {
    char name[256];
@@ -612,6 +613,8 @@ static guint graph_audio_timer;
 static gint64 graph_audio_last_tick_us, graph_audio_stats_start_us;
 static guint64 graph_audio_tick_count, graph_audio_late_ticks;
 static guint graph_audio_max_gap_ms;
+static guint64 graph_audio_work_total_us, graph_audio_slow_work;
+static guint graph_audio_max_work_us;
 void rrserver_media_host_audio_poll(void);
 static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *);
 static void server_audio_sync_rx_gains(rr_server_audio_host_t *);
@@ -751,10 +754,16 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
          mono[n] = (int16_t)CLAMP(sample * (gint)lane->gain_percent / 100, -32768, 32767);
       }
       server_audio_sync_rx_gains(host);
-      if (rr_audio_engine_push_pcm(host->rx_hq, lane->stream_id, mono, frames))
+      /* The graph edge is valid, but the executable mixer can still
+       * reject a missing/muted input. Retain diagnostics per explicit
+       * cable so the next 15s report names the actual rejecting stream. */
+      if (rr_audio_engine_push_pcm(host->rx_hq, lane->stream_id, mono, frames)) {
          capture->admitted_frames += frames;
-      else
+         lane->accepted_frames += frames;
+      } else {
          capture->rejected_frames += frames;
+         lane->rejected_frames += frames;
+      }
    }
    g_mutex_unlock(&server_audio_lock);
    const gint64 now_us = g_get_monotonic_time();
@@ -769,6 +778,45 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
           (unsigned long long)capture->admitted_frames,
           (unsigned long long)capture->rejected_frames,
           capture->rate, capture->channels);
+      /* Never invent a replacement source or resurrect a disconnected
+       * route. Report the actual graph stream, route, rate and health. */
+      g_mutex_lock(&server_audio_lock);
+      for (guint i = 0; i < capture->lanes->len; i++) {
+         rr_graph_capture_lane_t *lane = g_ptr_array_index(capture->lanes, i);
+         if (!lane->rejected_frames) {
+            lane->accepted_frames = 0;
+            continue;
+         }
+         rr_server_rig_t *radio = rr_rig_registry_find_uuid(rig.rigs, lane->rig_uuid);
+         rr_server_audio_host_t *host = radio && server_audio_hosts ?
+            g_hash_table_lookup(server_audio_hosts, radio) : NULL;
+         rr_audio_stream_status_t status = {0};
+         const bool stream_exists = host && host->rx_hq &&
+            rr_audio_engine_stream_status(host->rx_hq, lane->stream_id, &status);
+         const char *reason = !host ? "rig-host-missing" :
+            !host->rx_hq ? "hq-mixer-missing" :
+            !stream_exists ? "capture-stream-missing" :
+            status.route == 'M' ? "capture-route-disconnected" :
+            status.source.channels != 1 || status.source.sample_rate_hz != capture->rate ?
+               "capture-stream-format-mismatch" : "capture-queue-rejected";
+         Log(LOG_WARN, "audio.graph.capture",
+             "Capture %s lane=%s rig=%s source-ch=%u target-ch=%u "
+             "15s-admitted=%llu 15s-rejected=%llu "
+             "reason=%s registered=%s route=%c rate=%u mixer-rate=%u "
+             "queued-frames=%zu execution-bound=%s",
+             capture->name, lane->stream_id, lane->rig_uuid,
+             lane->source_channel, lane->target_channel,
+             (unsigned long long)lane->accepted_frames,
+             (unsigned long long)lane->rejected_frames,
+             reason, stream_exists ? "yes" : "no",
+             stream_exists ? status.route : '?',
+             stream_exists ? status.source.sample_rate_hz : 0,
+             stream_exists ? status.mixer_rate_hz : 0,
+             stream_exists ? status.queued_frames : 0,
+             host && host->execution_bound ? "yes" : "no");
+         lane->accepted_frames = lane->rejected_frames = 0;
+      }
+      g_mutex_unlock(&server_audio_lock);
       capture->stats_at_us = now_us;
       capture->pcm_buffers = capture->nonzero_buffers = 0;
       capture->admitted_frames = capture->rejected_frames = 0;
@@ -789,12 +837,18 @@ static gboolean graph_audio_tick(gpointer unused) {
    graph_audio_tick_count++;
    if (now_us - graph_audio_stats_start_us >= 30000000) {
       Log(graph_audio_late_ticks ? LOG_WARN : LOG_INFO, "audio.graph",
-          "Graph clock 30s: ticks=%llu late-over-30ms=%llu max-gap=%u ms target=20 ms",
+          "Graph clock 30s: ticks=%llu late-over-30ms=%llu max-gap=%u ms "
+          "work-total-ms=%llu work-max-us=%u work-over-20ms=%llu target=20 ms",
           (unsigned long long)graph_audio_tick_count,
-          (unsigned long long)graph_audio_late_ticks, graph_audio_max_gap_ms);
+          (unsigned long long)graph_audio_late_ticks, graph_audio_max_gap_ms,
+          (unsigned long long)(graph_audio_work_total_us / 1000),
+          graph_audio_max_work_us,
+          (unsigned long long)graph_audio_slow_work);
       graph_audio_stats_start_us = now_us;
       graph_audio_tick_count = graph_audio_late_ticks = 0;
       graph_audio_max_gap_ms = 0;
+      graph_audio_work_total_us = graph_audio_slow_work = 0;
+      graph_audio_max_work_us = 0;
    }
    /* One main-context clock services physical PCM queues and software
     * generators. Rig/CAT polling keeps its own, slower scheduler. */
@@ -809,6 +863,17 @@ static gboolean graph_audio_tick(gpointer unused) {
           rr_testgen_render(&card->generator, pcm, frames))
          graph_capture_pcm(pcm, frames, card);
       card->generator_next_us = now_us + 20000;
+   }
+   /* Quantify the actual work performed inside the 20ms source. When
+    * max-gap vastly exceeds work-max, the main context was starved
+    * elsewhere; when work-max exceeds 20ms, capture draining itself
+    * is holding up the core event loop. Neither case changes wiring. */
+   const gint64 work_us = g_get_monotonic_time() - now_us;
+   if (work_us > 0) {
+      graph_audio_work_total_us += (guint64)work_us;
+      graph_audio_max_work_us = MAX(graph_audio_max_work_us,
+                                   (guint)MIN(work_us, (gint64)G_MAXUINT));
+      if (work_us > 20000) graph_audio_slow_work++;
    }
    return G_SOURCE_CONTINUE;
 }
@@ -2276,6 +2341,8 @@ bool rrserver_media_audio_init(void) {
       graph_audio_last_tick_us = graph_audio_stats_start_us = 0;
       graph_audio_tick_count = graph_audio_late_ticks = 0;
       graph_audio_max_gap_ms = 0;
+      graph_audio_work_total_us = graph_audio_slow_work = 0;
+      graph_audio_max_work_us = 0;
       graph_audio_timer = g_timeout_add(20, graph_audio_tick, NULL);
    }
    Log(graph_audio_timer ? LOG_INFO : LOG_WARN, "audio.graph",
