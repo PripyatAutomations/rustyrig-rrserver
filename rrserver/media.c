@@ -1783,6 +1783,14 @@ static void server_audio_render_epoch(const int16_t *stereo, size_t frames, void
    const rr_audio_route_matrix_t *plan = &host->execution_matrix;
    const bool to_transport = rr_audio_route_matrix_connected(plan, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_TRANSPORT);
    const bool to_serial = rr_audio_route_matrix_connected(plan, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_AUX_PCM);
+   /* The RX mixer has its own public output socket. Feed only those IC
+    * inputs with an explicitly committed cable; scheduling to the manager
+    * context avoids blocking the 20 ms mixer callback on fwdsp IPC. */
+   if(host->execution_route.capture_to_rx) {
+      int16_t ic_mono[320];
+      for(size_t i=0;i<frames;i++) ic_mono[i]=stereo[i*2];
+      server_ic_rx_pcm(rr_server_rig_id(host->radio),ic_mono,frames);
+   }
    if (!to_transport && !to_serial) {
       return;
    }
