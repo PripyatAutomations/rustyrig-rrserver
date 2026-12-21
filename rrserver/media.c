@@ -237,16 +237,28 @@ typedef struct {
 } server_ic_pcm_feed_t;
 static gboolean server_ic_feed_idle(gpointer data) {
    server_ic_pcm_feed_t *work=data;
-   if(!g_atomic_int_get(&server_audio_stopping) &&
-      work->epoch==g_atomic_int_get(&server_audio_route_epoch) &&
-      fwdsp_audio_native_processor_ready(work->worker))
-      (void)fwdsp_processor_write(work->worker,work->samples,work->bytes);
+   const bool current=!g_atomic_int_get(&server_audio_stopping) &&
+      work->epoch==g_atomic_int_get(&server_audio_route_epoch);
+   if(current) {
+      const bool ready=fwdsp_audio_native_processor_ready(work->worker);
+      if(!ready || !fwdsp_processor_write(work->worker,work->samples,work->bytes)) {
+         static gint64 last_rejected_us;
+         const gint64 at=g_get_monotonic_time();
+         if(!last_rejected_us || at-last_rejected_us>=5*G_USEC_PER_SEC) {
+            Log(LOG_WARN,"ic.worker",
+                "Server IC PCM input dropped: worker=%s ready=%d bytes=%zu. "
+                "Inspect processor stderr, worker state and graph source wiring.",
+                work->worker,(int)ready,work->bytes);
+            last_rejected_us=at;
+         }
+      }
+   }
    g_atomic_int_add(&server_ic_queued,-1);
    return G_SOURCE_REMOVE;
 }
 static void server_ic_rx_pcm(const char *uuid,const int16_t *mono,size_t frames,unsigned rate) {
-   if(!uuid || !mono || frames==0 || frames>960 ||
-      g_atomic_int_get(&server_audio_stopping)) return;
+   if(!uuid || !mono || !frames || g_atomic_int_get(&server_audio_stopping))
+      return;
    char id[128];
    if(rate!=16000 && rate!=44100 && rate!=48000) return;
    g_snprintf(id,sizeof(id),"%s.%s",uuid,
@@ -261,16 +273,32 @@ static void server_ic_rx_pcm(const char *uuid,const int16_t *mono,size_t frames,
          g_strlcpy(workers[count++],server_ic_routes[i].target,
                    sizeof(workers[0]));
    g_mutex_unlock(&server_ic_route_lock);
+   /* Host devices and decoder taps may publish >20 ms at once. Split the
+    * exact samples into bounded worker frames rather than discarding them. */
    for(unsigned i=0;i<count;i++) {
-      if(g_atomic_int_get(&server_ic_queued)>=64) break;
-      server_ic_pcm_feed_t *work=g_new0(server_ic_pcm_feed_t,1);
-      g_strlcpy(work->worker,workers[i],sizeof(work->worker));
-      work->epoch=g_atomic_int_get(&server_audio_route_epoch);
-      work->bytes=frames*sizeof(int16_t);
-      memcpy(work->samples,mono,work->bytes);
-      g_atomic_int_inc(&server_ic_queued);
-      g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,server_ic_feed_idle,
-                      work,g_free);
+      for(size_t offset=0;offset<frames;offset+=960) {
+         if(g_atomic_int_get(&server_ic_queued)>=64) {
+            static gint64 last_overflow_us;
+            const gint64 at=g_get_monotonic_time();
+            if(!last_overflow_us || at-last_overflow_us>=5*G_USEC_PER_SEC) {
+               Log(LOG_WARN,"ic.worker",
+                   "Server IC input queue full (64 chunks): source=%s worker=%s "
+                   "rate=%u Hz; PCM dropped. Inspect worker latency and graph clock.",
+                   id,workers[i],rate);
+               last_overflow_us=at;
+            }
+            break;
+         }
+         const size_t n=MIN(frames-offset,(size_t)960);
+         server_ic_pcm_feed_t *work=g_new0(server_ic_pcm_feed_t,1);
+         g_strlcpy(work->worker,workers[i],sizeof(work->worker));
+         work->epoch=g_atomic_int_get(&server_audio_route_epoch);
+         work->bytes=n*sizeof(int16_t);
+         memcpy(work->samples,mono+offset,work->bytes);
+         g_atomic_int_inc(&server_ic_queued);
+         g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,server_ic_feed_idle,
+                         work,g_free);
+      }
    }
 }
 /* fwdsp emits callbacks from its manager context, with borrowed PCM.
