@@ -151,6 +151,24 @@ static void server_ic_plan_test(void) {
    assert(strstr(error,"feedback cycle"));
    g_free(cyclic);
    assert(rr_audio_route_document_ic_link_remove(doc,&reverse));
+   /* A real 16 kHz RX mixer → IC → network codec segment is allowed,
+    * but an arbitrary native socket or wrong-direction pin is rejected. */
+   const char *rig_uuid="00000000-0000-4000-8000-000000000345";
+   assert(rr_audio_route_document_ensure(doc,rig_uuid));
+   rr_audio_route_ic_link_t native_in={0},native_out={0};
+   g_snprintf(native_in.source,sizeof(native_in.source),"%s.mix.rx.lq",rig_uuid);
+   g_strlcpy(native_in.source_pin,"PCM OUT",sizeof(native_in.source_pin));
+   g_strlcpy(native_in.target,id_a,sizeof(native_in.target));
+   g_strlcpy(native_in.target_pin,"PCM_IN",sizeof(native_in.target_pin));
+   assert(rr_audio_route_document_ic_link_put(doc,&native_in,error,sizeof(error)));
+   g_strlcpy(native_out.source,id_b,sizeof(native_out.source));
+   g_strlcpy(native_out.source_pin,"PCM_OUT",sizeof(native_out.source_pin));
+   g_snprintf(native_out.target,sizeof(native_out.target),"%s.transport.pcm.in",rig_uuid);
+   g_strlcpy(native_out.target_pin,"PCM IN",sizeof(native_out.target_pin));
+   assert(rr_audio_route_document_ic_link_put(doc,&native_out,error,sizeof(error)));
+   rr_audio_route_ic_link_t fake=native_out;
+   g_strlcpy(fake.target,"unregistered.speaker",sizeof(fake.target));
+   assert(!rr_audio_route_document_ic_link_put(doc,&fake,error,sizeof(error)));
    error[0]=0;
    char *snapshot=rr_audio_route_document_format(doc);
    assert(snapshot && rrserver_audio_routing_document_validate(snapshot,error,sizeof(error)));
