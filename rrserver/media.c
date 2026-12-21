@@ -460,12 +460,19 @@ static gboolean server_ic_reconcile(gpointer unused) {
       if(keep && alive) {
          const gboolean ready=fwdsp_audio_native_processor_ready(worker_name);
          if(ready && !running->ready)
-            Log(LOG_INFO,"ic.worker","IC %s acknowledged PLAYING; pins disconnected",name);
+            Log(LOG_INFO,"ic.worker",
+                "IC worker READY: instance=%s process=%s rate=%u Hz; "
+                "reconciling saved typed graph cables (no automatic wiring)",
+                name,worker_name,running->rate);
          running->ready=ready;
          /* A PID is not a ready pipeline. Retire stuck startup attempts;
           * the existing per-revision retry backoff applies to replacements. */
          if(!ready && g_get_monotonic_time()-running->started_us>10*G_TIME_SPAN_SECOND) {
-            Log(LOG_WARN,"ic.worker","IC %s did not acknowledge PLAYING",name);
+            Log(LOG_WARN,"ic.worker",
+                "IC worker startup timed out: instance=%s process=%s "
+                "elapsed>10s; retiring unready process. "
+                "Check GStreamer initialization, missing elements and pipeline stderr.",
+                name,worker_name);
             alive=FALSE;
          }
       }
@@ -474,7 +481,11 @@ static gboolean server_ic_reconcile(gpointer unused) {
          rrserver_ic_processor_name(name,worker);
          (void)fwdsp_processor_stop(worker);
          g_hash_table_iter_remove(&it);
-         Log(LOG_INFO,"ic.worker","Retired IC processor %s",name);
+         Log(keep ? LOG_WARN : LOG_INFO,"ic.worker",
+             "IC worker retired: instance=%s process=%s reason=%s; "
+             "saved graph wiring %s",
+             name,worker,keep?"process stopped or not READY":"instance/revision removed",
+             keep?"will be retried after backoff":"is no longer active");
       }
    }
    for(size_t i=0;i<count;i++) {
@@ -525,8 +536,12 @@ static gboolean server_ic_reconcile(gpointer unused) {
              rate,host->instance_path,host->definition_id,
              (unsigned long long)host->definition_revision);
       } else {
-         Log(LOG_WARN,"ic.worker","Could not start GStreamer IC worker %s",
-             host->instance_path);
+         Log(LOG_WARN,"ic.worker",
+             "IC worker could not start: instance=%s definition=%s "
+             "revision=0x%llx PCM-rate=%u Hz; retry after 15s. "
+             "Check fwdsp child capacity, GStreamer plugin availability and pipeline stderr.",
+             host->instance_path,host->definition_id,
+             (unsigned long long)host->definition_revision,rate);
       }
       g_free(pipeline);
    }
@@ -2018,25 +2033,50 @@ static void server_ic_tx_hq_pcm(const char *uuid,const char *source,
    rr_server_rig_t *radio=rr_rig_registry_find_uuid(rig.rigs,uuid);
    if(!radio) return;
    const rr_pcm_stream_format_t format={rate,1,RR_PCM_S16LE};
+   const size_t frames=bytes/sizeof(int16_t);
+   size_t queued=0;
+   const char *reason="no host PCM mixer";
+   unsigned device_rate=0;
    g_mutex_lock(&server_audio_lock);
    rr_server_audio_host_t *host=server_audio_host_get_locked(radio);
-   if(host && host->execution_bound && host->execution_route.playback_to_device &&
-      host->tx_hq && host->hq_rate==rate &&
-      server_audio_stream_format_ready(host->tx_hq,source,&format)) {
-      rr_audio_stream_status_t state={0};
-      if(rr_audio_engine_stream_status(host->tx_hq,source,&state) &&
-         (state.route=='S' || rr_audio_engine_route(host->tx_hq,source,'S'))) {
-         const int16_t *samples=pcm;
-         const size_t frames=bytes/sizeof(int16_t);
-         for(size_t offset=0;offset<frames;) {
-            const size_t chunk=MIN((size_t)960,frames-offset);
-            (void)rr_audio_engine_push_pcm(host->tx_hq,source,
-                                           samples+offset,chunk);
-            offset+=chunk;
-         }
+   if(host) {
+      device_rate=host->hq_rate;
+      reason=!host->execution_bound?"graph generation not bound":
+             !host->execution_route.playback_to_device?"playback device cable disconnected":
+             !host->tx_hq?"playback mixer not running":
+             host->hq_rate!=rate?"IC rate differs from physical playback clock":
+             "IC PCM stream format not accepted";
+      if(host->execution_bound && host->execution_route.playback_to_device &&
+         host->tx_hq && host->hq_rate==rate &&
+         server_audio_stream_format_ready(host->tx_hq,source,&format)) {
+         rr_audio_stream_status_t state={0};
+         if(rr_audio_engine_stream_status(host->tx_hq,source,&state) &&
+            (state.route=='S' || rr_audio_engine_route(host->tx_hq,source,'S'))) {
+            reason="mixer input rejected PCM buffer";
+            const int16_t *samples=pcm;
+            for(size_t offset=0;offset<frames;) {
+               const size_t chunk=MIN((size_t)960,frames-offset);
+               if(!rr_audio_engine_push_pcm(host->tx_hq,source,samples+offset,chunk))
+                  break;
+               offset+=chunk;
+               queued+=chunk;
+            }
+         } else reason="IC source route not active in playback mixer";
       }
    }
    g_mutex_unlock(&server_audio_lock);
+   if(queued<frames) {
+      static gint64 last_warn_us;
+      const gint64 at=g_get_monotonic_time();
+      if(!last_warn_us || at-last_warn_us>=5*G_USEC_PER_SEC) {
+         last_warn_us=at;
+         Log(LOG_WARN,"ic.worker",
+             "IC-to-TX playback incomplete: rig-uuid=%s source=%s "
+             "rate=%u Hz device-rate=%u Hz frames=%zu queued=%zu "
+             "reason=%s; check explicit IC/mixer/device cables and clock agreement.",
+             uuid,source,rate,device_rate,frames,queued,reason);
+      }
+   }
 }
 void rrserver_media_audio_script_source(const char *id, const char *rig_alias, const int16_t *pcm, size_t frames, unsigned rate) {
    if (!id || !g_str_has_prefix(id, "rrs.") || !rig_alias || !*rig_alias || !pcm || !frames || frames > 960 ||
@@ -2275,7 +2315,18 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
       if (pcm[i]) { nonzero = true; break; }
    rig_tx_pcm_buffers[slot]++;
    if (nonzero) rig_tx_pcm_nonzero_buffers[slot]++;
-   const bool report = !rig_tx_pcm_seen[slot] || now < rig_tx_pcm_seen[slot] ||
+   const bool first_pcm = !rig_tx_pcm_seen[slot];
+   if(first_pcm) {
+      rig_tx_pcm_seen[slot]=now;
+      Log(LOG_INFO,"media.talker",
+          "First decoded room TX PCM: rig=%s channel=%s codec=%s "
+          "rate=%u Hz channels=%u bytes=%zu; waiting for graph mixer "
+          "and physical playback acceptance counters",
+          rr_rig_registry_alias(rig.rigs,radio),channel->uuid,
+          channel->codec,pcm_format.pcm_rate_hz,pcm_format.pcm_channels,len);
+   }
+   /* Do not call the very first buffer a complete 10-second sample. */
+   const bool report = now < rig_tx_pcm_seen[slot] ||
                        now - rig_tx_pcm_seen[slot] >= 10;
    bool sent = false;
    const char *sink_state = play ? "no-host" : "unwired";
@@ -2330,8 +2381,15 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
                              !physical_sink ? "NO_OUTPUT_DEVICE" :
                              speaker_failed ? "DEVICE_FAILED" :
                              speaker_ready ? "ready" : "opening";
-      Log(active && mixed && speaker_ready ? LOG_INFO : LOG_WARN, "media.talker",
-          "Rig %s: channel=%s codec=%s talker 10s PCM buffers=%llu nonzero=%llu mixer-queued=%llu, latest-mixer=%s (%s), playback=%s, physical-sink=%s, rate=%u, channels=%u, serial=%s",
+      const bool any_destination=play || serial || codec;
+      const bool problem=!active || !any_destination ||
+         (play && (!mixed || !speaker_ready || speaker_failed));
+      Log(problem ? LOG_WARN : LOG_INFO,"media.talker",
+          "TX decoder 10s sample: rig=%s channel=%s codec=%s "
+          "decoded-buffers=%llu nonzero-buffers=%llu "
+          "playback-mixer-queued=%llu latest-mixer=%s (%s) "
+          "graph playback=%s physical-sink=%s serial=%s network=%s "
+          "PCM=%u Hz/%u channel(s); status=%s",
           rr_rig_registry_alias(rig.rigs, radio),
           channel->uuid,channel->codec[0]?channel->codec:"-",
           (unsigned long long)total, (unsigned long long)active,
@@ -2339,7 +2397,12 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
           sent ? "queued" : "not-queued", sink_state,
           play ? "wired" : "disconnected", physical,
           pcm_format.pcm_rate_hz, pcm_format.pcm_channels,
-          serial ? "wired" : "disconnected");
+          serial ? "wired" : "disconnected",
+          codec ? "wired" : "disconnected",
+          !any_destination?"NO_GRAPH_SINK":
+          !active?"DECODED_PCM_SILENT":
+          play && !mixed?"PLAYBACK_MIXER_NOT_QUEUED":
+          play && !speaker_ready?"OUTPUT_DEVICE_NOT_READY":"OK");
       rig_tx_pcm_buffers[slot] = 0;
       rig_tx_pcm_nonzero_buffers[slot] = 0;
       rig_tx_pcm_mixer_buffers[slot] = 0;
@@ -3305,6 +3368,32 @@ static void rrserver_media_talker_frame(const char *event, const void *payload, 
    if (!channel || !channel->codec[0] || !media_client_in_channel_room(cptr, channel)) {
       return;
    }
+   /* The packet header is not authority to change a subscribed decoder.
+    * A stale packet from a previous codec generation must never be fed
+    * to the channel's current GStreamer decoder. */
+   if(memcmp(frame.hdr.codec,channel->codec,4)) {
+      static gint64 last_codec_mismatch_us;
+      static unsigned mismatches;
+      mismatches++;
+      const gint64 at=g_get_monotonic_time();
+      if(!last_codec_mismatch_us ||
+         at-last_codec_mismatch_us>=5*G_USEC_PER_SEC) {
+         char got[5]={0};
+         memcpy(got,frame.hdr.codec,4);
+         for(unsigned i=0;i<4;i++)
+            if(!g_ascii_isalnum(got[i])) got[i]='?';
+         Log(LOG_WARN,"media.decoder",
+             "Incoming TX packet codec mismatch: user=%s channel=%s "
+             "expected=%s received=%s stream=%u seq=%u dropped=%u "
+             "(all channels since last report); refresh room codec "
+             "subscription; packet not decoded",
+             cptr->chatname,channel->uuid,channel->codec,got,
+             frame.hdr.stream,frame.hdr.seq,mismatches);
+         mismatches=0;
+         last_codec_mismatch_us=at;
+      }
+      return;
+   }
 
    if (rig.ptt_rig && strcmp(channel->rig_uuid, rr_server_rig_id(rig.ptt_rig))) {
       return;
@@ -3323,9 +3412,27 @@ static void rrserver_media_talker_frame(const char *event, const void *payload, 
    }
 
    if (!fwdsp_write_audio_samples(channel->codec, channel->uuid, frame.data, frame.len, discontinuity)) {
-      char description[512];
-      Log(LOG_WARN, "media.decoder", "Unable to decode incoming TX audio for %s on channel %s", cptr->chatname,
-          media_chan_description(channel, cfg_get("station.name"), description, sizeof(description)));
+      static gint64 last_decoder_failure_us;
+      static unsigned rejected_packets;
+      rejected_packets++;
+      const gint64 at=g_get_monotonic_time();
+      if(!last_decoder_failure_us ||
+         at-last_decoder_failure_us>=5*G_USEC_PER_SEC) {
+         char description[512];
+         Log(LOG_WARN,"media.decoder",
+             "TX decoder input failed: user=%s codec=%s stream=%u "
+             "seq=%u encoded-bytes=%u discontinuity=%d "
+             "failed-packets=%u (all channels since last report) "
+             "channel=%s; check decoder worker, codec headers and "
+             "media subscription. No decoded PCM confirmed.",
+             cptr->chatname,channel->codec,frame.hdr.stream,
+             frame.hdr.seq,frame.len,discontinuity,
+             rejected_packets,
+             media_chan_description(channel,cfg_get("station.name"),
+                                    description,sizeof(description)));
+         rejected_packets=0;
+         last_decoder_failure_us=at;
+      }
    } else if (channel->subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
               channel->direction == RR_BINFRAME_DIR_TX) {
       server_audio_tx_received_count(channel->rig_uuid);
