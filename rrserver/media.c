@@ -197,6 +197,8 @@ static void server_codec_tx_pcm(rr_server_rig_t *radio, const void *pcm,
 static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
                                  size_t len, bool talkback,
                                  unsigned rate, unsigned channels);
+static void server_ic_tx_hq_pcm(const char *uuid,const char *source,
+                               const void *pcm,size_t bytes,unsigned rate);
 static GHashTable *server_ic_attempts; /* identity+revision -> last attempt usec */
 static guint server_ic_reconcile_source;
 static guint server_ic_retry_source;
@@ -294,11 +296,16 @@ static void server_ic_output_forward(const char *name,const void *pcm,
    g_mutex_unlock(&server_ic_route_lock);
    for(unsigned i=0;i<count;i++) {
       if(targets[i].rig_uuid[0]) {
-         rr_server_rig_t *radio=rig.rigs?
-            rr_rig_registry_find_uuid(rig.rigs,targets[i].rig_uuid):NULL;
-         if(radio && (targets[i].rate==16000 ||
-                      targets[i].rate==44100 || targets[i].rate==48000))
-            media_feed_rx_format(radio,pcm,bytes,false,targets[i].rate,1);
+         if(!strcmp(targets[i].target,"native:tx-hq")) {
+            server_ic_tx_hq_pcm(targets[i].rig_uuid,source,
+                                pcm,bytes,targets[i].rate);
+         } else {
+            rr_server_rig_t *radio=rig.rigs?
+               rr_rig_registry_find_uuid(rig.rigs,targets[i].rig_uuid):NULL;
+            if(radio && (targets[i].rate==16000 ||
+                         targets[i].rate==44100 || targets[i].rate==48000))
+               media_feed_rx_format(radio,pcm,bytes,false,targets[i].rate,1);
+         }
       } else {
          (void)fwdsp_processor_write(targets[i].target,pcm,bytes);
       }
@@ -319,13 +326,21 @@ static void server_ic_routes_publish(const rr_audio_route_document_t *doc) {
          for(unsigned j=0;j<doc->rig_count;j++) {
             char endpoint[128];
             const gboolean hq=src->rate==44100 || src->rate==48000;
+            const char *destination=NULL;
+            g_snprintf(endpoint,sizeof(endpoint),"%s.mix.tx.hq",
+                       doc->rigs[j].uuid);
+            if(hq && !strcmp(edge->target,endpoint) &&
+               !strcmp(edge->target_pin,"PCM IN"))
+               destination="native:tx-hq";
             g_snprintf(endpoint,sizeof(endpoint),"%s.%s",
                        doc->rigs[j].uuid,
                        hq?"transport.pcm.in.hq":"transport.pcm.in");
-            if(strcmp(edge->target,endpoint) ||
-               (src->rate!=16000 && !hq)) continue;
+            if(!destination && !strcmp(edge->target,endpoint) &&
+               !strcmp(edge->target_pin,"PCM IN"))
+               destination="native:network-codec";
+            if(!destination) continue;
             rrserver_ic_processor_name(edge->source,next[count].source);
-            g_strlcpy(next[count].target,"native:network-codec",
+            g_strlcpy(next[count].target,destination,
                       sizeof(next[count].target));
             g_strlcpy(next[count].rig_uuid,doc->rigs[j].uuid,
                       sizeof(next[count].rig_uuid));
@@ -1953,6 +1968,37 @@ static bool server_audio_stream_format_ready(rr_audio_engine_t *engine,
  * an explicit per-rig, non-inherited, administrator-saved cable. Each actual
  * mixer owns its producer-side SRC, so high-rate files are not first forced
  * through 16 kHz if the selected destination is HQ playback. */
+/* IC native TX playback adapter. This is an ordinary graph-owned HQ
+ * PCM consumer; no modem/codec/PTT authority is inferred from the IC.
+ * The second physical playback cable is independently required. */
+static void server_ic_tx_hq_pcm(const char *uuid,const char *source,
+                               const void *pcm,size_t bytes,unsigned rate) {
+   if(!uuid || !source || !pcm || (bytes&1) || !bytes ||
+      (rate!=44100 && rate!=48000) || !rig.rigs ||
+      g_atomic_int_get(&server_audio_stopping)) return;
+   rr_server_rig_t *radio=rr_rig_registry_find_uuid(rig.rigs,uuid);
+   if(!radio) return;
+   const rr_pcm_stream_format_t format={rate,1,RR_PCM_S16LE};
+   g_mutex_lock(&server_audio_lock);
+   rr_server_audio_host_t *host=server_audio_host_get_locked(radio);
+   if(host && host->execution_bound && host->execution_route.playback_to_device &&
+      host->tx_hq && host->hq_rate==rate &&
+      server_audio_stream_format_ready(host->tx_hq,source,&format)) {
+      rr_audio_stream_status_t state={0};
+      if(rr_audio_engine_stream_status(host->tx_hq,source,&state) &&
+         (state.route=='S' || rr_audio_engine_route(host->tx_hq,source,'S'))) {
+         const int16_t *samples=pcm;
+         const size_t frames=bytes/sizeof(int16_t);
+         for(size_t offset=0;offset<frames;) {
+            const size_t chunk=MIN((size_t)960,frames-offset);
+            (void)rr_audio_engine_push_pcm(host->tx_hq,source,
+                                           samples+offset,chunk);
+            offset+=chunk;
+         }
+      }
+   }
+   g_mutex_unlock(&server_audio_lock);
+}
 void rrserver_media_audio_script_source(const char *id, const char *rig_alias, const int16_t *pcm, size_t frames, unsigned rate) {
    if (!id || !g_str_has_prefix(id, "rrs.") || !rig_alias || !*rig_alias || !pcm || !frames || frames > 960 ||
        (rate != 16000 && rate != 44100 && rate != 48000) || frames != rate / 50 || !rig.rigs || g_atomic_int_get(&server_audio_stopping)) {
