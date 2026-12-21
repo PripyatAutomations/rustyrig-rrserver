@@ -120,6 +120,10 @@ static void server_ic_plan_test(void) {
    assert(catalog && definition);
    assert(rr_compound_graph_set_page_type(definition,RR_COMPOUND_PAGE_GSTREAMER));
    assert(rr_compound_graph_add_native(definition,"gain","volume","gst"));
+   assert(rr_compound_graph_add_port(definition,"gain","sink",3,16000,false,false));
+   assert(rr_compound_graph_add_port(definition,"gain","src",3,16000,true,false));
+   assert(rr_compound_graph_expose(definition,catalog,"PCM_IN",false,"gain","sink"));
+   assert(rr_compound_graph_expose(definition,catalog,"PCM_OUT",true,"gain","src"));
    assert(rr_compound_catalog_publish(catalog,"user.fx.gain",1,definition,
       error,sizeof(error)));
    char *encoded=rr_compound_catalog_format(catalog);
@@ -130,6 +134,24 @@ static void server_ic_plan_test(void) {
    assert(rr_audio_route_compound_instance_add(doc,"user.fx.gain",1,
       300,100,id_b,sizeof(id_b),error,sizeof(error)));
    assert(strcmp(id_a,id_b));
+   rr_audio_route_ic_link_t forward={0},reverse={0};
+   g_strlcpy(forward.source,id_a,sizeof(forward.source));
+   g_strlcpy(forward.source_pin,"PCM_OUT",sizeof(forward.source_pin));
+   g_strlcpy(forward.target,id_b,sizeof(forward.target));
+   g_strlcpy(forward.target_pin,"PCM_IN",sizeof(forward.target_pin));
+   assert(rr_audio_route_document_ic_link_put(doc,&forward,error,sizeof(error)));
+   g_strlcpy(reverse.source,id_b,sizeof(reverse.source));
+   g_strlcpy(reverse.source_pin,"PCM_OUT",sizeof(reverse.source_pin));
+   g_strlcpy(reverse.target,id_a,sizeof(reverse.target));
+   g_strlcpy(reverse.target_pin,"PCM_IN",sizeof(reverse.target_pin));
+   assert(rr_audio_route_document_ic_link_put(doc,&reverse,error,sizeof(error)));
+   char *cyclic=rr_audio_route_document_format(doc);
+   assert(cyclic);
+   assert(!rrserver_audio_routing_document_validate(cyclic,error,sizeof(error)));
+   assert(strstr(error,"feedback cycle"));
+   g_free(cyclic);
+   assert(rr_audio_route_document_ic_link_remove(doc,&reverse));
+   error[0]=0;
    char *snapshot=rr_audio_route_document_format(doc);
    assert(snapshot && rrserver_audio_routing_document_validate(snapshot,error,sizeof(error)));
    assert(rrserver_audio_routing_apply(snapshot));
