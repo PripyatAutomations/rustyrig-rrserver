@@ -150,7 +150,7 @@ static gboolean server_ic_reconcile(gpointer unused);
 static void server_ic_schedule(void);
 static void server_ic_shutdown(void);
 static void server_ic_routes_clear(void);
-static void server_ic_rx_pcm(const char *rig_uuid,const int16_t *mono,size_t frames);
+static void server_ic_rx_pcm(const char *rig_uuid,const int16_t *mono,size_t frames,unsigned rate);
 static volatile gint server_audio_route_epoch;
 static void server_audio_rebind_hosts_locked(gint generation);
 void rrserver_media_audio_route_epoch_begin(void) {
@@ -185,6 +185,7 @@ static GHashTable *server_ic_workers; /* owned name -> definition/revision */
 typedef struct {
    char source[128], target[128];
    char rig_uuid[64]; /* Only for an explicit native destination. */
+   unsigned rate;
 } server_ic_pcm_route_t;
 static server_ic_pcm_route_t server_ic_routes[RR_AUDIO_ROUTE_MAX_IC_LINKS];
 static unsigned server_ic_route_count;
@@ -192,6 +193,9 @@ static GMutex server_ic_route_lock;
 static volatile gint server_ic_queued; /* Bound main-context PCM input queue. */
 static void server_codec_tx_pcm(rr_server_rig_t *radio, const void *pcm,
                                 size_t bytes, bool talkback);
+static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
+                                 size_t len, bool talkback,
+                                 unsigned rate, unsigned channels);
 static GHashTable *server_ic_attempts; /* identity+revision -> last attempt usec */
 static guint server_ic_reconcile_source;
 static guint server_ic_retry_source;
@@ -237,16 +241,19 @@ static gboolean server_ic_feed_idle(gpointer data) {
    g_atomic_int_add(&server_ic_queued,-1);
    return G_SOURCE_REMOVE;
 }
-static void server_ic_rx_pcm(const char *uuid,const int16_t *mono,size_t frames) {
+static void server_ic_rx_pcm(const char *uuid,const int16_t *mono,size_t frames,unsigned rate) {
    if(!uuid || !mono || frames==0 || frames>960 ||
       g_atomic_int_get(&server_audio_stopping)) return;
    char id[128];
-   g_snprintf(id,sizeof(id),"%s.mix.rx.lq",uuid);
+   if(rate!=16000 && rate!=44100 && rate!=48000) return;
+   g_snprintf(id,sizeof(id),"%s.%s",uuid,
+              rate==16000?"mix.rx.lq":"mix.rx.hq");
    char workers[RR_AUDIO_ROUTE_MAX_IC_LINKS][80];
    unsigned count=0;
    g_mutex_lock(&server_ic_route_lock);
    for(unsigned i=0;i<server_ic_route_count;i++)
       if(!strcmp(server_ic_routes[i].source,id) &&
+         server_ic_routes[i].rate==rate &&
          !g_str_has_prefix(server_ic_routes[i].target,"native:"))
          g_strlcpy(workers[count++],server_ic_routes[i].target,
                    sizeof(workers[0]));
@@ -285,7 +292,9 @@ static void server_ic_output_forward(const char *name,const void *pcm,
       if(targets[i].rig_uuid[0]) {
          rr_server_rig_t *radio=rig.rigs?
             rr_rig_registry_find_uuid(rig.rigs,targets[i].rig_uuid):NULL;
-         if(radio) server_codec_tx_pcm(radio,pcm,bytes,false);
+         if(radio && (targets[i].rate==16000 ||
+                      targets[i].rate==44100 || targets[i].rate==48000))
+            media_feed_rx_format(radio,pcm,bytes,false,targets[i].rate,1);
       } else {
          (void)fwdsp_processor_write(targets[i].target,pcm,bytes);
       }
@@ -301,29 +310,35 @@ static void server_ic_routes_publish(const rr_audio_route_document_t *doc) {
          g_hash_table_lookup(server_ic_workers,edge->source):NULL;
       const server_ic_running_t *dst=server_ic_workers?
          g_hash_table_lookup(server_ic_workers,edge->target):NULL;
-      if(src && src->ready && src->rate==16000 && !dst) {
-         /* Exact native target already passed shared-document validation. */
+      if(src && src->ready && !dst) {
          for(unsigned j=0;j<doc->rig_count;j++) {
             char endpoint[128];
-            g_snprintf(endpoint,sizeof(endpoint),"%s.transport.pcm.in",
-                       doc->rigs[j].uuid);
-            if(strcmp(edge->target,endpoint)) continue;
+            const gboolean hq=src->rate==44100 || src->rate==48000;
+            g_snprintf(endpoint,sizeof(endpoint),"%s.%s",
+                       doc->rigs[j].uuid,
+                       hq?"transport.pcm.in.hq":"transport.pcm.in");
+            if(strcmp(edge->target,endpoint) ||
+               (src->rate!=16000 && !hq)) continue;
             rrserver_ic_processor_name(edge->source,next[count].source);
             g_strlcpy(next[count].target,"native:network-codec",
                       sizeof(next[count].target));
             g_strlcpy(next[count].rig_uuid,doc->rigs[j].uuid,
                       sizeof(next[count].rig_uuid));
+            next[count].rate=src->rate;
             count++;
             break;
          }
-      } else if(dst && dst->ready && dst->rate==16000 && !src) {
+      } else if(dst && dst->ready && !src) {
          for(unsigned j=0;j<doc->rig_count;j++) {
             char endpoint[128];
-            g_snprintf(endpoint,sizeof(endpoint),"%s.mix.rx.lq",
-                       doc->rigs[j].uuid);
-            if(strcmp(edge->source,endpoint)) continue;
+            const gboolean hq=dst->rate==44100 || dst->rate==48000;
+            g_snprintf(endpoint,sizeof(endpoint),"%s.%s",doc->rigs[j].uuid,
+                       hq?"mix.rx.hq":"mix.rx.lq");
+            if(strcmp(edge->source,endpoint) ||
+               (dst->rate!=16000 && !hq)) continue;
             g_strlcpy(next[count].source,edge->source,sizeof(next[count].source));
             rrserver_ic_processor_name(edge->target,next[count].target);
+            next[count].rate=dst->rate;
             count++;
             break;
          }
@@ -331,6 +346,7 @@ static void server_ic_routes_publish(const rr_audio_route_document_t *doc) {
                 src->rate && src->rate==dst->rate) {
          rrserver_ic_processor_name(edge->source,next[count].source);
          rrserver_ic_processor_name(edge->target,next[count].target);
+         next[count].rate=src->rate;
          count++;
       }
    }
@@ -1789,7 +1805,7 @@ static void server_audio_render_epoch(const int16_t *stereo, size_t frames, void
    if(host->execution_route.capture_to_rx) {
       int16_t ic_mono[320];
       for(size_t i=0;i<frames;i++) ic_mono[i]=stereo[i*2];
-      server_ic_rx_pcm(rr_server_rig_id(host->radio),ic_mono,frames);
+      server_ic_rx_pcm(rr_server_rig_id(host->radio),ic_mono,frames,16000);
    }
    if (!to_transport && !to_serial) {
       return;
@@ -1846,6 +1862,7 @@ static void server_audio_rx_hq_output_epoch(const int16_t *stereo, size_t frames
       rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(host->radio), RR_AUDIO_TONE_RX_HQ,
          host->hq_rate, mono, frames, 1, g_get_monotonic_time());
    }
+   server_ic_rx_pcm(rr_server_rig_id(host->radio),mono,frames,host->hq_rate);
    rr_audio_engine_push_pcm(host->engine, "rig.rx.hq", mono, frames);
    /* High-rate modem inputs (APRS9600 or multimon-ng) consume genuine
     * hardware-rate samples before the 16k decimator, never invented HQ. */
