@@ -722,7 +722,10 @@ static void ws_audio_delivery_sample(const struct rr_mediachan *cp, int result, 
    if (!d->uuid[0]) g_strlcpy(d->uuid, cp->uuid, sizeof(d->uuid));
    if (result == -2) d->produced++;
    if (result >= 0 || result == -1) d->eligible++;
-   if (result == 1) { d->sent++; d->bytes += bytes; }
+   if (result == 1) {
+      d->sent++;
+      d->bytes += bytes;
+   }
    else if (result == 0) d->failed_send++;
    else if (result == -1) d->blocked_queue++;
    guint64 now = mono_us();

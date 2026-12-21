@@ -84,7 +84,10 @@ static rrs_value_t *rrserver_script_graph(rrs_vm_t *vm,int argc,
    rrs_value_t *out=NULL;
    if(op==1 || op==2 || op==4 || op==5) {
       out=rrs_array();
-      if(!out){g_free(g);return NULL;}
+      if (!out) {
+         g_free(g);
+         return NULL;
+      }
       if(op==1 || op==2) {
          unsigned count=op==1?g->node_count:g->link_count;
          for(unsigned i=0;i<count;i++) {

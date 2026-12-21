@@ -162,7 +162,10 @@ unsigned rrserver_relay_roomvoice_mapping(rrconn_t *client, const char *owner,
    rr_relay_roomvoice_t *existing = NULL;
    for (rr_relay_roomvoice_t *p = roomvoice_maps; p; p = p->next)
       if (p->client == client && !strcmp(p->owner, owner) &&
-          !strcasecmp(p->room, room)) { existing = p; break; }
+          !strcasecmp(p->room, room)) {
+             existing = p;
+             break;
+          }
    if (existing && existing->owner_stream == owner_stream &&
        !strcmp(existing->token, client->token)) return existing->stream;
    unsigned allocated = 0;
@@ -178,7 +181,10 @@ unsigned rrserver_relay_roomvoice_mapping(rrconn_t *client, const char *owner,
          }
       for (struct relay_media *m = rr_relay_media_maps; m && !in_use; m = m->next)
          if (m->client == client && m->stream == candidate) in_use = true;
-      if (!in_use) { allocated = candidate; break; }
+      if (!in_use) {
+         allocated = candidate;
+         break;
+      }
    }
    if (!allocated) {
       Log(LOG_WARN, "roomvoice.mesh",
@@ -223,7 +229,10 @@ bool rrserver_relay_roomvoice_translate_reply(rrconn_t *client,
    for (rr_relay_roomvoice_t *p = roomvoice_maps; p; p = p->next)
       if (p->client == client && !strcmp(p->owner, owner) &&
           !strcasecmp(p->room, room) &&
-          !strcmp(p->token, client->token)) { entry = p; break; }
+          !strcmp(p->token, client->token)) {
+             entry = p;
+             break;
+          }
    if (!entry || !client->authenticated || !ws_client_in_room(client, room))
       return false;
    const char *encoded = dict_get(reply, "roomvoice.data", "");
@@ -244,7 +253,10 @@ bool rrserver_relay_roomvoice_translate_reply(rrconn_t *client,
                f.hdr.codec, f.hdr.direction, f.hdr.vfo, f.hdr.rig,
                entry->stream, f.hdr.seq, f.hdr.ts, f.data, f.len) : -1;
    g_free(raw);
-   if (length <= 0 || !translated) { free(translated); return false; }
+   if (length <= 0 || !translated) {
+      free(translated);
+      return false;
+   }
    char *result = g_base64_encode(translated, (gsize)length);
    free(translated);
    if (!result) return false;
@@ -298,7 +310,10 @@ bool rrserver_relay_roomvoice_incoming(rrconn_t *client,
                original.hdr.codec, original.hdr.direction, original.hdr.vfo,
                original.hdr.rig, entry->owner_stream, original.hdr.seq,
                original.hdr.ts, original.data, original.len);
-      if (converted <= 0 || !translated) { free(translated); return true; }
+      if (converted <= 0 || !translated) {
+         free(translated);
+         return true;
+      }
       char *encoded = g_base64_encode(translated, (gsize)converted);
       free(translated);
       dict *message = dict_new();

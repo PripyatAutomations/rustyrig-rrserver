@@ -868,7 +868,10 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
    capture->pcm_buffers++;
    gboolean nonzero = FALSE;
    for (size_t i = 0; i < frames * capture->channels; i++)
-      if (pcm[i]) { nonzero = TRUE; break; }
+      if (pcm[i]) {
+         nonzero = TRUE;
+         break;
+      }
    if (nonzero) capture->nonzero_buffers++;
    /* One bounded scratch lane on the core stack. No per-tick heap
     * allocation even when multiple rigs share the same capture card. */
@@ -1270,7 +1273,10 @@ static gpointer graph_sink_clock(gpointer data) {
       bool nonzero_output = false;
       if (mixed && ready_lanes)
          for (size_t k = 0; k < samples; k++)
-            if (output[k]) { nonzero_output = true; break; }
+            if (output[k]) {
+               nonzero_output = true;
+               break;
+            }
       const bool device_ready = sink->native &&
          rr_audio_host_endpoint_ready(sink->native);
       const bool submitted = mixed && sink->native &&
@@ -2323,7 +2329,10 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
    bool nonzero = false;
    const int16_t *pcm = samples;
    for (size_t i = 0; i < len / sizeof(*pcm); i++)
-      if (pcm[i]) { nonzero = true; break; }
+      if (pcm[i]) {
+         nonzero = true;
+         break;
+      }
    rig_tx_pcm_buffers[slot]++;
    if (nonzero) rig_tx_pcm_nonzero_buffers[slot]++;
    const bool first_pcm = !rig_tx_pcm_seen[slot];
@@ -2523,7 +2532,10 @@ bool rrserver_media_audio_start_rig(rr_server_rig_t *radio) {
             rr_server_audio_host_t *host=server_audio_host_get_locked(radio);
             const rr_pcm_stream_format_t fmt={.sample_rate_hz=card->rate,.channels=1,.format=RR_PCM_S16LE};
             if (!host || !host->rx_hq || !server_audio_stream_format_ready(host->rx_hq,edge->stream_id,&fmt) ||
-                !rr_audio_engine_route(host->rx_hq,edge->stream_id,edge->target_channel?'R':'L')) { ok=false; continue; }
+                !rr_audio_engine_route(host->rx_hq,edge->stream_id,edge->target_channel?'R':'L')) {
+                   ok=false;
+                   continue;
+                }
             g_atomic_int_or(&host->graph_capture_mask,(gint)(1u<<edge->target_channel));
          }
       }

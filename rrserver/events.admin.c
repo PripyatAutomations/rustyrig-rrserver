@@ -1346,7 +1346,11 @@ static void admin_graph_lock(rrconn_t *client,const char *action) {
    gboolean own=held && admin_graph_lease.connection==client;
    const char *result="status";
    if (release) {
-      if (own) {admin_graph_lease_clear();held=FALSE;result="released";}
+      if (own) {
+         admin_graph_lease_clear();
+         held=FALSE;
+         result="released";
+      }
       else result="not-owner";
    } else if (acquire && !held) {
       admin_graph_lease.connection=client;
@@ -1372,7 +1376,10 @@ static void admin_graph_lock(rrconn_t *client,const char *action) {
        "Server graph lease %s: actor=%s relayed=%d held=%d mine=%d",
        result,client->chatname,rr_relay_remote_for(client)!=NULL,
        held,own && held);
-   if (row) {rrserver_admin_send(client,"audio-routing-lock","status",row);dict_free(row);}
+   if (row) {
+      rrserver_admin_send(client,"audio-routing-lock","status",row);
+      dict_free(row);
+   }
 }
 
 /* Rig backend configuration is declarative. New instances and changed
@@ -4285,7 +4292,10 @@ static void rr_server_audio_live_poll(const char *event, const char *data, rrcon
        * connection list. Session-close also removes it eagerly. */
       bool connected = false;
       for (rrconn_t *peer = http_client_list; peer; peer = peer->next)
-         if (peer == viewer_client) { connected = true; break; }
+         if (peer == viewer_client) {
+            connected = true;
+            break;
+         }
       if (!connected || !viewer_client->authenticated || !viewer_client->is_ws) {
          g_hash_table_iter_remove(&iter);
          continue;
@@ -5168,7 +5178,10 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
             rrserver_admin_send(client,"server-gpio","chip",item);
             dict_free(item);
             for (unsigned offset=0; offset<chip.lines; ++offset) {
-               if (sent_lines>=1024) { truncated=true; break; }
+               if (sent_lines>=1024) {
+                  truncated=true;
+                  break;
+               }
                rrgpio_line_info line;
                if (!rrgpio_host_line(chip.path,offset,&line)) continue;
                dict *row=dict_new();

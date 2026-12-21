@@ -879,7 +879,10 @@ static void binary(const char *event, const void *data, size_t length, rrconn_t 
          }
          io->handled = true;
          io->result = rr_rtp_socket_send(g->attachment, io->frame, io->length, mono_us());
-         if (io->result) { g->diag_tx_frames++; g->diag_tx_bytes += io->length; }
+         if (io->result) {
+            g->diag_tx_frames++;
+            g->diag_tx_bytes += io->length;
+         }
          else g->diag_tx_rejected++;
 
          return;

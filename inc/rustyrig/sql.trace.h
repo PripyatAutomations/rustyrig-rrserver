@@ -21,7 +21,10 @@ static inline char *rr_sql_trace_safe_statement(sqlite3_stmt *stmt) {
          while (*p) {
             if (*p == '\'') {
                p++;
-               if (*p == '\'') { p++; continue; }
+               if (*p == '\'') {
+                  p++;
+                  continue;
+               }
                break;
             }
             p++;

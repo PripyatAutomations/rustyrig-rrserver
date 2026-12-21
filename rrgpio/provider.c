@@ -21,7 +21,10 @@ static void copy(char *dst, size_t cap, const char *src) {
 unsigned rrgpio_provider_abi(void) { return RRGPIO_PROVIDER_ABI; }
 
 bool rrgpio_provider_chip(unsigned index, rrgpio_chip_info *out) {
-   if (!out) { errno = EINVAL; return false; }
+   if (!out) {
+      errno = EINVAL;
+      return false;
+   }
    memset(out, 0, sizeof(*out));
    glob_t paths = {0};
    int ret = glob("/dev/gpiochip*", 0, NULL, &paths);
@@ -32,7 +35,10 @@ bool rrgpio_provider_chip(unsigned index, rrgpio_chip_info *out) {
    }
    const char *path = paths.gl_pathv[index];
    struct gpiod_chip *chip = gpiod_chip_open(path);
-   if (!chip) { globfree(&paths); return false; }
+   if (!chip) {
+      globfree(&paths);
+      return false;
+   }
    struct gpiod_chip_info *info = gpiod_chip_get_info(chip);
    if (info) {
       copy(out->path, sizeof(out->path), path);
@@ -75,6 +81,9 @@ rrgpio_line *rrgpio_provider_claim(const char *chip, unsigned offset, bool outpu
    /* Re-validate at claim time: UI inventory is never authority. */
    rrgpio_line_info info;
    if (!rrgpio_provider_line(chip, offset, &info)) return NULL;
-   if (info.used) { errno = EBUSY; return NULL; }
+   if (info.used) {
+      errno = EBUSY;
+      return NULL;
+   }
    return rrgpio_line_claim(chip, offset, output, active_low, safe, consumer);
 }

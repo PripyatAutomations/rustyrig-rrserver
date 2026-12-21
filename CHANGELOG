@@ -1,5 +1,8 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Expand one-line braced C conditionals into readable blocks without
+    changing behavior; document the convention for future edits.
+
   * Default to warning, critical and audit logs; move routine codec and
     graph activity to DEBUG. Report repeated TX routing faults on change
     instead of every sample, and explain temporary diagnostics status.
@@ -117,7 +120,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 21 Dec 2026 05:07:49 -0500
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 21 Dec 2026 05:14:48 -0500
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 

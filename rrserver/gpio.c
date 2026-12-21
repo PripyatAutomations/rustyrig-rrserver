@@ -69,7 +69,10 @@ bool rr_gpio_discover(rr_hardware_t *registry) {
 
 bool rr_gpio_add_line(rr_hardware_t *registry, const char *id, const char *path,
                       unsigned offset, bool output, bool active_low, bool safe) {
-   if (!rrgpio_host_available()) { errno=ENOTSUP; return false; }
+   if (!rrgpio_host_available()) {
+      errno=ENOTSUP;
+      return false;
+   }
    for (size_t i=0; i<rr_hardware_count(registry); i++) {
       const rr_hardware_device_t *d=rr_hardware_at(registry,i);
       if (strcmp(rr_hardware_driver(d),"gpiod-line")) continue;
@@ -80,7 +83,10 @@ bool rr_gpio_add_line(rr_hardware_t *registry, const char *id, const char *path,
    }
    rrgpio_line_info info;
    if (!rrgpio_host_line(path, offset, &info)) return false;
-   if (info.used) { errno=EBUSY; return false; }
+   if (info.used) {
+      errno=EBUSY;
+      return false;
+   }
    if (!rr_hardware_find(registry,path)) {
       rr_hardware_spec_t parent={.id=path,.path=path,.kind="gpio-chip",.driver="gpiod"};
       if (!rr_hardware_add(registry,&parent)) return false;
@@ -98,7 +104,10 @@ bool rr_gpio_add_line(rr_hardware_t *registry, const char *id, const char *path,
 }
 static gpio_line_t *claimed_line(const rr_hardware_device_t *device) {
    if (!device || strcmp(rr_hardware_driver(device),"gpiod-line") ||
-       !*rr_hardware_owner(device)) { errno=EPERM; return NULL; }
+       !*rr_hardware_owner(device)) {
+          errno=EPERM;
+          return NULL;
+       }
    return rr_hardware_data(device);
 }
 int rr_gpio_read(const rr_hardware_device_t *device) {
@@ -107,7 +116,10 @@ int rr_gpio_read(const rr_hardware_device_t *device) {
 }
 bool rr_gpio_write(const rr_hardware_device_t *device,bool active) {
    gpio_line_t *line=claimed_line(device);
-   if (!line || !line->output) { errno=EPERM; return false; }
+   if (!line || !line->output) {
+      errno=EPERM;
+      return false;
+   }
    return rrgpio_host_write_line(line->request,active);
 }
 

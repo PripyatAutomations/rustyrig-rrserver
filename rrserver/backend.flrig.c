@@ -453,7 +453,10 @@ static bool ptt_read(rr_backend_t *b, bool *on) {
    flrig_t *s = fl(b);
    long long n = -1;
    if (!s || !call_int(b, "rig.get_ptt", &n) || (n != 0 && n != 1)) {
-      if (s) { s->ptt_known = false; s->tx_inhibit = true; }
+      if (s) {
+         s->ptt_known = false;
+         s->tx_inhibit = true;
+      }
       return false;
    }
    s->ptt_known = true;

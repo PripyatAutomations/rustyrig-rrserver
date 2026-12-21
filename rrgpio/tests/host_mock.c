@@ -7,13 +7,19 @@
 #include <stdio.h>
 static int claims, releases;
 static bool chip(unsigned index,rrgpio_chip_info *out) {
-   if (index) { errno=ENOENT; return false; }
+   if (index) {
+      errno=ENOENT;
+      return false;
+   }
    memset(out,0,sizeof(*out));
    strcpy(out->path,"/dev/gpiochip0");out->lines=4;
    return true;
 }
 static bool line(const char *path,unsigned off,rrgpio_line_info *out) {
-   if (strcmp(path,"/dev/gpiochip0") || off>=4) { errno=ENOENT; return false; }
+   if (strcmp(path,"/dev/gpiochip0") || off>=4) {
+      errno=ENOENT;
+      return false;
+   }
    memset(out,0,sizeof(*out));out->offset=off;return true;
 }
 static rrgpio_line *claim(const char *path,unsigned off,bool output,

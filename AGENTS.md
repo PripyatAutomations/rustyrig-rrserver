@@ -55,6 +55,10 @@ The project uses 3-space indentation for C.
 
 ## Source organization
 
+- Write every braced `if` or `else` block on multiple lines. Keep the
+  opening brace on the condition line, indent the body by three spaces,
+  and put the closing brace on its own line (or before `else`). Do not
+  compress an early return or several statements into a one-line block.
 - Aim for 500–800 code lines per file, with a hard cap of 1500. Exclude
   blank lines and comments/license boilerplate from that count.
 - Keep functions under a few hundred code lines; extract cohesive static

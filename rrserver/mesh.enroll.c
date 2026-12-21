@@ -65,9 +65,15 @@ static char *form(const char *const *names, const char *const *values, size_t n)
    GString *out = g_string_new(NULL);
    if (!out) return NULL;
    for (size_t i = 0; i < n; ++i) {
-      if (!names[i] || !values[i]) { g_string_free(out, TRUE); return NULL; }
+      if (!names[i] || !values[i]) {
+         g_string_free(out, TRUE);
+         return NULL;
+      }
       char *encoded = g_uri_escape_string(values[i], NULL, false);
-      if (!encoded) { g_string_free(out, TRUE); return NULL; }
+      if (!encoded) {
+         g_string_free(out, TRUE);
+         return NULL;
+      }
       if (i) g_string_append_c(out, '&');
       g_string_append_printf(out, "%s=%s", names[i], encoded);
       g_free(encoded);

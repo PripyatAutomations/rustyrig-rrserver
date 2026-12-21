@@ -1311,7 +1311,10 @@ static gint collect_gst_factory_order(gconstpointer a,gconstpointer b) {
  * the replacement for the authenticated revisioned graph API. */
 static void collect_audio_graph_audit(void) {
    rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
-   if(!rrserver_audio_routing_sink_snapshot(doc)) { g_free(doc);return; }
+   if (!rrserver_audio_routing_sink_snapshot(doc)) {
+      g_free(doc);
+      return;
+   }
    char label[160],state[128],details[600];
    snprintf(state,sizeof(state),"%u pages · %u ICs",
       doc->page_count,doc->addon_count);

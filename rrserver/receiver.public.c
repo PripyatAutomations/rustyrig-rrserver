@@ -155,7 +155,11 @@ static void start_fetch(PublicSource *s,bool force) {
    if (g_atomic_int_get(&fetch_cancelled)) return;
    if (!db || s->job.thread || (!force && time(NULL)<s->next)) return;
    g_autofree char *url=rr_directory_source_url(s->provider,s->default_url);
-   if (!source_allowed(url)) { Log(LOG_WARN,"receiver.public","Directory fetch skipped: provider=%s disabled/invalid URL",s->provider); s->next=time(NULL)+RETRY;return; }
+   if (!source_allowed(url)) {
+      Log(LOG_WARN,"receiver.public","Directory fetch skipped: provider=%s disabled/invalid URL",s->provider);
+      s->next=time(NULL)+RETRY;
+      return;
+   }
    if (!rr_receiver_http_available()) {
       Log(LOG_WARN,"receiver.public","Directory fetch deferred: provider=%s optional directory HTTP module not installed",s->provider);
       s->next=time(NULL)+RETRY;
@@ -166,7 +170,11 @@ static void start_fetch(PublicSource *s,bool force) {
    g_atomic_int_set(&s->job.done,0);
    Log(LOG_INFO,"receiver.public","Directory fetch start: provider=%s forced=%s",s->provider,force?"yes":"no");
    s->job.thread=g_thread_try_new("rr-public-sdr-catalog",fetch,s,NULL);
-   if (!s->job.thread) {Log(LOG_WARN,"receiver.public","Directory fetch failed: provider=%s unable to start worker",s->provider);g_clear_pointer(&s->job.url,g_free);s->next=time(NULL)+RETRY;}
+   if (!s->job.thread) {
+      Log(LOG_WARN,"receiver.public","Directory fetch failed: provider=%s unable to start worker",s->provider);
+      g_clear_pointer(&s->job.url,g_free);
+      s->next=time(NULL)+RETRY;
+   }
 }
 static void send_status(PublicSource *s,rrconn_t *client,const char *nonce,const char *cmd) {
    dict *d=dict_new();
@@ -197,7 +205,10 @@ static void on_request(const char *event,const void *data,size_t length,rrconn_t
    const char *provider=dict_get(io->message,"directory.provider","");
    PublicSource *s=NULL;
    for (guint i=0;i<G_N_ELEMENTS(sources);++i)
-      if (!strcmp(provider,sources[i].provider)) {s=&sources[i];break;}
+      if (!strcmp(provider,sources[i].provider)) {
+         s=&sources[i];
+         break;
+      }
    if (!s) return;
    io->handled=true;io->result=true;
    const char *cmd=dict_get(io->message,"directory.cmd","");
@@ -237,7 +248,10 @@ static void on_request(const char *event,const void *data,size_t length,rrconn_t
          }
          char *encoded=g_base64_encode((const guchar *)s->payload+offset,MIN(CHUNK,len-offset));
          dict *row=dict_new();
-         if (!row) {g_free(encoded);break;}
+         if (!row) {
+            g_free(encoded);
+            break;
+         }
          dict_add(row,"msg.type","receiver-directory");
          dict_add(row,"directory.cmd","chunk");
          dict_add(row,"directory.provider",s->provider);
@@ -332,6 +346,9 @@ void rrserver_receiver_public_shutdown(void) {
       g_clear_pointer(&s->source,g_free);
       g_clear_pointer(&s->payload,g_free);
    }
-   if (db) {sqlite3_close(db);db=NULL;}
+   if (db) {
+      sqlite3_close(db);
+      db=NULL;
+   }
    g_clear_pointer(&cache_path,g_free);
 }

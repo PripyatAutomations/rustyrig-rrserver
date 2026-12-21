@@ -71,11 +71,17 @@ rr_hardware_device_t *rr_hardware_find(const rr_hardware_t *r, const char *id) {
 }
 
 bool rr_hardware_remove(rr_hardware_t *r, const char *id) {
-   if (!r || !id) { errno=EINVAL; return false; }
+   if (!r || !id) {
+      errno=EINVAL;
+      return false;
+   }
    for (size_t i=0; i<r->devices->len; i++) {
       rr_hardware_device_t *d=g_ptr_array_index(r->devices,i);
       if (strcmp(d->id,id)) continue;
-      if (d->owner) { errno=EBUSY; return false; }
+      if (d->owner) {
+         errno=EBUSY;
+         return false;
+      }
       for (size_t j=0; j<r->devices->len; j++) {
          rr_hardware_device_t *child=g_ptr_array_index(r->devices,j);
          if (child!=d && child->parent && !strcmp(child->parent,id)) {

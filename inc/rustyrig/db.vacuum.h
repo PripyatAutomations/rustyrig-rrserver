@@ -35,11 +35,17 @@ static inline int rr_db_vacuum_interval(const char *key, const char *fallback) {
       bool valid = p && g_ascii_isdigit(*p);
       bool bare = false;
       while (valid && *p) {
-         if (!g_ascii_isdigit(*p)) { valid = false; break; }
+         if (!g_ascii_isdigit(*p)) {
+            valid = false;
+            break;
+         }
          guint64 n = 0;
          while (g_ascii_isdigit(*p)) {
             unsigned digit = *p++ - '0';
-            if (n > (INT_MAX - digit) / 10u) { valid = false; break; }
+            if (n > (INT_MAX - digit) / 10u) {
+               valid = false;
+               break;
+            }
             n = n * 10 + digit;
          }
          if (!valid) break;
@@ -57,7 +63,10 @@ static inline int rr_db_vacuum_interval(const char *key, const char *fallback) {
                break;
             default: valid = false; scale = 1; break;
          }
-         if (!valid || n > (INT_MAX - total) / scale) { valid = false; break; }
+         if (!valid || n > (INT_MAX - total) / scale) {
+            valid = false;
+            break;
+         }
          total += n * scale;
          if (*p) p++;
       }

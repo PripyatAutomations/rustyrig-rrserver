@@ -643,7 +643,10 @@ bool rr_backend_reconfigure_rig_live(const char *alias) {
       rr_cat_compat_ops_t ops = {.vfo_supported = rr_cat_compat_vfo_supported, .ptt_get = rr_cat_compat_ptt_get,
          .widths_get = rr_cat_compat_widths_get, .talker_get = rr_cat_compat_talker_get};
       rig.default_cat = rr_cat_compat_new(radio, &ops);
-      if (!rig.default_cat) { rr_backend_instance_free(replacement); return false; }
+      if (!rig.default_cat) {
+         rr_backend_instance_free(replacement);
+         return false;
+      }
    }
    if (rr_configure_vfos(radio, alias) ||
        rrserver_rig_room_add(radio) ||
