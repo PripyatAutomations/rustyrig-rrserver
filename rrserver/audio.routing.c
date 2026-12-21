@@ -560,6 +560,28 @@ static bool server_compound_plan_prepare(const rr_audio_route_document_t *doc,
       if(definition && !rr_compound_graph_add_instance(root,node->id,definition))
          ok=false;
    }
+   /* Reconstruct IC-to-IC boundary wires in the shared compound planner.
+    * Native endpoint cables remain staged until an authorized graph host
+    * resolves their exact live sockets. Never invent an adapter/fallback. */
+   for(unsigned i=0;ok && i<doc->ic_link_count;i++) {
+      const rr_audio_route_ic_link_t *edge=&doc->ic_links[i];
+      gboolean from_ic=FALSE,to_ic=FALSE;
+      for(unsigned j=0;j<doc->addon_count;j++) {
+         const rr_audio_route_addon_t *node=&doc->addons[j];
+         if(!rr_audio_route_compound_instance_definition(node)) continue;
+         if(!strcmp(node->id,edge->source)) from_ic=TRUE;
+         if(!strcmp(node->id,edge->target)) to_ic=TRUE;
+      }
+      if(from_ic && to_ic &&
+         !rr_compound_graph_connect(root,catalog,edge->source,
+                                    edge->source_pin,edge->target,
+                                    edge->target_pin)) {
+         if(error && error_size)
+            g_snprintf(error,error_size,"IC boundary cable %s.%s -> %s.%s cannot compile",
+              edge->source,edge->source_pin,edge->target,edge->target_pin);
+         ok=FALSE;
+      }
+   }
    rr_compound_plan_t *plan=ok?
       rr_compound_plan_build(catalog,root,error,error_size):NULL;
    ok=plan!=NULL;
