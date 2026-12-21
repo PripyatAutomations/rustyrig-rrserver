@@ -2264,13 +2264,15 @@ static void server_talker_graph_drop(const rr_server_rig_t *radio,
 /* Decoder PCM enters the graph transport only after PTT/talker arbitration.
  * Playback is permitted solely through a committed graph sink edge. */
 static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *channel, const void *samples, size_t len) {
-   if (!radio || !channel || !samples || !len || (len & 1u)) {
-      if (radio && channel && len && (len & 1u))
-         server_talker_graph_drop(radio,channel,"decoded PCM has an incomplete 16-bit sample");
-      return;
-   }
+   if (!radio || !channel || !samples || !len)
+      return; /* Decoder EOS / key-up can produce an empty callback. */
    if (!media_rx_has_talker(radio, channel))
       return; /* No PTT/talker grant: expected, not an audio graph error. */
+   if (len & 1u) {
+      server_talker_graph_drop(radio,channel,
+                              "decoded PCM has an incomplete 16-bit sample");
+      return;
+   }
    char id[128];
    rr_audio_route_port_descriptor_t port;
    rr_audio_codec_format_t decoded_contract = {0};
@@ -2444,7 +2446,9 @@ static void rrserver_talker_pcm(const char *channel_uuid, const void *samples, s
    /* Preserve an actionable boundary diagnostic when the codec callback
     * races channel removal or supplies no decoded PCM. Never fabricate a
     * fallback graph destination, and never key PTT from decoded audio. */
-   if (!channel || !radio || !samples || !len) {
+   if (!samples || !len)
+      return; /* Normal decoder drain or EOF is not a TX error. */
+   if (!channel || !radio) {
       static gint64 last_missing_log_us;
       const gint64 now=g_get_monotonic_time();
       if (!last_missing_log_us || now-last_missing_log_us>=5*G_USEC_PER_SEC) {
