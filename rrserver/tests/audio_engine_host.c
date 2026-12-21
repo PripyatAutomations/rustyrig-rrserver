@@ -308,6 +308,29 @@ int main(void) {
    rr_audio_engine_free(rig_b);
    g_mutex_clear(&first.mutex);
    g_mutex_clear(&second.mutex);
+   /* Graph-owned physical capture must accept silent 48 kHz PCM when
+    * both individually selected source lanes have live mixer routes.
+    * Rejecting silence is NOT a valid reason to drop capture frames:
+    * a missing/disconnected executable stream is a different condition. */
+   rr_audio_engine_t *capture_hq = rr_audio_engine_new_rate(48000, NULL, NULL);
+   assert(capture_hq);
+   const rr_pcm_stream_format_t capture_fmt = {48000, 1, RR_PCM_S16LE};
+   assert(rr_audio_engine_add_stream_format(capture_hq, "graph.capture.0.0", &capture_fmt));
+   assert(rr_audio_engine_add_stream_format(capture_hq, "graph.capture.0.1", &capture_fmt));
+   assert(rr_audio_engine_route(capture_hq, "graph.capture.0.0", 'L'));
+   assert(rr_audio_engine_route(capture_hq, "graph.capture.0.1", 'R'));
+   int16_t silence[960] = {0};
+   assert(rr_audio_engine_push_pcm(capture_hq, "graph.capture.0.0", silence, 960));
+   assert(rr_audio_engine_push_pcm(capture_hq, "graph.capture.0.1", silence, 960));
+   rr_audio_stream_status_t left_status = {0}, right_status = {0};
+   assert(rr_audio_engine_stream_status(capture_hq, "graph.capture.0.0", &left_status));
+   assert(rr_audio_engine_stream_status(capture_hq, "graph.capture.0.1", &right_status));
+   assert(left_status.route == 'L' && right_status.route == 'R');
+   assert(left_status.queued_frames == 960 && right_status.queued_frames == 960);
+   assert(rr_audio_engine_route(capture_hq, "graph.capture.0.0", 'M'));
+   assert(!rr_audio_engine_push_pcm(capture_hq, "graph.capture.0.0", silence, 960));
+   assert(rr_audio_engine_push_pcm(capture_hq, "graph.capture.0.1", silence, 960));
+   rr_audio_engine_free(capture_hq);
    /* Two unrelated SDRs occupy independent physical speakers. Fanout,
     * summing, attenuation, clipping and disconnected silence are explicit. */
    const int16_t sdr_a[] = {1000, -2000, 3000, -4000};
