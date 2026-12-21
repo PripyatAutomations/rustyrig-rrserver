@@ -55,7 +55,8 @@ static struct media_record_log_state media_record_logs[MAX_MEDIA_CHANNELS];
 
 static time_t rig_rx_write_warned[MAX_MEDIA_CHANNELS];
 static bool rig_rx_pcm_queued_logged[MAX_MEDIA_CHANNELS];
-static time_t rig_tx_write_warned[MAX_MEDIA_CHANNELS];
+static const char *rig_tx_graph_issue[MAX_MEDIA_CHANNELS];
+static char rig_tx_report_uuid[MAX_MEDIA_CHANNELS][sizeof(((struct rr_mediachan *)0)->uuid)];
 static time_t rig_tx_pcm_seen[MAX_MEDIA_CHANNELS];
 static guint64 rig_tx_pcm_buffers[MAX_MEDIA_CHANNELS];
 static guint64 rig_tx_pcm_nonzero_buffers[MAX_MEDIA_CHANNELS];
@@ -245,7 +246,7 @@ static gboolean server_ic_feed_idle(gpointer data) {
          static gint64 last_rejected_us;
          const gint64 at=g_get_monotonic_time();
          if(!last_rejected_us || at-last_rejected_us>=5*G_USEC_PER_SEC) {
-            Log(LOG_WARN,"ic.worker",
+            Log(LOG_WARN,"audio.ic",
                 "Server IC PCM input dropped: worker=%s ready=%d bytes=%zu. "
                 "Inspect processor stderr, worker state and graph source wiring.",
                 work->worker,(int)ready,work->bytes);
@@ -281,7 +282,7 @@ static void server_ic_rx_pcm(const char *uuid,const int16_t *mono,size_t frames,
             static gint64 last_overflow_us;
             const gint64 at=g_get_monotonic_time();
             if(!last_overflow_us || at-last_overflow_us>=5*G_USEC_PER_SEC) {
-               Log(LOG_WARN,"ic.worker",
+               Log(LOG_WARN,"audio.ic",
                    "Server IC input queue full (64 chunks): source=%s worker=%s "
                    "rate=%u Hz; PCM dropped. Inspect worker latency and graph clock.",
                    id,workers[i],rate);
@@ -340,7 +341,7 @@ static void server_ic_output_forward(const char *name,const void *pcm,
             const gint64 now_us=g_get_monotonic_time();
             if(!last_ic_write_warn_us ||
                now_us-last_ic_write_warn_us>=5*G_USEC_PER_SEC) {
-               Log(LOG_WARN,"ic.worker",
+               Log(LOG_WARN,"audio.ic",
                    "IC PCM output could not reach next worker: from=%s to=%s rate=%u bytes=%zu; "
                    "check child readiness and explicit worker cable",
                    source,targets[i].target,targets[i].rate,bytes);
@@ -460,7 +461,7 @@ static gboolean server_ic_reconcile(gpointer unused) {
       if(keep && alive) {
          const gboolean ready=fwdsp_audio_native_processor_ready(worker_name);
          if(ready && !running->ready)
-            Log(LOG_INFO,"ic.worker",
+            Log(LOG_DEBUG,"audio.ic",
                 "IC worker READY: instance=%s process=%s rate=%u Hz; "
                 "reconciling saved typed graph cables (no automatic wiring)",
                 name,worker_name,running->rate);
@@ -468,7 +469,7 @@ static gboolean server_ic_reconcile(gpointer unused) {
          /* A PID is not a ready pipeline. Retire stuck startup attempts;
           * the existing per-revision retry backoff applies to replacements. */
          if(!ready && g_get_monotonic_time()-running->started_us>10*G_TIME_SPAN_SECOND) {
-            Log(LOG_WARN,"ic.worker",
+            Log(LOG_WARN,"audio.ic",
                 "IC worker startup timed out: instance=%s process=%s "
                 "elapsed>10s; retiring unready process. "
                 "Check GStreamer initialization, missing elements and pipeline stderr.",
@@ -481,7 +482,7 @@ static gboolean server_ic_reconcile(gpointer unused) {
          rrserver_ic_processor_name(name,worker);
          (void)fwdsp_processor_stop(worker);
          g_hash_table_iter_remove(&it);
-         Log(keep ? LOG_WARN : LOG_INFO,"ic.worker",
+         Log(keep ? LOG_WARN : LOG_DEBUG,"audio.ic",
              "IC worker retired: instance=%s process=%s reason=%s; "
              "saved graph wiring %s",
              name,worker,keep?"process stopped or not READY":"instance/revision removed",
@@ -515,7 +516,7 @@ static gboolean server_ic_reconcile(gpointer unused) {
       char *pipeline=catalog?rr_pipeline_compound_gst_compile(catalog,
          host->definition_id,&rate,reason,sizeof(reason)):NULL;
       if(!pipeline) {
-         Log(LOG_WARN,"ic.worker","IC %s not started: %s",
+         Log(LOG_WARN,"audio.ic","IC %s not started: %s",
              host->instance_path,*reason?reason:
              "requires one PCM input/output and a connected linear GStreamer chain");
          continue;
@@ -532,11 +533,11 @@ static gboolean server_ic_reconcile(gpointer unused) {
          running->rate=rate;
          running->started_us=g_get_monotonic_time();
          g_hash_table_insert(server_ic_workers,g_strdup(host->instance_path),running);
-         Log(LOG_INFO,"ic.worker","Spawned isolated %u Hz GStreamer IC %s (%s rev 0x%llx); awaiting PLAYING; pins disconnected",
+         Log(LOG_DEBUG,"audio.ic","Spawned isolated %u Hz GStreamer IC %s (%s rev 0x%llx); awaiting PLAYING; pins disconnected",
              rate,host->instance_path,host->definition_id,
              (unsigned long long)host->definition_revision);
       } else {
-         Log(LOG_WARN,"ic.worker",
+         Log(LOG_WARN,"audio.ic",
              "IC worker could not start: instance=%s definition=%s "
              "revision=0x%llx PCM-rate=%u Hz; retry after 15s. "
              "Check fwdsp child capacity, GStreamer plugin availability and pipeline stderr.",
@@ -667,7 +668,7 @@ static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
          channel->codec, true, channel->uuid, samples, len);
       if (queued && !rig_rx_pcm_queued_logged[i]) {
          rig_rx_pcm_queued_logged[i]=true;
-         Log(LOG_INFO,"media.encoder",
+         Log(LOG_DEBUG,"media.encoder",
              "First encoded RX source PCM queued: codec=%.4s channel=%s rate=%u channels=%u bytes=%zu talkback=%s",
              channel->codec,channel->uuid,rate,channels,len,
              talkback?"yes":"no");
@@ -858,7 +859,7 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
    }
    if (!capture->first_pcm_logged) {
       capture->first_pcm_logged = true;
-      Log(LOG_INFO, "audio.device", "SrvRouting %s %s: first %zu PCM frames; %u rig lane(s)",
+      Log(LOG_DEBUG, "audio.device", "SrvRouting %s %s: first %zu PCM frames; %u rig lane(s)",
           capture->software_generator ? "generator" : "physical capture",
           capture->name, frames, capture->lanes->len);
    }
@@ -1077,7 +1078,7 @@ static bool graph_capture_start(void) {
          }
       }
       if (!count) {
-         Log(LOG_INFO, "routing", "Capture %s: saved but not connected to any rig RX input (worker intentionally inactive)", node->name);
+         Log(LOG_DEBUG, "routing", "Capture %s: saved but not connected to any rig RX input (worker intentionally inactive)", node->name);
          continue;
       }
       rr_graph_capture_t *card = g_new0(rr_graph_capture_t, 1);
@@ -2070,7 +2071,7 @@ static void server_ic_tx_hq_pcm(const char *uuid,const char *source,
       const gint64 at=g_get_monotonic_time();
       if(!last_warn_us || at-last_warn_us>=5*G_USEC_PER_SEC) {
          last_warn_us=at;
-         Log(LOG_WARN,"ic.worker",
+         Log(LOG_WARN,"audio.ic",
              "IC-to-TX playback incomplete: rig-uuid=%s source=%s "
              "rate=%u Hz device-rate=%u Hz frames=%zu queued=%zu "
              "reason=%s; check explicit IC/mixer/device cables and clock agreement.",
@@ -2309,6 +2310,14 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
    }
    size_t slot = channel - media_channels;
    const time_t now = time(NULL);
+   if (strcmp(rig_tx_report_uuid[slot], channel->uuid)) {
+      g_strlcpy(rig_tx_report_uuid[slot], channel->uuid, sizeof(rig_tx_report_uuid[slot]));
+      rig_tx_graph_issue[slot] = NULL;
+      rig_tx_pcm_seen[slot] = 0;
+      rig_tx_pcm_buffers[slot] = 0;
+      rig_tx_pcm_nonzero_buffers[slot] = 0;
+      rig_tx_pcm_mixer_buffers[slot] = 0;
+   }
    /* Aggregate the entire diagnostic interval, not one arbitrary codec
     * packet. A single zero frame is not evidence of a silent microphone. */
    bool nonzero = false;
@@ -2320,7 +2329,7 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
    const bool first_pcm = !rig_tx_pcm_seen[slot];
    if(first_pcm) {
       rig_tx_pcm_seen[slot]=now;
-      Log(LOG_INFO,"media.talker",
+      Log(LOG_DEBUG,"media.talker",
           "First decoded room TX PCM: rig=%s channel=%s codec=%s "
           "rate=%u Hz channels=%u bytes=%zu; waiting for graph mixer "
           "and physical playback acceptance counters",
@@ -2384,9 +2393,7 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
                              speaker_failed ? "DEVICE_FAILED" :
                              speaker_ready ? "ready" : "opening";
       const bool any_destination=play || serial || codec;
-      const bool problem=!active || !any_destination ||
-         (play && (!mixed || !speaker_ready || speaker_failed));
-      Log(problem ? LOG_WARN : LOG_INFO,"media.talker",
+      Log(LOG_DEBUG,"media.talker",
           "TX decoder 10s sample: rig=%s channel=%s codec=%s "
           "decoded-buffers=%llu nonzero-buffers=%llu "
           "playback-mixer-queued=%llu latest-mixer=%s (%s) "
@@ -2398,9 +2405,9 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
           (unsigned long long)mixed,
           sent ? "queued" : "not-queued", sink_state,
           play ? "wired" : "disconnected", physical,
-          pcm_format.pcm_rate_hz, pcm_format.pcm_channels,
           serial ? "wired" : "disconnected",
           codec ? "wired" : "disconnected",
+          pcm_format.pcm_rate_hz, pcm_format.pcm_channels,
           !any_destination?"NO_GRAPH_SINK":
           !active?"DECODED_PCM_SILENT":
           play && !mixed?"PLAYBACK_MIXER_NOT_QUEUED":
@@ -2409,13 +2416,18 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
       rig_tx_pcm_nonzero_buffers[slot] = 0;
       rig_tx_pcm_mixer_buffers[slot] = 0;
    }
-   if (play && !sent &&
-       (rig_tx_write_warned[slot] == 0 || now < rig_tx_write_warned[slot] || now - rig_tx_write_warned[slot] >= 5)) {
-      rig_tx_write_warned[slot] = now;
-      char description[512];
-      Log(LOG_WARN, "media.talker", "Unable to feed decoded talker PCM to graph playback: %s (%s)",
-          sink_state,
-          media_chan_description(channel, cfg_get("station.name"), description, sizeof(description)));
+   const char *issue = !play && !serial && !codec ? "no-graph-sink" :
+                       play && !sent ? sink_state : NULL;
+   if (g_strcmp0(rig_tx_graph_issue[slot], issue)) {
+      rig_tx_graph_issue[slot] = issue;
+      if (issue)
+         Log(LOG_WARN, "media.talker",
+             "Decoded TX %s: rig=%s channel=%s codec=%s reason=%s. %s",
+             play ? "could not reach playback" : "has no graph destination",
+             rr_rig_registry_alias(rig.rigs, radio), channel->uuid, channel->codec, issue,
+             !play ? "Connect the transport output to the intended sink in Remote Routing." :
+             !strcmp(issue, "codec-rate-mismatch") ? "Match the codec PCM rate to the playback mixer or add an explicit resampler." :
+             "Check the committed playback cable and the server's audio device status.");
    }
    if (serial && !hq_codec) {
       const void *source = rrserver_audio_routing_process(samples, len, plan.gain[RR_AUDIO_ROUTE_SINK_AUX_PCM]);
@@ -3321,7 +3333,7 @@ static void rrserver_handle_codec_select(const char *event, const char *data, rr
    }
 
    char description[512];
-   Log(LOG_INFO, "ws.media", "Active fwdsp pipeline %s.%s (chan %d) for %s channel %s", codec, (fwdsp_tx ? "tx" : "rx"), chan_id, (cptr ? cptr->chatname : "?"),
+   Log(LOG_DEBUG, "ws.media", "Active fwdsp pipeline %s.%s (chan %d) for %s channel %s", codec, (fwdsp_tx ? "tx" : "rx"), chan_id, (cptr ? cptr->chatname : "?"),
        media_chan_description(channel, cfg_get("station.name"), description, sizeof(description)));
    dict_free(d);
 }
@@ -3472,7 +3484,7 @@ static void rrserver_media_subscribed(const char *event, const char *data, rrcon
 
          if (!sp) {
             char description[512];
-            Log(LOG_INFO, "ws.media", "Prewarmed subscribed %s %s.%s (chan %d) for %s", channel->direction == RR_BINFRAME_DIR_RX ? "RX encoder" : "TX decoder",
+            Log(LOG_DEBUG, "ws.media", "Prewarmed subscribed %s %s.%s (chan %d) for %s", channel->direction == RR_BINFRAME_DIR_RX ? "RX encoder" : "TX decoder",
                 channel->codec, fwdsp_tx ? "tx" : "rx", chan_id, media_chan_description(channel, cfg_get("station.name"), description, sizeof(description)));
          }
       }

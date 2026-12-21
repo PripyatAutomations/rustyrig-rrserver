@@ -209,7 +209,7 @@ defconfig_t defcfg[] = {
    {"support.sigusr1", "false", "Allow SIGUSR1/authorized remote request to create a private local .tgz support report", DEFCONFIG_BOOL, NULL},
    {"support.dump-dir", "auto", "Private server support report directory: auto chooses system /var/lib or desktop XDG state; absolute path overrides"},
    {"log.file", "rrserver.log", "Where to log?"},
-   {"log.level", "*:info", "What to log?"},
+   {"log.level", "*:warn", "Minimum severity and per-subsystem log filters"},
    {"log.show-ts", "true", "Show timestamps in log?", DEFCONFIG_BOOL, NULL},
    {"net.tls.allowed-ciphers", "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256",
     "Permitted TLS 1.3 cipher suites (colon-separated; invalid or empty values prevent startup)"},

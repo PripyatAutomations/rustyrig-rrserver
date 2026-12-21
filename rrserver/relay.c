@@ -1357,7 +1357,7 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
          if (ptt_forward) {
             char destination_label[192],next_label[192],origin_label[192],
                  ingress_label[192];
-            Log(forwarded?LOG_INFO:LOG_WARN,"relay.ptt",
+            Log(forwarded?LOG_DEBUG:LOG_WARN,"relay.ptt",
                 "Forwarded PTT %s request: status=%s user=%s room=%s origin=%s ingress=%s destination=%s next-hop=%s session=%s",
                 ptt_state?"ON":"OFF",forwarded?"sent":"FAILED",
                 dict_get(envelope,"username","(unknown)"),

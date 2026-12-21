@@ -251,7 +251,7 @@ static bool media_init_channel_codec(rrconn_t *cptr, struct rr_mediachan *cp) {
    }
    snprintf(cp->codec, sizeof(cp->codec), "%s", codec);
    char description[512];
-   Log(LOG_INFO, "ws.media", "Selected initial codec %s for channel %s from %s's negotiated capabilities", cp->codec,
+   Log(LOG_DEBUG, "ws.media", "Selected initial codec %s for channel %s from %s's negotiated capabilities", cp->codec,
        media_chan_description(cp, NULL, description, sizeof(description)), cptr->chatname[0] ? cptr->chatname : "client");
 
    return true;
@@ -424,7 +424,7 @@ bool media_chan_remove(const char *uuid) {
       return true;
    }
    char description[512];
-   Log(LOG_INFO, "ws.media", "Removed media channel %s (subsys 0x%02X dir %s vfo %u rig %u)",
+   Log(LOG_DEBUG, "ws.media", "Removed media channel %s (subsys 0x%02X dir %s vfo %u rig %u)",
        media_chan_description(cp, NULL, description, sizeof(description)), cp->subsystem, (cp->direction == RR_BINFRAME_DIR_TX ? "tx" : "rx"), cp->vfo,
        cp->rig);
    memset(cp, 0, sizeof(*cp));
@@ -1291,7 +1291,7 @@ bool ws_handle_mediachan_msg(rrconn_t *cptr, dict *d) {
          dict_free(ack);
       }
       char description[512];
-      Log(LOG_INFO, "ws.media", "%s selected codec %s for %s", cptr->chatname, codec, media_chan_description(cp, NULL, description, sizeof(description)));
+      Log(LOG_DEBUG, "ws.media", "%s selected codec %s for %s", cptr->chatname, codec, media_chan_description(cp, NULL, description, sizeof(description)));
 
       return true;
    }

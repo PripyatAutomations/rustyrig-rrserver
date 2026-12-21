@@ -275,7 +275,7 @@ static void ptt_log_start(rrconn_t *talker, rr_vfo_t vfo, const char *recording_
             vfo_name(vfo), talker->ptt_room, (double)vfos[vfo].freq, vfo_mode_name(rr_get_mode(vfo)), (int)rr_get_width(vfo), (double)power, consent.ticket,
             consent.elmers);
    ptt_audit_with_session(talker, audit_details);
-   Log(LOG_INFO, "ptt", "%s: user=%s", audit_details, talker->chatname);
+   Log(LOG_DEBUG, "ptt", "%s: user=%s", audit_details, talker->chatname);
    ptt_log_session[vfo] = session;
    ptt_log_owner[vfo] = talker;
    talker->ptt_session = session;
@@ -331,7 +331,7 @@ static void ptt_log_stop(rrconn_t *talker, rr_vfo_t vfo, const char *reason) {
             rig.ptt_rig ? rr_rig_registry_public_alias(rig.rigs, rig.ptt_rig) : "unknown", vfo_name(vfo), talker ? talker->ptt_room : "unknown", secs,
             reason ? reason : "released", ptt_grant_ticket[vfo]);
    ptt_audit_with_session(talker, audit_details);
-   Log(LOG_INFO, "ptt", "%s: user=%s", audit_details, talker ? talker->chatname : "unknown");
+   Log(LOG_DEBUG, "ptt", "%s: user=%s", audit_details, talker ? talker->chatname : "unknown");
 
    if (secs >= 0) {
       if (talker && strcmp(reason ? reason : "", "backend-error")) {
@@ -358,7 +358,7 @@ static void ptt_log_stop(rrconn_t *talker, rr_vfo_t vfo, const char *reason) {
          } else {
             int left = db_quota_get(masterdb, who);
 
-            Log(LOG_INFO, "ptt", "TX quota: %s spent %d credits, %d remaining%s%s", who, secs, left, ptt_grant_ticket[vfo][0] ? " ticket=" : "",
+            Log(LOG_DEBUG, "ptt", "TX quota: %s spent %d credits, %d remaining%s%s", who, secs, left, ptt_grant_ticket[vfo][0] ? " ticket=" : "",
                 ptt_grant_ticket[vfo]);
 
             if (talker) {

@@ -3525,7 +3525,7 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
    const gboolean write = !strcmp(action, "routing-put") || !strcmp(action, "audio-routing-put");
    const gint64 routing_started = g_get_monotonic_time();
    if (audio)
-      Log(LOG_INFO, "routing", "SrvRouting %s received from %s", action, client->chatname);
+      Log(LOG_DEBUG, "routing", "SrvRouting %s received from %s", action, client->chatname);
    if ((!audio || write) && !admin_actor_has_priv(client, "admin|owner|superadmin")) {
       admin_routing_failed(client, audio, "Server Routing requires administration privilege");
       return;
@@ -3604,7 +3604,7 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
          if (g_key_file_load_from_data(header, data, -1, G_KEY_FILE_NONE, NULL))
             schema = g_key_file_get_integer(header, "audio-routing", "version", NULL);
          char *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, data, -1);
-         Log(LOG_INFO, "routing",
+         Log(LOG_DEBUG, "routing",
              "SrvRouting PUT payload: actor=%s schema=%d bytes=%zu sha256=%s",
              client->chatname, schema, strlen(data), digest ? digest : "(unavailable)");
          g_free(digest);
@@ -3690,7 +3690,7 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
             const gint64 apply_start = g_get_monotonic_time();
             applied_new = rrserver_audio_routing_apply(data);
             runtime_ok = applied_new;
-            Log(runtime_ok ? LOG_INFO : LOG_WARN, "routing",
+            Log(runtime_ok ? LOG_DEBUG : LOG_WARN, "routing",
                 "PCM graph activation for revision %" G_GINT64_FORMAT ": %s (%" G_GINT64_FORMAT " ms)",
                 revision + 1, runtime_ok ? "staged" : "failed",
                 (g_get_monotonic_time() - apply_start) / 1000);
@@ -3699,7 +3699,7 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
             } else if (device_change) {
                const gint64 reload_start = g_get_monotonic_time();
                runtime_ok = rrserver_media_audio_reload_devices();
-               Log(runtime_ok ? LOG_INFO : LOG_WARN, "routing",
+               Log(runtime_ok ? LOG_DEBUG : LOG_WARN, "routing",
                    "Audio device reload for PCM revision %" G_GINT64_FORMAT ": %s (%" G_GINT64_FORMAT " ms)",
                    revision + 1, runtime_ok ? "staged" : "failed",
                    (g_get_monotonic_time() - reload_start) / 1000);
@@ -3723,7 +3723,7 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
                const char *previous = previous_live ? previous_live : existing;
                const bool restored = rrserver_audio_routing_apply(previous);
                const bool restored_pcm = !device_change || (restored && rrserver_media_audio_reload_devices());
-               Log(restored && restored_pcm ? LOG_INFO : LOG_CRIT, "routing",
+               Log(restored && restored_pcm ? LOG_DEBUG : LOG_CRIT, "routing",
                    "Previous live PCM graph restore=%s device restore=%s",
                    restored ? "ok" : "failed",
                    !device_change ? "not needed" : !restored ? "not attempted" : restored_pcm ? "ok" : "failed");
@@ -4641,7 +4641,14 @@ static void admin_log_diagnostics(rrconn_t *client, const char *action,
    if (!admin_actor_has_priv(client, "admin|owner")) {
       Log(LOG_AUDIT, "admin.logging",
           "Denied remote diagnostic logging actor=%s", client->chatname);
-      ws_send_error(client, "Admin or owner privilege required for diagnostic logging");
+      dict *denial = dict_new();
+      if (denial) {
+         dict_add_bool(denial, "ok", false);
+         dict_add(denial, "message",
+            "Server diagnostics were not changed: the selected account needs admin or owner access on this server.");
+         rrserver_admin_send(client, "server-log-diagnostics", "rejected", denial);
+         dict_free(denial);
+      }
       return;
    }
    bool ok = true;
@@ -4649,7 +4656,9 @@ static void admin_log_diagnostics(rrconn_t *client, const char *action,
       dict *args = json2dict(data ? data : "");
       const char *spec = args ? dict_get(args, "spec", "") : "";
       const unsigned seconds = args ? dict_get_uint(args, "seconds", 0) : 0;
-      ok = args && logger_diagnostic_override_set(spec, seconds);
+      ok = args && dict_get_type(args, "spec") == VAL_STR &&
+         ((*spec && seconds) || (!*spec && !seconds)) &&
+         logger_diagnostic_override_set(spec, seconds);
       if (ok) {
          Log(LOG_AUDIT, "admin.logging",
              "Temporary diagnostics %s by %s duration=%us (security/audit unchanged)",
@@ -4667,11 +4676,14 @@ static void admin_log_diagnostics(rrconn_t *client, const char *action,
    dict *row = dict_new();
    if (row) {
       dict_add_bool(row, "ok", ok);
-      dict_add(row, "message", ok ? "Diagnostic override accepted; local security and audit logging are protected"
-                                  : "Invalid diagnostics: use named audio/routing/media/fwdsp/rig/etc patterns at info/debug for 5, 15, or 60 minutes");
+      const unsigned remaining = logger_diagnostic_override_remaining();
+      dict_add(row, "message", !ok ?
+         "Server diagnostics were not changed. Load a server profile, or use named rules such as media.decoder:debug for 5, 15, or 60 minutes." :
+         remaining ? "Temporary server diagnostics are active. Normal logging resumes automatically." :
+                     "Temporary server diagnostics are off. The server is using its normal logging policy.");
       dict_add(row, "target", cfg_get("station.name") ? cfg_get("station.name") : "server");
-      dict_add(row, "status", logger_diagnostic_override_remaining() ? "active" : "inactive");
-      dict_add_ullong(row, "remaining", logger_diagnostic_override_remaining());
+      dict_add(row, "status", remaining ? "active" : "inactive");
+      dict_add_ullong(row, "remaining", remaining);
       rrserver_admin_send(client, "server-log-diagnostics", ok ? "status" : "rejected", row);
       dict_free(row);
    }
