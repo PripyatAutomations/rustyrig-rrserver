@@ -1,7 +1,7 @@
 name: Debian server integration (PR/manual)
+# Release policy: one central nightly RRPK workflow at 01:00 America/New_York.
+# Ad-hoc verification is explicit; ordinary main commits never launch builds.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
