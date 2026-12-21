@@ -1,5 +1,7 @@
 name: Debian server integration (PR/manual)
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
