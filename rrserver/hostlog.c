@@ -53,28 +53,39 @@ static bool hostlog_cb(logpriority_t priority, const char *subsys, const char *f
    int length = vsnprintf(NULL, 0, fmt, sizing);
    va_end(sizing);
 
-   /* Never allocate from an unbounded diagnostic length. The callback
-    * receives structured, potentially remote-influenced log messages. */
-   const size_t max_message = 64u * 1024u * 1024u;
-
-   if (length < 0 || (size_t)length > max_message) {
+   /* Do not materialize 64 MiB of formatted text for one remote
+    * subscriber. Keep the full original log in the server's local sink;
+    * stream a bounded, explicitly marked excerpt to remote administrators. */
+   const size_t max_message = 1024u * 1024u;
+   static const char truncated_notice[] =
+      " [remote diagnostic truncated at 1 MiB; inspect the server's local log for full details]";
+   if (length < 0) {
       streaming = false;
-
       return false;
    }
-   char *msgbuf = malloc((size_t)length + 1);
-
+   const size_t render_len = (size_t)length > max_message ?
+      max_message : (size_t)length;
+   const bool truncated = (size_t)length > render_len;
+   char *msgbuf = malloc(render_len + sizeof(truncated_notice));
    if (!msgbuf) {
       streaming = false;
-
       return false;
    }
-   vsnprintf(msgbuf, (size_t)length + 1, fmt, ap);
-   /* Small lines preserve the original binary format. Large lines use sequenced lgch frames, reassembled in librrprotocol before UI delivery. */
+   if (vsnprintf(msgbuf, render_len + 1, fmt, ap) < 0) {
+      free(msgbuf);
+      streaming = false;
+      return false;
+   }
+   size_t total=render_len;
+   if (truncated) {
+      memcpy(msgbuf + total, truncated_notice, sizeof(truncated_notice));
+      total += sizeof(truncated_notice)-1;
+   }
+   /* Small lines preserve the original binary format. Large lines use
+    * sequenced lgch frames, reassembled by the receiving protocol. */
    const size_t normal_limit = RR_BINFRAME_MAX_PAYLOAD - RR_LOGFRAME_HDR_LEN - 1;
    const size_t chunk_size = 16384;
    uint32_t message_id = ++logframe_seq;
-   size_t total = (size_t)length;
    size_t offset = 0;
    do {
       uint8_t *frame = NULL;

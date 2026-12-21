@@ -35,18 +35,34 @@ struct relay_media *rr_relay_media_maps;
 
 /* Find or allocate a session-local stream mapping within the relay limits. */
 struct relay_media *rr_relay_media_map(rrconn_t *client, const char *uuid, bool create) {
+   /* A remote subscribe may omit its UUID. Reject before strcmp or strlen:
+    * previously this dereferenced NULL while scanning existing mappings. */
+   if (!client || !uuid || !*uuid || strlen(uuid) >= sizeof(((struct relay_media *)0)->uuid))
+      return NULL;
    for (struct relay_media *m = rr_relay_media_maps; m; m = m->next) {
       if (m->client == client && !strcmp(m->uuid, uuid)) {
          return m;
       }
    }
 
-   if (!create || rr_relay_media_map_count == MAX_RELAY_MEDIA || !*uuid || strlen(uuid) >= 64) {
+   if (!create) return NULL;
+   if (rr_relay_media_map_count >= MAX_RELAY_MEDIA) {
+      static gint64 last_limit_log_us;
+      const gint64 at=g_get_monotonic_time();
+      if (!last_limit_log_us || at-last_limit_log_us>=5*G_USEC_PER_SEC) {
+         Log(LOG_WARN,"relay.media",
+             "Cannot allocate media mapping for channel %s: relay map limit reached (%u/%u). "
+             "Remove stale channel subscriptions or raise the relay limit.",
+             uuid,rr_relay_media_map_count,MAX_RELAY_MEDIA);
+         last_limit_log_us=at;
+      }
       return NULL;
    }
    struct relay_media *m = calloc(1, sizeof(*m));
 
    if (!m) {
+      Log(LOG_WARN,"relay.media",
+          "Cannot allocate relay media map for channel %s: out of memory",uuid);
       return NULL;
    }
    m->client = client;
@@ -69,8 +85,10 @@ struct relay_media *rr_relay_media_map(rrconn_t *client, const char *uuid, bool 
    }
 
    if (!m->stream) {
+      Log(LOG_WARN,"relay.media",
+          "Cannot map relay channel %s: no free media stream ID in 128-255 for this connection; "
+          "unsubscribe an unused stream",uuid);
       free(m);
-
       return NULL;
    }
    m->next = rr_relay_media_maps;
@@ -132,7 +150,9 @@ unsigned rrserver_relay_roomvoice_mapping(rrconn_t *client, const char *owner,
       roomvoice_forget(client, owner, NULL);
       return 0;
    }
-   if (!owner || !*owner || !room || !*room) return 0;
+   if (!owner || !*owner || !room || !*room ||
+       strlen(owner) >= sizeof(((rr_relay_roomvoice_t *)0)->owner) ||
+       strlen(room) >= sizeof(((rr_relay_roomvoice_t *)0)->room)) return 0;
    if (remove) {
       roomvoice_forget(client, owner, room);
       return 0;
@@ -161,13 +181,20 @@ unsigned rrserver_relay_roomvoice_mapping(rrconn_t *client, const char *owner,
       if (!in_use) { allocated = candidate; break; }
    }
    if (!allocated) {
-      Log(LOG_WARN, "roomvoice.mesh", "No free voice stream for %s", room);
+      Log(LOG_WARN, "roomvoice.mesh",
+          "Cannot attach voice room %s owner=%s: stream IDs 128-159 are occupied for this client. "
+          "Disconnect unused voice streams and try again.",room,owner);
       return 0;
    }
    rr_relay_roomvoice_t *entry = existing;
    if (!entry) {
       entry = calloc(1, sizeof(*entry));
-      if (!entry) return 0;
+      if (!entry) {
+         Log(LOG_WARN,"roomvoice.mesh",
+             "Cannot attach voice room %s owner=%s: out of memory allocating stream mapping",
+             room,owner);
+         return 0;
+      }
       entry->next = roomvoice_maps;
       roomvoice_maps = entry;
    }
@@ -180,6 +207,7 @@ unsigned rrserver_relay_roomvoice_mapping(rrconn_t *client, const char *owner,
    return allocated;
 }
 bool rrserver_relay_roomvoice_stream_in_use(rrconn_t *client, unsigned stream) {
+   if (!client) return false;
    for (rr_relay_roomvoice_t *p = roomvoice_maps; p; p = p->next)
       if (p->client == client && p->stream == stream &&
           !strcmp(p->token, client->token)) return true;
