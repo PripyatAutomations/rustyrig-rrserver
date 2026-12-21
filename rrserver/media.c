@@ -2262,8 +2262,9 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
                              speaker_failed ? "DEVICE_FAILED" :
                              speaker_ready ? "ready" : "opening";
       Log(active && mixed && speaker_ready ? LOG_INFO : LOG_WARN, "media.talker",
-          "Rig %s: talker 10s PCM buffers=%llu nonzero=%llu mixer-queued=%llu, latest-mixer=%s (%s), playback=%s, physical-sink=%s, rate=%u, channels=%u, serial=%s",
+          "Rig %s: channel=%s codec=%s talker 10s PCM buffers=%llu nonzero=%llu mixer-queued=%llu, latest-mixer=%s (%s), playback=%s, physical-sink=%s, rate=%u, channels=%u, serial=%s",
           rr_rig_registry_alias(rig.rigs, radio),
+          channel->uuid,channel->codec[0]?channel->codec:"-",
           (unsigned long long)total, (unsigned long long)active,
           (unsigned long long)mixed,
           sent ? "queued" : "not-queued", sink_state,
@@ -2308,6 +2309,20 @@ static void rrserver_talker_pcm(const char *channel_uuid, const void *samples, s
    (void)user_data;
    struct rr_mediachan *channel = media_chan_find_uuid(channel_uuid);
    rr_server_rig_t *radio = channel ? rr_rig_registry_find_uuid(rig.rigs, channel->rig_uuid) : NULL;
+   /* Preserve an actionable boundary diagnostic when the codec callback
+    * races channel removal or supplies no decoded PCM. Never fabricate a
+    * fallback graph destination, and never key PTT from decoded audio. */
+   if (!channel || !radio || !samples || !len) {
+      static gint64 last_missing_log_us;
+      const gint64 now=g_get_monotonic_time();
+      if (!last_missing_log_us || now-last_missing_log_us>=5*G_USEC_PER_SEC) {
+         last_missing_log_us=now;
+         Log(LOG_WARN,"media.talker",
+             "Decoded TX dropped at channel->rig boundary: channel=%s present=%d rig=%d pcm-bytes=%zu",
+             channel_uuid?channel_uuid:"(null)",channel!=NULL,radio!=NULL,len);
+      }
+      return;
+   }
    server_codec_rx_pcm(radio, channel, samples, len);
 }
 
