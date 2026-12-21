@@ -731,7 +731,7 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
    int16_t mono[4096];
    g_mutex_lock(&server_audio_lock);
    for (guint i = 0; i < capture->lanes->len; i++) {
-      const rr_graph_capture_lane_t *lane = g_ptr_array_index(capture->lanes, i);
+      rr_graph_capture_lane_t *lane = g_ptr_array_index(capture->lanes, i);
       /* A capture worker can outlive a graph revision until reload.
        * Never deliver its old source lane to a newly wired RX mixer. */
       if (!rrserver_audio_routing_capture_edge_live(lane->rig_uuid, capture->name,
