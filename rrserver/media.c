@@ -149,6 +149,7 @@ static void server_pcm_output_end(void) {
 static gboolean server_ic_reconcile(gpointer unused);
 static void server_ic_schedule(void);
 static void server_ic_shutdown(void);
+static void server_ic_routes_clear(void);
 static volatile gint server_audio_route_epoch;
 static void server_audio_rebind_hosts_locked(gint generation);
 void rrserver_media_audio_route_epoch_begin(void) {
@@ -165,7 +166,11 @@ void rrserver_media_audio_route_epoch_end(bool committed) {
    }
    g_mutex_unlock(&server_audio_lock);
    g_rw_lock_writer_unlock(&server_pcm_output_gate);
-   if(committed) server_ic_schedule();
+   if(committed) {
+      /* No old-generation IC data may cross a newly published revision. */
+      server_ic_routes_clear();
+      server_ic_schedule();
+   }
 }
 /* Reuse for graph-owned capture lanes and script PCM sources. */
 static bool server_audio_stream_format_ready(rr_audio_engine_t *engine,
@@ -176,6 +181,10 @@ static GHashTable *server_audio_detached;
 static gint server_audio_stopping;
 static GHashTable *server_script_sources;
 static GHashTable *server_ic_workers; /* owned name -> definition/revision */
+typedef struct { char source[80], target[80]; } server_ic_pcm_route_t;
+static server_ic_pcm_route_t server_ic_routes[RR_AUDIO_ROUTE_MAX_IC_LINKS];
+static unsigned server_ic_route_count;
+static GMutex server_ic_route_lock;
 static GHashTable *server_ic_attempts; /* identity+revision -> last attempt usec */
 static guint server_ic_reconcile_source;
 static guint server_ic_retry_source;
@@ -187,17 +196,64 @@ static gboolean graph_io_reconcile(gpointer unused);
 typedef struct {
    char definition[160];
    uint64_t revision;
+   unsigned rate;
    gint64 started_us;
    gboolean ready;
 } server_ic_running_t;
 /* fwdsp has a short flat processor namespace. Preserve human-readable
  * IDs for ordinary ic.N instances; encode nested instance paths with a
  * stable digest, never truncate (which could alias unrelated workers). */
-static void server_ic_output_discard(const char *name,const void *pcm,
-                                    size_t bytes,void *unused) {
-   (void)name;(void)pcm;(void)bytes;(void)unused;
-   /* Until a typed output cable is explicitly provisioned, there is no
-    * destination. An IC must never implicitly connect to a radio or PTT. */
+static void server_ic_routes_clear(void) {
+   g_mutex_lock(&server_ic_route_lock);
+   server_ic_route_count=0;
+   g_mutex_unlock(&server_ic_route_lock);
+}
+/* This callback executes in fwdsp's manager reactor, never a real-time PCM
+ * callback. Copy only the validated, current-generation ready connections
+ * under a short lock, then fan out through explicit processor stdin frames.
+ * A missing cable, failed worker, or incompatible rate is always silence. */
+static void server_ic_output_forward(const char *name,const void *pcm,
+                                     size_t bytes,void *unused) {
+   (void)unused;
+   if(!name || !pcm || !bytes || (bytes&1)) return;
+   char source[80];
+   if(g_snprintf(source,sizeof(source),"proc.%s",name)>=(int)sizeof(source))
+      return;
+   char targets[RR_AUDIO_ROUTE_MAX_IC_LINKS][80];
+   unsigned count=0;
+   g_mutex_lock(&server_ic_route_lock);
+   for(unsigned i=0;i<server_ic_route_count;i++) {
+      const server_ic_pcm_route_t *edge=&server_ic_routes[i];
+      if(!strcmp(edge->source,source))
+         g_strlcpy(targets[count++],edge->target,sizeof(targets[0]));
+   }
+   g_mutex_unlock(&server_ic_route_lock);
+   for(unsigned i=0;i<count;i++)
+      (void)fwdsp_processor_write(targets[i],pcm,bytes);
+}
+static void server_ic_routes_publish(const rr_audio_route_document_t *doc) {
+   server_ic_pcm_route_t next[RR_AUDIO_ROUTE_MAX_IC_LINKS]={0};
+   unsigned count=0;
+   for(unsigned i=0;doc && i<doc->ic_link_count &&
+                   i<RR_AUDIO_ROUTE_MAX_IC_LINKS;i++) {
+      const rr_audio_route_ic_link_t *edge=&doc->ic_links[i];
+      const server_ic_running_t *src=server_ic_workers?
+         g_hash_table_lookup(server_ic_workers,edge->source):NULL;
+      const server_ic_running_t *dst=server_ic_workers?
+         g_hash_table_lookup(server_ic_workers,edge->target):NULL;
+      /* Only ready, identical-clock GStreamer hosts may exchange mono
+       * S16LE frames. Native graph endpoints require separate host adapters
+       * and are intentionally NOT bound by this processor-to-processor path. */
+      if(!src || !dst || !src->ready || !dst->ready ||
+         !src->rate || src->rate!=dst->rate) continue;
+      rrserver_ic_processor_name(edge->source,next[count].source);
+      rrserver_ic_processor_name(edge->target,next[count].target);
+      count++;
+   }
+   g_mutex_lock(&server_ic_route_lock);
+   if(count) memcpy(server_ic_routes,next,count*sizeof(next[0]));
+   server_ic_route_count=count;
+   g_mutex_unlock(&server_ic_route_lock);
 }
 static char *server_ic_gst_pipeline(const rr_compound_catalog_t *catalog,
                                    const char *definition,
@@ -406,11 +462,12 @@ static gboolean server_ic_reconcile(gpointer unused) {
       rrserver_ic_processor_name(host->instance_path,worker);
       /* Native mode provides the same readiness contract at every PCM rate. */
       gboolean started=fwdsp_audio_native_processor_start(worker,pipeline,
-                                           server_ic_output_discard,NULL);
+                                           server_ic_output_forward,NULL);
       if(started) {
          server_ic_running_t *running=g_new0(server_ic_running_t,1);
          g_strlcpy(running->definition,host->definition_id,sizeof(running->definition));
          running->revision=host->definition_revision;
+         running->rate=rate;
          running->started_us=g_get_monotonic_time();
          g_hash_table_insert(server_ic_workers,g_strdup(host->instance_path),running);
          Log(LOG_INFO,"ic.worker","Spawned isolated %u Hz GStreamer IC %s (%s rev 0x%llx); awaiting PLAYING; pins disconnected",
@@ -422,6 +479,7 @@ static gboolean server_ic_reconcile(gpointer unused) {
       }
       g_free(pipeline);
    }
+   server_ic_routes_publish(doc);
    rr_compound_catalog_free(catalog);
    g_free(doc);
    g_free(desired);
@@ -442,6 +500,7 @@ static gboolean server_ic_retry(gpointer unused) {
    return G_SOURCE_CONTINUE;
 }
 static void server_ic_shutdown(void) {
+   server_ic_routes_clear();
    if(server_ic_retry_source) {
       g_source_remove(server_ic_retry_source);
       server_ic_retry_source=0;
