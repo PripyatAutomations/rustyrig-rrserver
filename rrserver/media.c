@@ -241,7 +241,7 @@ static void server_ic_rx_pcm(const char *uuid,const int16_t *mono,size_t frames)
    if(!uuid || !mono || frames==0 || frames>960 ||
       g_atomic_int_get(&server_audio_stopping)) return;
    char id[128];
-   g_snprintf(id,sizeof(id),"%s.capture.lq",uuid);
+   g_snprintf(id,sizeof(id),"%s.mix.rx.lq",uuid);
    char workers[RR_AUDIO_ROUTE_MAX_IC_LINKS][80];
    unsigned count=0;
    g_mutex_lock(&server_ic_route_lock);
@@ -319,7 +319,7 @@ static void server_ic_routes_publish(const rr_audio_route_document_t *doc) {
       } else if(dst && dst->ready && dst->rate==16000 && !src) {
          for(unsigned j=0;j<doc->rig_count;j++) {
             char endpoint[128];
-            g_snprintf(endpoint,sizeof(endpoint),"%s.capture.lq",
+            g_snprintf(endpoint,sizeof(endpoint),"%s.mix.rx.lq",
                        doc->rigs[j].uuid);
             if(strcmp(edge->source,endpoint)) continue;
             g_strlcpy(next[count].source,edge->source,sizeof(next[count].source));
