@@ -3549,7 +3549,10 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
                                  "snapshot TEXT NOT NULL, updated_by TEXT NOT NULL,"
                                  "updated_at INTEGER NOT NULL)",
                                  NULL, NULL, NULL) != SQLITE_OK) {
-      admin_routing_failed(client, audio, "Server Routing database unavailable");
+      Log(LOG_WARN, "routing", "Cannot open routing storage for %s: %s",
+          action, configdb ? sqlite3_errmsg(configdb) : "no config database connection");
+      admin_routing_failed(client, audio,
+         "Routing storage is unavailable on the server. Ask the server administrator to check the routing log and configuration database.");
       return;
    }
    /* Reconcile before loading the revision: the returned snapshot and
@@ -3560,13 +3563,23 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
    sqlite3_stmt *stmt = NULL;
    gint64 revision = 0;
    gchar *existing = NULL;
-   if (sqlite3_prepare_v2(configdb, "SELECT revision,snapshot FROM server_routing_graphs WHERE name=?1", -1, &stmt, NULL) == SQLITE_OK) {
-      sqlite3_bind_text(stmt, 1, graph_name, -1, SQLITE_STATIC);
-      if (sqlite3_step(stmt) == SQLITE_ROW) {
-         revision = sqlite3_column_int64(stmt, 0);
-         const char *value = (const char *)sqlite3_column_text(stmt, 1);
-         existing = g_strdup(value ? value : "");
-      }
+   int read_rc = sqlite3_prepare_v2(configdb,
+      "SELECT revision,snapshot FROM server_routing_graphs WHERE name=?1", -1, &stmt, NULL);
+   if (read_rc == SQLITE_OK)
+      read_rc = sqlite3_bind_text(stmt, 1, graph_name, -1, SQLITE_STATIC);
+   if (read_rc == SQLITE_OK)
+      read_rc = sqlite3_step(stmt);
+   if (read_rc == SQLITE_ROW) {
+      revision = sqlite3_column_int64(stmt, 0);
+      const char *value = (const char *)sqlite3_column_text(stmt, 1);
+      existing = g_strdup(value ? value : "");
+   } else if (read_rc != SQLITE_DONE) {
+      Log(LOG_WARN, "routing", "Cannot read the saved %s graph for %s (SQLite %d): %s",
+          graph_name, action, read_rc, sqlite3_errmsg(configdb));
+      sqlite3_finalize(stmt);
+      admin_routing_failed(client, audio,
+         "The server could not read the saved routing graph. No changes were made; ask the server administrator to check the routing log.");
+      return;
    }
    sqlite3_finalize(stmt);
    if (!existing) {
@@ -3592,8 +3605,8 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
             schema = g_key_file_get_integer(header, "audio-routing", "version", NULL);
          char *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, data, -1);
          Log(LOG_INFO, "routing",
-             "SrvRouting PUT payload: actor=%s expected-revision=%s schema=%d bytes=%zu sha256=%s",
-             client->chatname, expect, schema, strlen(data), digest ? digest : "(unavailable)");
+             "SrvRouting PUT payload: actor=%s schema=%d bytes=%zu sha256=%s",
+             client->chatname, schema, strlen(data), digest ? digest : "(unavailable)");
          g_free(digest);
          g_key_file_unref(header);
       }
@@ -3604,12 +3617,22 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
       char audio_error[256] = {0};
       const gboolean device_change = audio && rrserver_audio_routing_devices_changed(data);
       const gboolean ptt_change = audio && rrserver_audio_routing_ptt_changed(data);
-      if (!*expect || !end || *end || errno == ERANGE || requested != revision) {
-         admin_routing_failed(client, audio, "Server Routing revision changed; refresh before saving");
+      if (!*expect || end == expect || *end || errno == ERANGE || requested < 0) {
+         admin_routing_failed(client, audio,
+            "Apply request is missing a valid graph revision. Keep a copy of the draft, then refresh before applying.");
+      } else if (requested != revision) {
+         char *reason = g_strdup_printf(
+            "Server Routing revision changed (submitted 0x%" G_GINT64_MODIFIER "x, current 0x%" G_GINT64_MODIFIER "x). "
+            "No changes saved. Keep a copy of your draft, refresh the graph, then reapply your edits.",
+            (guint64)requested, (guint64)revision);
+         admin_routing_failed(client, audio, reason);
+         g_free(reason);
       } else if (ptt_change && whos_talking()) {
-         admin_routing_failed(client, audio, "PTT control wiring cannot change while a transmitter is active");
+         admin_routing_failed(client, audio,
+            "PTT wiring changes were not applied: a transmitter is active. Wait until TX ends, then apply again.");
       } else if (device_change && whos_talking()) {
-         admin_routing_failed(client, audio, "Audio device changes are blocked during an active transmission");
+         admin_routing_failed(client, audio,
+            "Audio device changes were not applied: a transmitter is active. Wait until TX ends, then apply again.");
       } else if (audio ? !rrserver_audio_routing_document_validate(data, audio_error, sizeof(audio_error))
                        : !rr_control_graph_text_validate(data, &validation_error)) {
          if (audio) {
@@ -3626,62 +3649,91 @@ static void admin_routing_config(rrconn_t *client, dict *request, const char *ac
          admin_routing_failed(client, audio, reason);
          g_free(reason);
       } else {
-         gboolean ok = sqlite3_exec(configdb, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK;
+         const int begin_rc = sqlite3_exec(configdb, "BEGIN IMMEDIATE", NULL, NULL, NULL);
+         const bool begun = begin_rc == SQLITE_OK;
+         const char *storage_stage = begun ? "prepare write" : "begin transaction";
+         const char *failure = NULL;
          sqlite3_stmt *put = NULL;
-         if (ok && sqlite3_prepare_v2(configdb,
-                                      "INSERT INTO server_routing_graphs(name,revision,snapshot,updated_by,updated_at)"
-                                      " VALUES(?5,?1,?2,?3,strftime('%s','now'))"
-                                      " ON CONFLICT(name) DO UPDATE SET revision=excluded.revision,"
-                                      "snapshot=excluded.snapshot,updated_by=excluded.updated_by,"
-                                      "updated_at=excluded.updated_at WHERE revision=?4",
-                                      -1, &put, NULL) == SQLITE_OK) {
-            sqlite3_bind_int64(put, 1, revision + 1);
-            sqlite3_bind_text(put, 2, data, -1, SQLITE_TRANSIENT);
-            sqlite3_bind_text(put, 3, client->chatname, -1, SQLITE_TRANSIENT);
-            sqlite3_bind_int64(put, 4, revision);
-            sqlite3_bind_text(put, 5, graph_name, -1, SQLITE_STATIC);
-            ok = sqlite3_step(put) == SQLITE_DONE && sqlite3_changes(configdb) == 1;
-         } else {
-            ok = FALSE;
+         int write_rc = begun ? sqlite3_prepare_v2(configdb,
+               "INSERT INTO server_routing_graphs(name,revision,snapshot,updated_by,updated_at)"
+               " VALUES(?5,?1,?2,?3,strftime('%s','now'))"
+               " ON CONFLICT(name) DO UPDATE SET revision=excluded.revision,"
+               "snapshot=excluded.snapshot,updated_by=excluded.updated_by,"
+               "updated_at=excluded.updated_at WHERE revision=?4",
+               -1, &put, NULL) : begin_rc;
+         if (write_rc == SQLITE_OK) {
+            storage_stage = "bind write";
+            write_rc = sqlite3_bind_int64(put, 1, revision + 1);
+            if (write_rc == SQLITE_OK) write_rc = sqlite3_bind_text(put, 2, data, -1, SQLITE_TRANSIENT);
+            if (write_rc == SQLITE_OK) write_rc = sqlite3_bind_text(put, 3, client->chatname, -1, SQLITE_TRANSIENT);
+            if (write_rc == SQLITE_OK) write_rc = sqlite3_bind_int64(put, 4, revision);
+            if (write_rc == SQLITE_OK) write_rc = sqlite3_bind_text(put, 5, graph_name, -1, SQLITE_STATIC);
+            if (write_rc == SQLITE_OK) {
+               storage_stage = "write revision";
+               write_rc = sqlite3_step(put);
+            }
+         }
+         if (write_rc != SQLITE_DONE) {
+            Log(LOG_WARN, "routing", "Cannot %s for %s graph revision %" G_GINT64_FORMAT " (SQLite %d): %s",
+                storage_stage, graph_name, revision + 1, write_rc, sqlite3_errmsg(configdb));
+            failure = "The server could not write the routing revision. Ask the server administrator to check the routing log.";
+         } else if (sqlite3_changes(configdb) != 1) {
+            failure = "The saved routing revision changed during Apply. Copy your draft and refresh before reapplying.";
          }
          sqlite3_finalize(put);
-         /* Stage runtime activation before committing the revision. A failed
-          * physical reload must leave the previous persistent graph intact.
-          * Save a live snapshot separately: the running graph may contain
-          * migrated nodes not yet represented by the older DB text. */
-         char *previous_live = ok && audio ? rrserver_audio_routing_snapshot() : NULL;
+
+         /* Stage live changes before committing SQLite. Restore from the
+          * actual live snapshot when runtime or persistence fails. */
+         char *previous_live = !failure && audio ? rrserver_audio_routing_snapshot() : NULL;
          bool applied_new = false;
-         if (ok && audio) {
+         if (!failure && audio) {
             const gint64 apply_start = g_get_monotonic_time();
             applied_new = rrserver_audio_routing_apply(data);
             runtime_ok = applied_new;
             Log(runtime_ok ? LOG_INFO : LOG_WARN, "routing",
-                "SrvRouting staged graph apply duration=%" G_GINT64_FORMAT "ms success=%d",
-                (g_get_monotonic_time() - apply_start) / 1000, runtime_ok);
-            if (runtime_ok && device_change) {
+                "PCM graph activation for revision %" G_GINT64_FORMAT ": %s (%" G_GINT64_FORMAT " ms)",
+                revision + 1, runtime_ok ? "staged" : "failed",
+                (g_get_monotonic_time() - apply_start) / 1000);
+            if (!runtime_ok) {
+               failure = "The server could not activate the PCM graph. Check the server routing and audio.graph logs.";
+            } else if (device_change) {
                const gint64 reload_start = g_get_monotonic_time();
                runtime_ok = rrserver_media_audio_reload_devices();
                Log(runtime_ok ? LOG_INFO : LOG_WARN, "routing",
-                   "SrvRouting staged device reload duration=%" G_GINT64_FORMAT "ms success=%d",
-                   (g_get_monotonic_time() - reload_start) / 1000, runtime_ok);
+                   "Audio device reload for PCM revision %" G_GINT64_FORMAT ": %s (%" G_GINT64_FORMAT " ms)",
+                   revision + 1, runtime_ok ? "staged" : "failed",
+                   (g_get_monotonic_time() - reload_start) / 1000);
+               if (!runtime_ok)
+                  failure = "The PCM graph loaded, but audio devices did not reopen. Check the selected devices and the server audio.device log.";
             }
          }
-         const bool committed = ok && runtime_ok &&
-            sqlite3_exec(configdb, "COMMIT", NULL, NULL, NULL) == SQLITE_OK;
-         if (!committed) {
-            sqlite3_exec(configdb, "ROLLBACK", NULL, NULL, NULL);
+         if (!failure && sqlite3_exec(configdb, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
+            Log(LOG_WARN, "routing", "Could not commit %s graph revision %" G_GINT64_FORMAT ": %s",
+                graph_name, revision + 1, sqlite3_errmsg(configdb));
+            failure = "The server could not commit the routing revision. Ask the server administrator to check the routing log.";
+         }
+         if (failure) {
+            const bool storage_ok = !begun || sqlite3_get_autocommit(configdb) ||
+               sqlite3_exec(configdb, "ROLLBACK", NULL, NULL, NULL) == SQLITE_OK;
+            if (!storage_ok)
+               Log(LOG_CRIT, "routing", "Could not roll back %s graph revision %" G_GINT64_FORMAT ": %s",
+                   graph_name, revision + 1, sqlite3_errmsg(configdb));
+            const char *live_status = "";
             if (audio && applied_new) {
                const char *previous = previous_live ? previous_live : existing;
                const bool restored = rrserver_audio_routing_apply(previous);
                const bool restored_pcm = !device_change || (restored && rrserver_media_audio_reload_devices());
                Log(restored && restored_pcm ? LOG_INFO : LOG_CRIT, "routing",
-                   "SrvRouting staged change rejected: previous live graph restore=%s PCM restore=%s; SQLite graph unchanged",
-                   restored ? "ok" : "failed", restored_pcm ? "ok" : "failed");
+                   "Previous live PCM graph restore=%s device restore=%s",
+                   restored ? "ok" : "failed",
+                   !device_change ? "not needed" : !restored ? "not attempted" : restored_pcm ? "ok" : "failed");
+               live_status = restored && restored_pcm ? " Previous live graph restored." :
+                  " Previous live audio could not be fully restored. Ask the administrator to verify the live graph and devices before using it.";
             }
-            admin_routing_failed(client, audio,
-                 !ok ? "Server Routing save failed or revision conflict" :
-                 !runtime_ok ? "SrvRouting live activation failed; previous graph restored, no changes saved (see routing/audio.device log)" :
-                 "SrvRouting SQLite commit failed; previous graph restored");
+            char *reason = g_strdup_printf("%s%s%s", failure,
+               storage_ok ? " No changes saved." : " Storage rollback failed; verify the saved revision before retrying.", live_status);
+            admin_routing_failed(client, audio, reason);
+            g_free(reason);
          } else {
             saved = TRUE;
             revision++;

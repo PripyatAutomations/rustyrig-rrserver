@@ -346,8 +346,12 @@ enabled=false
             action(owner, "audio-routing-put", original, str(base_revision))
             rejection = owner.until(lambda m:
                 m.get("msg", {}).get("type") == "error")
-            assert "revision changed" in rejection.get(
-                "error", {}).get("msg", "").lower(), rejection
+            detail = rejection.get("error", {}).get("msg", "").lower()
+            assert "revision changed" in detail, rejection
+            assert f"submitted {base_revision:#x}" in detail, rejection
+            assert f"current {base_revision + 1:#x}" in detail, rejection
+            assert "no changes saved" in detail, rejection
+            assert "refresh" in detail, rejection
             # Rejected writes do not send a snapshot; explicitly fetch the
             # authoritative graph and verify that the newer edit survived.
             action(owner, "audio-routing-get")

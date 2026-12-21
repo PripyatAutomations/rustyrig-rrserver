@@ -1,5 +1,9 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Diagnose stale routing revisions, storage failures, graph activation,
+    audio-device reload, and rollback separately. Preserve the draft and report
+    whether the previous live audio was actually restored.
+
   * Publish installed GStreamer/LV2 PCM and static GNU Radio stream pad
     descriptors with the signed, owner-scoped Remote plugin catalog.
     Descriptors never create devices, worker processes, wires or TX grants.
@@ -109,7 +113,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Sun, 20 Dec 2026 12:59:25 -0500
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 21 Dec 2026 05:01:12 -0500
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 

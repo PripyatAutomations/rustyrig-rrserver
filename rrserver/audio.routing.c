@@ -766,6 +766,7 @@ bool rrserver_audio_routing_apply(const char *text) {
    }
    tone_runtime_t *next_tones[RR_AUDIO_ROUTE_MAX_TONES] = {0};
    if (!tone_stage(next, next_tones)) {
+      Log(LOG_WARN, "audio.graph", "Rejected PCM graph: tone detector state could not be prepared; active graph unchanged");
       rr_audio_graph_rate_transition_free(prepared);
       rr_compound_plan_free(next_ic);
       g_free(next);
@@ -778,6 +779,7 @@ bool rrserver_audio_routing_apply(const char *text) {
    if (!rr_audio_graph_rate_transition_publish(prepared,
                                       server_rate_publish_check, NULL)) {
       g_mutex_unlock(&route_lock);
+      Log(LOG_WARN, "audio.graph.rate", "Rejected PCM graph: prepared rate transition could not be published; active graph unchanged");
 #ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
       rrserver_media_audio_route_epoch_end(false);
 #endif
