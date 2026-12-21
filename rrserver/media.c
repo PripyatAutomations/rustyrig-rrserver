@@ -165,13 +165,13 @@ void rrserver_media_audio_route_epoch_end(bool committed) {
       const gint generation = g_atomic_int_add(&server_audio_route_epoch, 1) + 1;
       server_audio_rebind_hosts_locked(generation);
    }
+   /* Revoke old IC routes while the same exclusive epoch gate still
+    * covers worker callbacks. There must be no window where the new PCM
+    * document is active but a previous revision's IC edges can deliver. */
+   if(committed) server_ic_routes_clear();
    g_mutex_unlock(&server_audio_lock);
    g_rw_lock_writer_unlock(&server_pcm_output_gate);
-   if(committed) {
-      /* No old-generation IC data may cross a newly published revision. */
-      server_ic_routes_clear();
-      server_ic_schedule();
-   }
+   if(committed) server_ic_schedule();
 }
 /* Reuse for graph-owned capture lanes and script PCM sources. */
 static bool server_audio_stream_format_ready(rr_audio_engine_t *engine,
@@ -277,10 +277,13 @@ static void server_ic_output_forward(const char *name,const void *pcm,
                                      size_t bytes,void *unused) {
    (void)unused;
    if(!name || !pcm || !bytes || (bytes&1) ||
-      g_atomic_int_get(&server_audio_stopping)) return;
+      g_atomic_int_get(&server_audio_stopping) ||
+      !server_pcm_output_begin()) return;
    char source[80];
-   if(g_snprintf(source,sizeof(source),"proc.%s",name)>=(int)sizeof(source))
+   if(g_snprintf(source,sizeof(source),"proc.%s",name)>=(int)sizeof(source)) {
+      server_pcm_output_end();
       return;
+   }
    server_ic_pcm_route_t targets[RR_AUDIO_ROUTE_MAX_IC_LINKS];
    unsigned count=0;
    g_mutex_lock(&server_ic_route_lock);
@@ -299,6 +302,7 @@ static void server_ic_output_forward(const char *name,const void *pcm,
          (void)fwdsp_processor_write(targets[i].target,pcm,bytes);
       }
    }
+   server_pcm_output_end();
 }
 static void server_ic_routes_publish(const rr_audio_route_document_t *doc) {
    server_ic_pcm_route_t next[RR_AUDIO_ROUTE_MAX_IC_LINKS]={0};
