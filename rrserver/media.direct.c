@@ -666,6 +666,10 @@ static void sent(const char *event, const void *data, size_t length, rrconn_t *c
       dict_add(d, "media.direct-key", key);
       dict_add_ulong(d, "media.direct-ssrc", g->ssrc);
       dict_add(d, "media.direct-security", pool->encrypted ? "aes128cm-sha1-80" : "null-sha1-80");
+      /* The client treats a private key/SSRC without a bounded lease as
+       * invalid and correctly falls back to WebSocket. Include this on
+       * every successful subscribe reply, not just "available" offers. */
+      dict_add_ulong(d, "media.direct-lease-seconds", 300);
 
       return;
    }
@@ -739,6 +743,9 @@ bool rrserver_direct_relay_grant(rrconn_t *client, dict *d, unsigned stream, uns
    dict_add(d, "media.direct-key", key);
    dict_add_ulong(d, "media.direct-ssrc", g->ssrc);
    dict_add(d, "media.direct-security", pool->encrypted ? "aes128cm-sha1-80" : "null-sha1-80");
+   /* Identical lease contract for a relayed client using the home RTP
+    * pool; otherwise the client discards this complete referral. */
+   dict_add_ulong(d, "media.direct-lease-seconds", 300);
    dict_add_ulong(d, "media.owner-stream", stream);
 
    return true;
