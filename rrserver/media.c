@@ -2343,7 +2343,16 @@ bool rrserver_media_audio_init(void) {
       graph_audio_max_gap_ms = 0;
       graph_audio_work_total_us = graph_audio_slow_work = 0;
       graph_audio_max_work_us = 0;
-      graph_audio_timer = g_timeout_add(20, graph_audio_tick, NULL);
+      /* The audio scheduler shares the core main context with catalog and
+       * network work. Prioritize its deadline over ordinary idle/control
+       * callbacks without creating a second thread that could race graph
+       * edits or silently bypass the explicit routing epoch. A blocking
+       * callback can still stall it; work/gap diagnostics expose that. */
+      GSource *source = g_timeout_source_new(20);
+      g_source_set_priority(source, G_PRIORITY_HIGH);
+      g_source_set_callback(source, graph_audio_tick, NULL, NULL);
+      graph_audio_timer = g_source_attach(source, NULL);
+      g_source_unref(source);
    }
    Log(graph_audio_timer ? LOG_INFO : LOG_WARN, "audio.graph",
        "Graph PCM clock: %s at 20 ms; physical capture and software sources share the clock",
