@@ -582,6 +582,33 @@ static bool server_compound_plan_prepare(const rr_audio_route_document_t *doc,
          ok=FALSE;
       }
    }
+   /* A direct worker cycle has no delay or bounded feedback contract:
+    * reject it before a callback could endlessly circulate PCM frames.
+    * Future DSP feedback must use an explicit latency/feedback block. */
+   if(ok && doc->ic_link_count) {
+      gboolean reach[RR_AUDIO_ROUTE_MAX_ADDONS][RR_AUDIO_ROUTE_MAX_ADDONS]={{0}};
+      for(unsigned i=0;i<doc->ic_link_count;i++) {
+         const rr_audio_route_ic_link_t *edge=&doc->ic_links[i];
+         gint from=-1,to=-1;
+         for(unsigned j=0;j<doc->addon_count;j++) {
+            if(!rr_audio_route_compound_instance_definition(&doc->addons[j]))
+               continue;
+            if(!strcmp(edge->source,doc->addons[j].id)) from=(gint)j;
+            if(!strcmp(edge->target,doc->addons[j].id)) to=(gint)j;
+         }
+         if(from>=0 && to>=0) reach[from][to]=TRUE;
+      }
+      for(unsigned k=0;k<doc->addon_count;k++)
+         for(unsigned i=0;i<doc->addon_count;i++)
+            for(unsigned j=0;j<doc->addon_count;j++)
+               reach[i][j] |= reach[i][k] && reach[k][j];
+      for(unsigned i=0;i<doc->addon_count;i++) if(reach[i][i]) {
+         if(error && error_size)
+            g_strlcpy(error,"IC-to-IC PCM feedback cycle requires an explicit delay block",error_size);
+         ok=FALSE;
+         break;
+      }
+   }
    rr_compound_plan_t *plan=ok?
       rr_compound_plan_build(catalog,root,error,error_size):NULL;
    ok=plan!=NULL;
