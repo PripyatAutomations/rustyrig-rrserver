@@ -41,6 +41,9 @@
 #include <rrserver/database.h>
 #endif
 
+/* Standalone PTT tests omit the media producer state machinery. */
+extern void rrserver_media_rx_pause_reconcile(void) __attribute__((weak));
+
 /* Standalone PTT tests omit the routing module. In a normal server the
  * routing executor supplies this additional inhibit-only gate. */
 extern bool rrserver_audio_routing_ptt_allowed(const char *uuid) __attribute__((weak));
@@ -811,6 +814,12 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
 
    if (!ptt && vfo >= VFO_A && vfo < MAX_VFOS) {
       ptt_recording_id[vfo][0] = '\0';
+   }
+
+   /* The actual producer gate, rather than the PTT flag alone, decides
+    * whether a subscribed RX channel has intentionally stopped. */
+   if (rrserver_media_rx_pause_reconcile) {
+      rrserver_media_rx_pause_reconcile();
    }
 
    // Broadcast immediate cat.state so clients see TX state without waiting

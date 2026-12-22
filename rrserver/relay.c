@@ -13,6 +13,7 @@
 #include <rrserver/relay.h>
 #include <rrserver/connection.state.h>
 #include <rrserver/media.direct.h>
+#include <rrserver/media.h>
 #include <rrserver/supervision.h>
 #include <librrprotocol/ws.mediachan.h>
 #include <librrprotocol/media.health.h>
@@ -1743,6 +1744,13 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
                             m->room, m->uuid, m->direction, m->stream);
                      }
                   }
+               } else if (!strcmp(media_cmd, "pause") || !strcmp(media_cmd, "resume")) {
+                  /* The signed owner and room were validated above. Only
+                   * an established RX audio subscription can change state. */
+                  if (!m->subscribed || m->direction != RR_BINFRAME_DIR_RX ||
+                      m->subsystem != RR_BINFRAME_SUBSYS_AUDIO) {
+                     break;
+                  }
                } else if (!strcmp(media_cmd, "unsubscribed") || !strcmp(media_cmd, "chan-remove")) {
                   m->subscribed = false;
                } else if (!strcmp(media_cmd, "frame")) {
@@ -2218,6 +2226,7 @@ void rrserver_relay_register_events(void) {
    event_on_binary("media.frame.tx.channel", rr_relay_proxy_tx_frame, NULL);
    event_on_binary(RR_MEDIA_FANOUT_EVENT, rr_relay_media_fanout, NULL);
    event_on_binary(RR_MEDIA_DEMAND_EVENT, rr_relay_media_demand, NULL);
+   event_on_binary(RRSERVER_MEDIA_PAUSE_EVENT, rr_relay_media_pause, NULL);
    event_on_binary(RR_SERVER_ROUTE_EVENT, route_request, NULL);
    event_on_binary(RR_SERVER_SEND_EVENT, rr_relay_send_remote, NULL);
    event_on_binary(RR_SERVER_PUBLISH_EVENT, rr_relay_publish, NULL);

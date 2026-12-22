@@ -37,6 +37,7 @@
 #include <librrprotocol/ws.mediachan.h>
 #include <rrserver/bridge.manager.h>
 #include <rrserver/room.modes.h>
+#include <rrserver/media.h>
 
 extern time_t now;
 
@@ -263,6 +264,60 @@ static bool media_init_channel_codec(rrconn_t *cptr, struct rr_mediachan *cp) {
 
 // The registry; the program (rrserver) fills this in via media_chan_add()
 struct rr_mediachan media_channels[MAX_MEDIA_CHANNELS];
+
+/* Core-owned runtime state, separate from the advertised channel identity. */
+static bool media_rx_paused[MAX_MEDIA_CHANNELS];
+
+static void media_send_rx_pause(rrconn_t *client, const struct rr_mediachan *channel,
+                                bool paused) {
+   dict *d = dict_new();
+   if (!d) {
+      return;
+   }
+   dict_add(d, "msg.type", "media");
+   dict_add(d, "media.cmd", paused ? "pause" : "resume");
+   dict_add(d, "media.chan-uuid", channel->uuid);
+   dict_add(d, "media.reason", "half-duplex-tx");
+   dict_add_ulong(d, "media.ts", now);
+   ws_send_dict(NULL, client, d, WEBSOCKET_OP_TEXT);
+   dict_free(d);
+}
+
+void rrserver_media_send_rx_pause(rrconn_t *client, const struct rr_mediachan *channel,
+                                  bool paused) {
+   if (!client || !client->authenticated || !channel || !channel->uuid[0] ||
+       channel->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
+       channel->direction != RR_BINFRAME_DIR_RX ||
+       !chan_id_in_array(client->rx_channels, MAX_RX_CHANNELS,
+                         channel - media_channels + 1) ||
+       !media_client_in_channel_room(client, channel)) {
+      return;
+   }
+   media_send_rx_pause(client, channel, paused);
+}
+
+void rrserver_media_set_rx_paused(struct rr_mediachan *channel, bool paused) {
+   if (!channel || !channel->uuid[0] ||
+       channel->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
+       channel->direction != RR_BINFRAME_DIR_RX) {
+      return;
+   }
+   const unsigned index = channel - media_channels;
+   if (index >= MAX_MEDIA_CHANNELS || media_rx_paused[index] == paused) {
+      return;
+   }
+   media_rx_paused[index] = paused;
+   Log(LOG_DEBUG, "ws.media",
+       "RX media %s: room=%s channel=%s reason=half-duplex-tx",
+       paused ? "paused" : "resumed", channel->room, channel->uuid);
+   for (rrconn_t *client = http_client_list; client; client = client->next) {
+      if (client->is_ws) {
+         rrserver_media_send_rx_pause(client, channel, paused);
+      }
+   }
+   rrserver_media_pause_event_t state = {.channel = channel, .paused = paused};
+   event_emit_binary(RRSERVER_MEDIA_PAUSE_EVENT, NULL, &state, sizeof(state));
+}
 /* Counts network AUDIO RX frame deliveries, not PCM samples or codec setup.
  * The counter increments only when a subscriber's transport accepts a
  * frame. One wire frame fanned out to three listeners counts as three
@@ -346,6 +401,7 @@ struct rr_mediachan *media_chan_add(uint8_t subsystem, uint8_t direction, uint8_
          continue;
       }
       cp = &media_channels[i];
+      media_rx_paused[i] = false;
       memset(cp, 0, sizeof(*cp));
       media_gen_uuid(cp->uuid, sizeof(cp->uuid));
       cp->subsystem = subsystem;
@@ -413,6 +469,7 @@ struct rr_mediachan *media_chan_find_uuid(const char *uuid) {
 
 void media_channels_free(void) {
    memset(media_channels, 0, sizeof(media_channels));
+   memset(media_rx_paused, 0, sizeof(media_rx_paused));
 }
 
 // Remove a channel by uuid; returns false on OK. Does not notify clients -
@@ -427,6 +484,7 @@ bool media_chan_remove(const char *uuid) {
    Log(LOG_DEBUG, "ws.media", "Removed media channel %s (subsys 0x%02X dir %s vfo %u rig %u)",
        media_chan_description(cp, NULL, description, sizeof(description)), cp->subsystem, (cp->direction == RR_BINFRAME_DIR_TX ? "tx" : "rx"), cp->vfo,
        cp->rig);
+   media_rx_paused[cp - media_channels] = false;
    memset(cp, 0, sizeof(*cp));
 
    return false;
@@ -1109,6 +1167,13 @@ bool ws_handle_mediachan_msg(rrconn_t *cptr, dict *d) {
          dict_add(sub, "media.codec", cp->codec);
       }
       ws_send_dict(NULL, cptr, sub, WEBSOCKET_OP_TEXT);
+      /* A new or renewed subscription must see the current state before
+       * starting to expect PCM. Send a separate operation so older clients
+       * can still parse the ordinary subscription acknowledgement. */
+      if (!is_tx && cp->subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
+          media_rx_paused[chan_id - 1]) {
+         rrserver_media_send_rx_pause(cptr, cp, true);
+      }
 
       if (!already_subscribed) {
          event_emit_dict("media.subscribed", cptr, sub);

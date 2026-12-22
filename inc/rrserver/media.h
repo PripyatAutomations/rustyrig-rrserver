@@ -63,6 +63,18 @@ extern bool rrserver_media_sdr_push(const char *slice_name, const void *pcm, siz
 extern bool rrserver_media_rx_requested(struct rr_server_rig *radio);
 extern bool rrserver_media_init(void);
 struct rr_mediachan;
+/* Server core only. PAUSE describes the actual RX producer gate, not PTT
+ * permission or the persisted graph. The relay event carries a borrowed
+ * channel pointer for synchronous dispatch. */
+#define RRSERVER_MEDIA_PAUSE_EVENT "server.media.rx.pause"
+typedef struct {
+   const struct rr_mediachan *channel;
+   bool paused;
+} rrserver_media_pause_event_t;
+void rrserver_media_set_rx_paused(struct rr_mediachan *channel, bool paused);
+void rrserver_media_send_rx_pause(rrconn_t *client, const struct rr_mediachan *channel,
+                                  bool paused);
+void rrserver_media_rx_pause_reconcile(void);
 extern bool rrserver_media_uuid_assign(struct rr_mediachan *channel, const char *scope_uuid, const char *role);
 extern bool rrserver_media_uuid_assign_node(struct rr_mediachan *channel, const char *role);
 bool rrserver_media_add_rig(struct rr_server_rig *radio);
