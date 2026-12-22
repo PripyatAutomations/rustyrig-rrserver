@@ -125,7 +125,7 @@ void hostlog_poll(void) {
                   continue;
                }
                if (rr_transport_queued_bytes(cur->native_transport) > HOSTLOG_BACKLOG_MAX ||
-                   !rr_transport_send_binary_message(cur->native_transport, frame, (size_t)flen)) {
+                   rr_transport_send_binary_message(cur->native_transport, frame, (size_t)flen) != RR_TRANSPORT_OK) {
                   g_atomic_int_inc(&dropped);
                }
             }
