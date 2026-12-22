@@ -749,14 +749,15 @@ typedef struct {
    bool observed_ready, first_pcm_logged;
    bool software_generator;
    rr_testgen_t generator;
-   gint64 generator_next_us;
    gint64 stats_at_us;
    guint64 pcm_buffers, nonzero_buffers, admitted_frames, rejected_frames;
 } rr_graph_capture_t;
 static GPtrArray *graph_captures;
 static guint graph_audio_timer;
 static gint64 graph_audio_last_tick_us, graph_audio_stats_start_us;
-static guint64 graph_audio_tick_count, graph_audio_late_ticks;
+static guint64 graph_audio_tick_count, graph_audio_late_ticks, graph_audio_skipped_ticks;
+static gboolean graph_audio_clock_degraded;
+#define GRAPH_AUDIO_PERIOD_US 20000
 static guint graph_audio_max_gap_ms;
 static guint64 graph_audio_work_total_us, graph_audio_slow_work;
 static guint graph_audio_max_work_us;
@@ -999,17 +1000,33 @@ static gboolean graph_audio_tick(gpointer unused) {
    }
    graph_audio_last_tick_us = now_us;
    graph_audio_tick_count++;
-   if (now_us - graph_audio_stats_start_us >= 30000000) {
-      Log(graph_audio_late_ticks ? LOG_WARN : LOG_INFO, "audio.graph",
-          "Graph clock 30s: ticks=%llu late-over-30ms=%llu max-gap=%u ms "
-          "work-total-ms=%llu work-max-us=%u work-over-20ms=%llu target=20 ms",
+   const gint64 elapsed_us = now_us - graph_audio_stats_start_us;
+   if (elapsed_us >= 30000000) {
+      const guint64 expected = (guint64)(elapsed_us / GRAPH_AUDIO_PERIOD_US);
+      const gboolean degraded = graph_audio_skipped_ticks > expected / 100 ||
+         graph_audio_max_gap_ms >= 100 || graph_audio_slow_work != 0;
+      /* Report state changes at operator-visible priority. Detailed clock
+       * counters remain available every window in the audio diagnostics. */
+      const int level = degraded != graph_audio_clock_degraded ?
+         (degraded ? LOG_WARN : LOG_INFO) : LOG_DEBUG;
+      Log(level, "audio.graph",
+          "Graph clock %s: ticks=%llu expected=%llu skipped-periods=%llu "
+          "late-over-30ms=%llu max-gap=%u ms work-total-ms=%llu "
+          "work-max-us=%u work-over-20ms=%llu target=20 ms%s",
+          degraded ? "degraded" : "healthy",
           (unsigned long long)graph_audio_tick_count,
+          (unsigned long long)expected,
+          (unsigned long long)graph_audio_skipped_ticks,
           (unsigned long long)graph_audio_late_ticks, graph_audio_max_gap_ms,
           (unsigned long long)(graph_audio_work_total_us / 1000),
           graph_audio_max_work_us,
-          (unsigned long long)graph_audio_slow_work);
+          (unsigned long long)graph_audio_slow_work,
+          degraded ? (graph_audio_slow_work ?
+             "; inspect PCM graph work duration" :
+             "; shared core event loop missed audio deadlines; inspect network/catalog callbacks") : "");
+      graph_audio_clock_degraded = degraded;
       graph_audio_stats_start_us = now_us;
-      graph_audio_tick_count = graph_audio_late_ticks = 0;
+      graph_audio_tick_count = graph_audio_late_ticks = graph_audio_skipped_ticks = 0;
       graph_audio_max_gap_ms = 0;
       graph_audio_work_total_us = graph_audio_slow_work = 0;
       graph_audio_max_work_us = 0;
@@ -1019,14 +1036,14 @@ static gboolean graph_audio_tick(gpointer unused) {
    rrserver_media_host_audio_poll();
    for (guint i = 0; graph_captures && i < graph_captures->len; i++) {
       rr_graph_capture_t *card = g_ptr_array_index(graph_captures, i);
-      if (!card->software_generator || !card->lanes->len ||
-          now_us < card->generator_next_us) continue;
+      if (!card->software_generator || !card->lanes->len) {
+         continue;
+      }
       int16_t pcm[960 * 2];
       const unsigned frames = card->rate / 50u;
       if (frames && frames <= 960 &&
           rr_testgen_render(&card->generator, pcm, frames))
          graph_capture_pcm(pcm, frames, card);
-      card->generator_next_us = now_us + 20000;
    }
    /* Quantify the actual work performed inside the 20ms source. When
     * max-gap vastly exceeds work-max, the main context was starved
@@ -1041,6 +1058,37 @@ static gboolean graph_audio_tick(gpointer unused) {
    }
    return G_SOURCE_CONTINUE;
 }
+/* Unlike a repeating GLib timeout, this source never schedules its
+ * next deadline relative to the late dispatch time. It remains on the
+ * owning core context. Missed periods are counted and skipped, not
+ * replayed as bursts of stale PCM or software generator frames. */
+static gboolean graph_audio_clock_dispatch(GSource *source, GSourceFunc callback,
+                                             gpointer user) {
+   const gint64 due = g_source_get_ready_time(source);
+   const gint64 start = g_get_monotonic_time();
+   if (due < 0 || !callback) {
+      return G_SOURCE_REMOVE;
+   }
+   const guint64 late = start > due ?
+      (guint64)((start - due) / GRAPH_AUDIO_PERIOD_US) : 0;
+   graph_audio_skipped_ticks += late;
+   if (!callback(user)) {
+      return G_SOURCE_REMOVE;
+   }
+   gint64 next = due + (gint64)(late + 1) * GRAPH_AUDIO_PERIOD_US;
+   const gint64 end = g_get_monotonic_time();
+   if (next <= end) {
+      const guint64 missed = (guint64)((end - next) / GRAPH_AUDIO_PERIOD_US) + 1;
+      graph_audio_skipped_ticks += missed;
+      next += (gint64)missed * GRAPH_AUDIO_PERIOD_US;
+   }
+   g_source_set_ready_time(source, next);
+   return G_SOURCE_CONTINUE;
+}
+static GSourceFuncs graph_audio_clock_funcs = {
+   .dispatch = graph_audio_clock_dispatch
+};
+
 static void graph_capture_stop(void) {
    /* The graph timer is owned by media startup/shutdown, not by each
     * graph revision. Reloading a device must not stop PCM scheduling. */
@@ -2662,7 +2710,8 @@ bool rrserver_media_audio_init(void) {
     * for the server's configurable CAT/housekeeping tick (usually 100 ms). */
    if (!graph_audio_timer) {
       graph_audio_last_tick_us = graph_audio_stats_start_us = 0;
-      graph_audio_tick_count = graph_audio_late_ticks = 0;
+      graph_audio_tick_count = graph_audio_late_ticks = graph_audio_skipped_ticks = 0;
+      graph_audio_clock_degraded = FALSE;
       graph_audio_max_gap_ms = 0;
       graph_audio_work_total_us = graph_audio_slow_work = 0;
       graph_audio_max_work_us = 0;
@@ -2671,7 +2720,8 @@ bool rrserver_media_audio_init(void) {
        * callbacks without creating a second thread that could race graph
        * edits or silently bypass the explicit routing epoch. A blocking
        * callback can still stall it; work/gap diagnostics expose that. */
-      GSource *source = g_timeout_source_new(20);
+      GSource *source = g_source_new(&graph_audio_clock_funcs, sizeof(GSource));
+      g_source_set_ready_time(source, g_get_monotonic_time() + GRAPH_AUDIO_PERIOD_US);
       g_source_set_priority(source, G_PRIORITY_HIGH);
       g_source_set_callback(source, graph_audio_tick, NULL, NULL);
       graph_audio_timer = g_source_attach(source, NULL);
