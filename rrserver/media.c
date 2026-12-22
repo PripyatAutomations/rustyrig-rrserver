@@ -1224,9 +1224,12 @@ static bool graph_capture_start(void) {
       card->channels = node->channels;
       rr_testgen_kind_t generator_kind;
       card->software_generator = rr_testgen_source_parse(card->name, &generator_kind);
+      const double *p = node->generator_params;
       if (card->software_generator &&
-          !rr_testgen_init(&card->generator, generator_kind,
-                           card->rate, card->channels)) {
+          (!rr_testgen_init(&card->generator, generator_kind,
+                            card->rate, card->channels) ||
+           (node->generator_configured &&
+            !rr_testgen_configure(&card->generator, p[0], p[1], p[2], p[3], p[4])))) {
          Log(LOG_WARN, "audio.testgen", "Invalid generator format for %s",
              card->name);
          g_free(card);
@@ -1270,9 +1273,13 @@ static bool graph_capture_start(void) {
          g_ptr_array_add(card->lanes, edge);
       }
       if (ok && card->software_generator)
-         Log(LOG_INFO, "audio.testgen",
-             "Graph generator %s prepared at %u Hz / %u ch; %u explicit RX cable(s)",
-             card->name, card->rate, card->channels, count);
+         Log(LOG_DEBUG, "audio.testgen",
+             "Graph generator %s prepared at %u Hz / %u ch; %u explicit RX cable(s); "
+             "level=%.1f%% frequency=%.1f Hz second=%.1f Hz sweep-end=%.1f Hz duration=%.2fs",
+             card->name, card->rate, card->channels, count,
+             card->generator.level * 100., card->generator.frequency,
+             card->generator.secondary_frequency, card->generator.sweep_end,
+             card->generator.sweep_seconds);
       if (ok && !card->software_generator) {
          const char *device = NULL;
          const bool alsa = !strcmp(rr_audio_device_uri_backend(card->name, &device), "alsa");

@@ -706,7 +706,10 @@ static bool server_graph_io_changed(const rr_audio_route_document_t *a,
           x->sample_rate_hz!=y->sample_rate_hz ||
           x->channels!=y->channels ||
           x->sink_ref!=y->sink_ref ||
-          x->virtual_slot!=y->virtual_slot) return true;
+          x->virtual_slot!=y->virtual_slot ||
+          x->generator_configured!=y->generator_configured ||
+          (x->generator_configured &&
+           memcmp(x->generator_params,y->generator_params,sizeof(x->generator_params)))) return true;
    }
    for (unsigned i=0;i<a->sink_count;i++) {
       const rr_audio_route_sink_node_t *x=&a->sinks[i], *y=&b->sinks[i];
@@ -1283,7 +1286,10 @@ bool rrserver_audio_routing_devices_changed(const char *snapshot) {
       for (unsigned i = 0; !changed && i < next->capture_count; i++) {
          const rr_audio_route_capture_node_t *a = &route_doc->captures[i];
          const rr_audio_route_capture_node_t *b = &next->captures[i];
-         if (strcmp(a->name, b->name) || a->sample_rate_hz != b->sample_rate_hz || a->channels != b->channels) {
+         if (strcmp(a->name, b->name) || a->sample_rate_hz != b->sample_rate_hz ||
+             a->channels != b->channels || a->generator_configured != b->generator_configured ||
+             (a->generator_configured &&
+              memcmp(a->generator_params,b->generator_params,sizeof(a->generator_params)))) {
             changed = true;
          }
       }
