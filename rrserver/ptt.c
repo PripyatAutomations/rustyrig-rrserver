@@ -836,7 +836,9 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
       dict_add_bool(d, "cat.state.ptt", ptt);
       if (reason && !strcmp(reason, "backend-watchdog")) {
          dict_add(d, "cat.state.ptt-fault", "backend-watchdog");
-      } else if (ptt) {
+      } else if (ptt || (reason && !strcmp(reason, "released"))) {
+         /* Only a confirmed explicit release (or successful re-key) may
+          * acknowledge a watchdog fault. Do not clear it on idle polling. */
          dict_add(d, "cat.state.ptt-fault", "");
       }
       dict_add_ulong(d, "msg.ts", now);
