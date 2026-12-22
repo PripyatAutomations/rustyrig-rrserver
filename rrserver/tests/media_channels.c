@@ -40,8 +40,17 @@ int http_count_clients(void) {
    return n;
 }
 static bool saw_hq_stereo_catalog;
+static unsigned pause_messages, resume_messages;
 bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *message, int type) {
    (void)sender;
+   if (message && !strcmp(dict_get(message, "media.cmd", ""), "pause")) {
+      assert(!strcmp(dict_get(message, "media.reason", ""), "half-duplex-tx"));
+      assert(*dict_get(message, "media.chan-uuid", ""));
+      pause_messages++;
+   } else if (message && !strcmp(dict_get(message, "media.cmd", ""), "resume")) {
+      assert(*dict_get(message, "media.chan-uuid", ""));
+      resume_messages++;
+   }
    if (message && !strcmp(dict_get(message, "media.cmd", ""), "available") &&
        !strcmp(dict_get(message, "media.codec", ""), "ops2")) {
       assert(dict_get_ulong(message, "media.pcm-rate", 0) == 48000);
@@ -293,7 +302,26 @@ int main(void) {
    assert(ws_handle_mediachan_msg(&member, request));
    unsigned id = (unsigned)(other - media_channels) + 1;
    assert(chan_id_in_array(member.rx_channels, MAX_RX_CHANNELS, id));
+   /* Runtime suspension preserves subscription and room identity. */
+   http_client_list = &member;
+   rrserver_media_set_rx_paused(other, true);
+   assert(pause_messages == 1);
+   rrserver_media_set_rx_paused(other, true);
+   assert(pause_messages == 1);
+   assert(chan_id_in_array(member.rx_channels, MAX_RX_CHANNELS, id));
+   /* A renewed subscription receives the paused snapshot. */
+   assert(ws_handle_mediachan_msg(&member, request));
+   assert(pause_messages == 2);
+   rrserver_media_set_rx_paused(other, false);
+   assert(resume_messages == 1);
+   rrserver_media_set_rx_paused(other, false);
+   assert(resume_messages == 1);
+   assert(chan_id_in_array(member.rx_channels, MAX_RX_CHANNELS, id));
    assert(ws_client_part_room(&member, "#testsite-rig1"));
+   rrserver_media_set_rx_paused(other, true);
+   rrserver_media_set_rx_paused(other, false);
+   assert(pause_messages == 2 && resume_messages == 1);
+   http_client_list = NULL;
    assert(!chan_id_in_array(member.rx_channels, MAX_RX_CHANNELS, id));
    assert(!media_client_in_channel_room(&member, other));
    // A B-only RX subroom receives shared rig audio, never its TX channel.
