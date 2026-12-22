@@ -2059,9 +2059,12 @@ bool rrserver_links_init(void) {
             Log(LOG_WARN, "mesh.bootstrap", "Reading enrolled issuers failed: %s", sqlite3_errmsg(masterdb));
          }
          sqlite3_finalize(stmt);
-         Log(LOG_INFO, "mesh.bootstrap", "Domain %s: %u enrolled issuer row(s), %u imported, %u rejected", links.domain, eligible, imported, rejected);
+         if (eligible) {
+            Log(LOG_INFO, "mesh.bootstrap", "Domain %s: %u enrolled peers, %u newly imported, %u rejected",
+                links.domain, eligible, imported, rejected);
+         }
 
-         if (!eligible) {
+         if (step == SQLITE_DONE && !eligible) {
             sqlite3_stmt *domains = NULL;
 
             if (sqlite3_prepare_v2(masterdb, "SELECT domain, count(*) FROM mesh_bootstrap_peers WHERE state='enrolled' GROUP BY domain", -1, &domains, NULL) ==
@@ -2078,13 +2081,15 @@ bool rrserver_links_init(void) {
                }
 
                if (!other_domains) {
-                  Log(LOG_INFO, "mesh.bootstrap", "No enrolled issuer records found; autoconnect requires a trusted peer");
+                  Log(LOG_INFO, "mesh.bootstrap", "No enrolled peers for domain %s; manually configured peers are unaffected",
+                      links.domain);
                }
                sqlite3_finalize(domains);
             }
          }
       } else {
-         Log(LOG_WARN, "mesh.bootstrap", "Cannot query enrolled peers: %s (database may predate mesh enrollment)", sqlite3_errmsg(masterdb));
+         Log(LOG_WARN, "mesh.bootstrap", "Cannot load enrolled peers from master database: %s; check database schema and permissions",
+             sqlite3_errmsg(masterdb));
       }
    } else if (!cfg_get_bool("net.mesh-linking", true)) {
       Log(LOG_INFO, "mesh.bootstrap", "Database enrolled-peer import disabled by net.mesh-linking=false");
