@@ -92,6 +92,8 @@ extern void webcam_init(void);                    // webcam.c
 extern void webcam_shutdown(void);                // webcam.c
 extern void audit_init(void);                     // audit.c
 extern void hostlog_init(void);                   // hostlog.c
+extern void hostlog_poll(void);
+extern void hostlog_stop(void);
 #ifdef USE_MONGOOSE
 struct mg_mgr mg_mgr;
 #endif
@@ -1041,6 +1043,7 @@ int main(int argc, char **argv) {
    printf("Loading config %s\n", config_file);
    // apply some global configuration
    char *logfile = cfg_get_path("log.file");
+   logger_set_security_floor(true);
    logger_init((logfile ? logfile : "-"), false);
 
    if (logfile) {
@@ -1395,7 +1398,10 @@ int main(int argc, char **argv) {
       /* This dispatch also services GLib timers, queued logs and fd watches, with a 64-callback cap. Do not drain the same context again in an unbounded
        * while(pending) loop: a permanently ready fd can starve the rest of the server. */
       rr_reactor_dispatch_ready(NULL);
-      if (dying) break;
+      if (dying) {
+         break;
+      }
+      hostlog_poll();
       rrserver_links_poll();
 
       if (dying) {
@@ -1517,6 +1523,7 @@ int main(int argc, char **argv) {
    Log(LOG_INFO, "core", "Orderly shutdown: workers stopped; flushing log and database");
    /* logger_end drains queued audit callbacks. Keep SQLite and config
     * alive until that drain completes; never close underneath a worker. */
+   hostlog_stop();
    logger_end();
    bool closed = true;
 #ifdef USE_SQLITE

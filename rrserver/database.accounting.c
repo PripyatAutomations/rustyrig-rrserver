@@ -72,7 +72,8 @@ static void audit_field_copy(char *dst, size_t size, const char *src) {
 }
 
 /* Persist an attributed audit record using bound values. */
-bool db_add_audit_event_session(sqlite3 *db, const char *username, const char *event_type, const char *details, const char *session_id) {
+static bool db_add_audit_event_internal(sqlite3 *db, const char *username, const char *event_type,
+                                        const char *details, const char *session_id, bool mirror) {
    if (!db || !username || !event_type || !details) {
       return false;
    }
@@ -109,7 +110,25 @@ bool db_add_audit_event_session(sqlite3 *db, const char *username, const char *e
    }
    sqlite3_finalize(stmt);
 
+   /* Direct audit records do not pass through Log(). Mirror them without
+    * invoking the raw database callback again. Local persistence remains
+    * independent of collector availability. */
+   if (mirror) {
+      char message[2500];
+      g_snprintf(message, sizeof(message), "user=%s session=%s db=%s %s",
+                 safe_user, *safe_session ? safe_session : "-",
+                 success ? "recorded" : "write-failed", safe_details);
+      logger_syslog_audit(safe_type, message);
+   }
    return success;
+}
+
+bool db_add_audit_event_from_logger(sqlite3 *db, const char *event_type, const char *details) {
+   return db_add_audit_event_internal(db, "-", event_type, details, NULL, false);
+}
+
+bool db_add_audit_event_session(sqlite3 *db, const char *username, const char *event_type, const char *details, const char *session_id) {
+   return db_add_audit_event_internal(db, username, event_type, details, session_id, true);
 }
 
 bool db_add_audit_event(sqlite3 *db, const char *username, const char *event_type, const char *details) {
