@@ -1110,13 +1110,7 @@ static gpointer graph_audio_worker(gpointer unused) {
    return NULL;
 }
 
-static void graph_capture_stop(void) {
-   /* The graph timer is owned by media startup/shutdown, not by each
-    * graph revision. Reloading a device must not stop PCM scheduling. */
-   g_mutex_lock(&graph_capture_lock);
-   GPtrArray *old = graph_captures;
-   graph_captures = NULL;
-   g_mutex_unlock(&graph_capture_lock);
+static void graph_capture_retire(GPtrArray *old) {
    if (!old) {
       return;
    }
@@ -1151,6 +1145,15 @@ static void graph_capture_stop(void) {
    }
    g_mutex_unlock(&server_audio_lock);
    g_ptr_array_unref(old);
+}
+static void graph_capture_stop(void) {
+   /* Wait for the current tick to leave the borrowed inventory, then
+    * retire it outside the publication lock. */
+   g_mutex_lock(&graph_capture_lock);
+   GPtrArray *old = graph_captures;
+   graph_captures = NULL;
+   g_mutex_unlock(&graph_capture_lock);
+   graph_capture_retire(old);
 }
 static bool graph_capture_start(void) {
    rr_audio_route_document_t *doc = g_new0(rr_audio_route_document_t, 1);
@@ -1257,13 +1260,15 @@ static bool graph_capture_start(void) {
       g_ptr_array_add(fresh, card); /* also clean up partially wired cards */
    }
    g_free(doc);
+   if (!ok) {
+      /* An incomplete graph must never be visible to the worker, even
+       * for one tick before the core closes the partially opened cards. */
+      graph_capture_retire(fresh);
+      return false;
+   }
    g_mutex_lock(&graph_capture_lock);
    graph_captures = fresh;
    g_mutex_unlock(&graph_capture_lock);
-   if (!ok) {
-      graph_capture_stop();
-      return false;
-   }
    return true;
 }
 static void graph_capture_poll_locked(void) {
