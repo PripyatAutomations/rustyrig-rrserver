@@ -1955,6 +1955,18 @@ bool rrserver_links_init(void) {
       sqlite3_stmt *stmt = NULL;
       unsigned eligible = 0, imported = 0, rejected = 0;
 
+      /* Enrollment is optional. Initialize its empty schema on first
+       * startup as well as on enrollment; this never adds trusted peers. */
+      if (sqlite3_exec(masterdb,
+                       "CREATE TABLE IF NOT EXISTS mesh_bootstrap_peers ("
+                       "domain TEXT NOT NULL, node_uuid TEXT NOT NULL, url TEXT NOT NULL,"
+                       "catalog_pubkey TEXT NOT NULL, tls_spki_sha256 TEXT NOT NULL,"
+                       "state TEXT NOT NULL CHECK(state IN ('pending','enrolled')),"
+                       "site TEXT NOT NULL DEFAULT '', PRIMARY KEY(domain,node_uuid))",
+                       NULL, NULL, NULL) != SQLITE_OK) {
+         Log(LOG_WARN, "mesh.bootstrap", "Cannot initialize enrollment table: %s; check master database write permissions",
+             sqlite3_errmsg(masterdb));
+      }
       /* Upgrade old enrollment databases without changing identity trust. */
       if (sqlite3_table_column_metadata(masterdb, NULL, "mesh_bootstrap_peers", "node_uuid", NULL, NULL, NULL, NULL, NULL) == SQLITE_OK &&
           sqlite3_table_column_metadata(masterdb, NULL, "mesh_bootstrap_peers", "site", NULL, NULL, NULL, NULL, NULL) != SQLITE_OK) {
