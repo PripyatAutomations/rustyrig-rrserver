@@ -1464,7 +1464,7 @@ rrserver_audio_load_result_t rrserver_audio_routing_load(void) {
          rr_audio_route_document_t *diagnostic=g_new0(rr_audio_route_document_t,1);
          char reason[256]={0};
          (void)rr_audio_route_document_parse(value,diagnostic,reason,sizeof(reason));
-         Log(LOG_WARN,"routing","Saved SrvRouting graph rejected on startup: %s; runtime is using defaults; stored v5 document retained",
+         Log(LOG_WARN,"routing","Saved SrvRouting graph rejected on startup: %s; runtime is using defaults; original saved document retained",
              reason[0]?reason:"runtime audio route validation failed");
          g_free(diagnostic);
       }
