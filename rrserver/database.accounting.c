@@ -18,6 +18,8 @@
 #include <time.h>
 #include <sys/stat.h>
 #include <glib.h>
+#include <glib/gstdio.h>
+#include <gio/gio.h>
 #include <librustyaxe/core.h>
 #include <librrprotocol/rrprotocol.h>
 #include <rrserver/database.h>
@@ -133,6 +135,237 @@ bool db_add_audit_event_session(sqlite3 *db, const char *username, const char *e
 
 bool db_add_audit_event(sqlite3 *db, const char *username, const char *event_type, const char *details) {
    return db_add_audit_event_session(db, username, event_type, details, NULL);
+}
+
+/* Audit retention is explicit site policy, separate from operational logging
+ * and PTT accounting. All expensive scans and file-space queries run off the
+ * core. Only a bounded primary-key delete may take the SQLite writer lock. */
+#define AUDIT_RETENTION_BATCH 128
+typedef struct {
+   GThread *thread;
+   gint done, cancel;
+   gint64 next_check;
+   char *path, *error;
+   unsigned days, rows, warn_mib, removed;
+   bool prune, free_known, busy;
+   guint64 free_bytes, db_bytes, wal_bytes;
+} audit_retention_job_t;
+static audit_retention_job_t audit_retention;
+static bool retention_low_space, retention_policy_reported;
+static unsigned retention_last_days, retention_last_rows;
+
+static int audit_retention_cancel(void *data) {
+   return g_atomic_int_get(&((audit_retention_job_t *)data)->cancel);
+}
+static int audit_retention_delete(sqlite3 *db, audit_retention_job_t *job) {
+   sqlite3_stmt *stmt = NULL;
+   sqlite3_int64 cutoff = 0;
+   int rc = SQLITE_OK;
+   if (job->rows) {
+      rc = sqlite3_prepare_v2(db,
+         "SELECT id FROM audit_log ORDER BY id DESC LIMIT 1 OFFSET ?1",
+         -1, &stmt, NULL);
+      if (rc == SQLITE_OK) {
+         rc = sqlite3_bind_int64(stmt, 1, job->rows);
+      }
+      if (rc == SQLITE_OK) {
+         rc = sqlite3_step(stmt);
+         if (rc == SQLITE_ROW) {
+            cutoff = sqlite3_column_int64(stmt, 0);
+            rc = SQLITE_OK;
+         } else if (rc == SQLITE_DONE) {
+            rc = SQLITE_OK;
+         }
+      }
+      sqlite3_finalize(stmt);
+      stmt = NULL;
+   }
+   if (rc != SQLITE_OK || audit_retention_cancel(job)) {
+      return rc;
+   }
+   /* Determine IDs under a read statement first. Even an old database with
+    * millions of rows never holds a writer lock during the candidate scan. */
+   rc = sqlite3_prepare_v2(db,
+      "SELECT id FROM audit_log WHERE (?1>0 AND id<=?1) OR "
+      "(?2>0 AND timestamp<datetime('now','-'||?2||' days')) "
+      "ORDER BY id LIMIT 128", -1, &stmt, NULL);
+   if (rc == SQLITE_OK) {
+      rc = sqlite3_bind_int64(stmt, 1, cutoff);
+   }
+   if (rc == SQLITE_OK) {
+      rc = sqlite3_bind_int64(stmt, 2, job->days);
+   }
+   sqlite3_int64 ids[AUDIT_RETENTION_BATCH];
+   unsigned count = 0;
+   if (rc == SQLITE_OK) {
+      while ((rc = sqlite3_step(stmt)) == SQLITE_ROW && count < G_N_ELEMENTS(ids)) {
+         ids[count++] = sqlite3_column_int64(stmt, 0);
+      }
+      if (rc == SQLITE_DONE) {
+         rc = SQLITE_OK;
+      }
+   }
+   sqlite3_finalize(stmt);
+   if (rc != SQLITE_OK || !count || audit_retention_cancel(job)) {
+      return rc;
+   }
+   GString *sql = g_string_new("DELETE FROM audit_log WHERE id IN (");
+   for (unsigned i = 0; i < count; i++) {
+      g_string_append_printf(sql, "%s?", i ? "," : "");
+   }
+   g_string_append_c(sql, ')');
+   stmt = NULL;
+   rc = sqlite3_prepare_v2(db, sql->str, -1, &stmt, NULL);
+   g_string_free(sql, TRUE);
+   for (unsigned i = 0; rc == SQLITE_OK && i < count; i++) {
+      rc = sqlite3_bind_int64(stmt, (int)i + 1, ids[i]);
+   }
+   if (rc == SQLITE_OK && !audit_retention_cancel(job)) {
+      rc = sqlite3_step(stmt);
+      if (rc == SQLITE_DONE) {
+         job->removed = (unsigned)sqlite3_changes(db);
+         rc = SQLITE_OK;
+      }
+   }
+   sqlite3_finalize(stmt);
+   return rc;
+}
+static gpointer audit_retention_worker(gpointer data) {
+   audit_retention_job_t *job = data;
+   if (job->prune && (job->days || job->rows)) {
+      sqlite3 *db = NULL;
+      int rc = sqlite3_open_v2(job->path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, NULL);
+      if (rc == SQLITE_OK) {
+         sqlite3_busy_timeout(db, 0);
+         sqlite3_progress_handler(db, 1000, audit_retention_cancel, job);
+         rc = audit_retention_delete(db, job);
+      }
+      if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) {
+         job->busy = true;
+      } else if (rc != SQLITE_OK && !audit_retention_cancel(job)) {
+         job->error = g_strdup(db ? sqlite3_errmsg(db) : "database open failed");
+      }
+      if (db) {
+         sqlite3_close(db);
+      }
+   }
+   if (job->warn_mib && !audit_retention_cancel(job)) {
+      GStatBuf st;
+      if (g_stat(job->path, &st) == 0) {
+         job->db_bytes = (guint64)st.st_size;
+      }
+      char *wal = g_strconcat(job->path, "-wal", NULL);
+      if (g_stat(wal, &st) == 0) {
+         job->wal_bytes = (guint64)st.st_size;
+      }
+      g_free(wal);
+      GFile *file = g_file_new_for_path(job->path);
+      GFileInfo *info = g_file_query_filesystem_info(file, G_FILE_ATTRIBUTE_FILESYSTEM_FREE, NULL, NULL);
+      if (info) {
+         job->free_known = g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_FILESYSTEM_FREE);
+         job->free_bytes = g_file_info_get_attribute_uint64(info, G_FILE_ATTRIBUTE_FILESYSTEM_FREE);
+         g_object_unref(info);
+      }
+      g_object_unref(file);
+   }
+   g_atomic_int_set(&job->done, 1);
+   return NULL;
+}
+static void audit_retention_join(void) {
+   audit_retention_job_t *job = &audit_retention;
+   if (!job->thread) {
+      return;
+   }
+   g_thread_join(job->thread);
+   job->thread = NULL;
+   if (job->error) {
+      Log(LOG_WARN, "db.retention", "Audit retention deferred: %s; policy unchanged", job->error);
+   }
+   if (job->removed) {
+      Log(LOG_DEBUG, "db.retention", "Expired %u audit records; freed SQLite pages can be reused", job->removed);
+   }
+   if (job->free_known) {
+      const guint64 mib = 1024u * 1024u;
+      bool low = job->free_bytes / mib < job->warn_mib;
+      if (low != retention_low_space) {
+         Log(low ? LOG_WARN : LOG_INFO, "db.retention",
+             "Database filesystem %s: free=%llu MiB database=%llu MiB WAL=%llu MiB threshold=%u MiB%s",
+             low ? "low on space" : "recovered",
+             (unsigned long long)(job->free_bytes / mib),
+             (unsigned long long)(job->db_bytes / mib),
+             (unsigned long long)(job->wal_bytes / mib), job->warn_mib,
+             low ? "; check recording storage, configured retention and backups" : "");
+         retention_low_space = low;
+      }
+   }
+   if (job->busy) {
+      Log(LOG_DEBUG, "db.retention", "Database busy; audit retention deferred");
+   }
+   job->next_check = g_get_monotonic_time() +
+      (job->removed == AUDIT_RETENTION_BATCH ? 5 : 60) * G_USEC_PER_SEC;
+   g_clear_pointer(&job->error, g_free);
+   g_clear_pointer(&job->path, g_free);
+}
+bool db_audit_retention_busy(bool allow_prune) {
+   if (audit_retention.thread) {
+      if (!allow_prune && audit_retention.prune) {
+         g_atomic_int_set(&audit_retention.cancel, 1);
+      }
+      if (g_atomic_int_get(&audit_retention.done)) {
+         audit_retention_join();
+      }
+   }
+   return audit_retention.thread != NULL;
+}
+void db_audit_retention_poll(sqlite3 *db, bool allow_prune) {
+   audit_retention_job_t *job = &audit_retention;
+   if (db_audit_retention_busy(allow_prune) || !db ||
+       g_get_monotonic_time() < job->next_check) {
+      return;
+   }
+   job->next_check = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
+   job->days = cfg_get_uint("db.retention.audit-days", 0);
+   job->rows = cfg_get_uint("db.retention.audit-rows", 0);
+   job->warn_mib = cfg_get_uint("db.retention.warn-free-mib", 256);
+   if (!retention_policy_reported || retention_last_days != job->days ||
+       retention_last_rows != job->rows) {
+      retention_policy_reported = true;
+      retention_last_days = job->days;
+      retention_last_rows = job->rows;
+      if (job->days || job->rows) {
+         Log(LOG_AUDIT, "audit.retention", "Local audit retention policy: %u days, %u rows (0=unlimited)",
+             job->days, job->rows);
+      } else {
+         Log(LOG_INFO, "db.retention", "Audit retention unlimited; set db.retention.audit-days or audit-rows to bound history");
+      }
+   }
+   job->prune = allow_prune;
+   if ((!allow_prune || (!job->days && !job->rows)) && !job->warn_mib) {
+      return;
+   }
+   const char *path = sqlite3_db_filename(db, "main");
+   if (!path || !*path) {
+      return;
+   }
+   job->path = g_strdup(path);
+   job->removed = 0;
+   job->busy = job->free_known = false;
+   job->free_bytes = job->db_bytes = job->wal_bytes = 0;
+   g_atomic_int_set(&job->done, 0);
+   g_atomic_int_set(&job->cancel, 0);
+   GError *error = NULL;
+   job->thread = g_thread_try_new("audit-retention", audit_retention_worker, job, &error);
+   if (!job->thread) {
+      Log(LOG_WARN, "db.retention", "Cannot start audit retention worker: %s", error ? error->message : "unknown error");
+      g_clear_error(&error);
+      g_clear_pointer(&job->path, g_free);
+   }
+}
+void db_audit_retention_stop(void) {
+   if (audit_retention.thread) {
+      g_atomic_int_set(&audit_retention.cancel, 1);
+      audit_retention_join();
+   }
 }
 
 /* Create a PTT log row with user origin, RF scope and recording identity. */

@@ -1375,8 +1375,14 @@ int main(int argc, char **argv) {
 #ifdef USE_SQLITE
       /* A VACUUM takes SQLite's writer lock. Do not start it with active
        * client sessions or TX; cancel promptly when a client connects. */
-      if (server_vacuum.thread || (server_vacuum_interval > 0 && g_get_monotonic_time() >= server_vacuum.next_check))
+      const bool tx_idle = !rig.ptt && !whos_talking();
+      if (!db_audit_retention_busy(tx_idle) &&
+          (server_vacuum.thread || (server_vacuum_interval > 0 && g_get_monotonic_time() >= server_vacuum.next_check))) {
          rr_db_vacuum_poll(&server_vacuum, masterdb, server_vacuum_interval, 0, vacuum_server_idle());
+      }
+      if (!server_vacuum.thread) {
+         db_audit_retention_poll(masterdb, tx_idle);
+      }
 #endif
       extern void rrserver_objects_poll(void);
       rr_backend_drain_all();
@@ -1414,6 +1420,7 @@ int main(int argc, char **argv) {
 #endif
    }
 #ifdef USE_SQLITE
+   db_audit_retention_stop();
    rr_db_vacuum_stop(&server_vacuum);
 #endif
    Log(LOG_INFO, "core", "Orderly shutdown: inhibiting TX and releasing PTT");

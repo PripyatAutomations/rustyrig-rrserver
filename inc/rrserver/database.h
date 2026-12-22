@@ -60,6 +60,9 @@ extern bool db_refresh_users(sqlite3 *db);
 extern bool db_add_audit_event(sqlite3 *db, const char *username, const char *event_type, const char *details);
 extern bool db_add_audit_event_session(sqlite3 *db, const char *username, const char *event_type, const char *details, const char *session_id);
 bool db_add_audit_event_from_logger(sqlite3 *db, const char *event_type, const char *details);
+bool db_audit_retention_busy(bool allow_prune);
+void db_audit_retention_poll(sqlite3 *db, bool allow_prune);
+void db_audit_retention_stop(void);
 extern int db_ptt_start(sqlite3 *db, const char *username, const char *vfo, double frequency, const char *mode, int bandwidth, float power,
                         const char *record_file, const char *recording_id, const char *server);
 extern int db_ptt_start_supervised(sqlite3 *db, const char *username, const char *vfo, double frequency, const char *mode, int bandwidth, float power,

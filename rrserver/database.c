@@ -892,6 +892,11 @@ sqlite3 *db_open(const char *path) {
          sqlite3_free(journal_error);
       }
 
+      /* A checkpoint may reclaim WAL storage above this size. This is not
+       * a hard cap on a WAL pinned by a long-lived reader. */
+      if (sqlite3_exec(db, "PRAGMA journal_size_limit=16777216;", NULL, NULL, NULL) != SQLITE_OK) {
+         Log(LOG_WARN, "db", "Cannot set database WAL reuse limit: %s", sqlite3_errmsg(db));
+      }
       if (new_database && !db_initialize_new(db)) {
          sqlite3_close(db);
          unlink(path);
