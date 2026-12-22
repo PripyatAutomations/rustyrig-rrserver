@@ -93,7 +93,9 @@ static bool ptt_prepare_recording_file(rr_vfo_t vfo, const char *username, const
       return false;
    }
 
-   if (!rrserver_recording_enabled(true)) {
+   rr_server_rig_t *radio = rig.ptt_rig ? rig.ptt_rig : rr_rig_registry_default(rig.rigs);
+   const char *record_alias = rr_rig_registry_alias(rig.rigs, radio);
+   if (!rrserver_recording_enabled_for_rig(record_alias, true)) {
       return false;
    }
    char *record_dir = cfg_get_path("fwdsp:recording.path");

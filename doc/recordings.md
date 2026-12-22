@@ -83,3 +83,14 @@ Browser playback can use a received Blob URL; native playback can use the
 existing audio pipeline after transfer. Register transfer request/metadata
 operations in the wire schema and mirror them in both clients before adding
 AUDIT playback links.
+
+## Per-rig recording policy
+
+Rig Backend Properties has independent RX and TX recording choices: inherit the
+server default, enabled, or disabled. Existing rigs inherit their previous
+server-wide recording policy until explicitly changed. File-managed rigs can
+set `record.rx` and `record.tx` under their own `[rig:alias]` section, using
+`inherit`, `true`, or `false`. The choices govern automatic server media
+recording, not manually wired graph recorders. Disabling recording does not
+remove existing files, disable RF, or suppress PTT/audit/usage accounting.
+Saving backend properties follows the existing per-rig reconfigure workflow.

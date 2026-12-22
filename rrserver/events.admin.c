@@ -40,6 +40,7 @@
 #include <rrserver/rig.vfo.h>
 #include <rrserver/rig.registry.h>
 #include <rrserver/cfg.rig.h>
+#include <rrserver/recording.h>
 #include <rrserver/sdr.local.h>
 #include <rrserver/hardware.watch.h>
 #include <rrserver/globalstate.h>
@@ -1579,7 +1580,8 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       {"flrig_timeout", "flrig.timeout-ms"},
       {"rx_independent", "rx-independent-tuning"}, {"audio_per_vfo", "audio.per-vfo"},
       {"audio_rate", "audio.rate"},
-      {"room_key", "room-key"}, {"flrig_ptt_max", "flrig.ptt-max-ms"}
+      {"room_key", "room-key"}, {"flrig_ptt_max", "flrig.ptt-max-ms"},
+      {"record_rx", "record.rx"}, {"record_tx", "record.tx"}
    };
    gchar *extra_values[G_N_ELEMENTS(extras)] = {0};
    for (guint i = 0; ok && i < G_N_ELEMENTS(extras); i++)
@@ -1639,6 +1641,9 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
          case 7: ok = !strcmp(v, "44100") || !strcmp(v, "48000"); break;
          case 8: ok = strlen(v) <= 128 && !strpbrk(v, " \t\r\n"); break;
          case 9: ok = backend_stage_number(v, 1000, 180000); break;
+         case 10: case 11:
+            ok = !strcmp(v, "true") || !strcmp(v, "false") || !strcmp(v, "inherit");
+            break;
          default: ok = false; break;
          }
          if (!ok) break;
@@ -1647,7 +1652,8 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
    if (ok) {
       const char *allowed[] = {"alias", "type", "device", "model", "baud", "tx_enabled", "vfos", "create",
                                "name", "reconnect_interval", "state_interval", "hamlib_timeout", "flrig_timeout",
-                               "rx_independent", "audio_per_vfo", "audio_rate", "room_key", "flrig_ptt_max"};
+                               "rx_independent", "audio_per_vfo", "audio_rate", "room_key", "flrig_ptt_max",
+                               "record_rx", "record_tx", "page"};
       gsize count = 0;
       gchar **keys = g_key_file_get_keys(kf, "backend", &count, NULL);
       ok = keys && count <= G_N_ELEMENTS(allowed);
@@ -3256,6 +3262,8 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    dict_add(item, "audio_rate", numeric);
    dict_add(item, "rx_independent", rr_rig_config_get_bool(alias, "rx-independent-tuning", false) ? "true" : "false");
    dict_add(item, "audio_per_vfo", rr_rig_config_get_bool(alias, "audio.per-vfo", false) ? "true" : "false");
+   dict_add(item, "record_rx", rrserver_recording_rig_policy(alias, false));
+   dict_add(item, "record_tx", rrserver_recording_rig_policy(alias, true));
    /* Report the effective device associations so all client renderers
     * agree on which backend owns which physical capture/playback source. */
    /* Physical devices are discovered and opened solely through graph cards.

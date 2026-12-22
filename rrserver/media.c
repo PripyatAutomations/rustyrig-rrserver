@@ -2775,6 +2775,20 @@ static bool media_record_log_transition(const char *uuid, bool active) {
 }
 
 // Recording direction describes the radio, not the encoder/decoder process.
+static bool media_recording_enabled(const struct rr_mediachan *channel, bool tx) {
+   if (!channel) {
+      return false;
+   }
+   rr_server_rig_t *radio = rr_rig_registry_find_uuid(rig.rigs, channel->rig_uuid);
+   if (!radio && channel->rig_uuid[0]) {
+      return false; /* Never record a stale channel with another rig's policy. */
+   }
+   if (!radio && rig.rigs) {
+      radio = rr_rig_registry_default(rig.rigs);
+   }
+   return rrserver_recording_enabled_for_rig(rr_rig_registry_alias(rig.rigs, radio), tx);
+}
+
 static void media_record_channel(struct rr_mediachan *channel, rrconn_t *talker, bool start, const char *recording_id) {
    bool tx = channel->direction == RR_BINFRAME_DIR_TX;
 
@@ -2798,7 +2812,7 @@ static void media_record_channel(struct rr_mediachan *channel, rrconn_t *talker,
       return;
    }
 
-   if (start && !rrserver_recording_enabled(tx)) {
+   if (start && !media_recording_enabled(channel, tx)) {
       return;
    }
 
@@ -2845,7 +2859,7 @@ void rrserver_media_recording_tick(void) {
       }
 
       bool always = media_always_record(channel);
-      bool recording = rrserver_recording_enabled(false);
+      bool recording = media_recording_enabled(channel, false);
 
       if (!recording || (!always && !clients)) {
          fwdsp_cmd_stop_record_channel(channel->codec, true, channel->uuid);
