@@ -753,7 +753,13 @@ typedef struct {
    guint64 pcm_buffers, nonzero_buffers, admitted_frames, rejected_frames;
 } rr_graph_capture_t;
 static GPtrArray *graph_captures;
-static guint graph_audio_timer;
+/* Capture inventory is published by the core and borrowed by the worker.
+ * Never close endpoints or join a worker while holding this lock. */
+static GMutex graph_capture_lock;
+static GThread *graph_audio_thread;
+static GMutex graph_audio_wait_lock;
+static GCond graph_audio_wait;
+static void graph_capture_poll_locked(void);
 static gint64 graph_audio_last_tick_us, graph_audio_stats_start_us;
 static guint64 graph_audio_tick_count, graph_audio_late_ticks, graph_audio_skipped_ticks;
 static gboolean graph_audio_clock_degraded;
@@ -854,6 +860,24 @@ static bool graph_capture_connected(const char *uuid);
 /* The RustyAxe device worker never calls a mixer. Drain its bounded
  * capture queue here on the server core context and fan out independent
  * source channels into each explicitly wired rig's HQ L/R mixer lane. */
+/* The core creates and detaches hosts. The capture worker must never
+ * walk the mutable rig registry or create a host. A host in this table
+ * owns a live rig until detach removes it under server_audio_lock. */
+static rr_server_audio_host_t *graph_capture_host_locked(const char *uuid) {
+   if (!server_audio_hosts) {
+      return NULL;
+   }
+   GHashTableIter iter;
+   gpointer value;
+   g_hash_table_iter_init(&iter, server_audio_hosts);
+   while (g_hash_table_iter_next(&iter, NULL, &value)) {
+      rr_server_audio_host_t *host = value;
+      if (host->radio && !g_ascii_strcasecmp(rr_server_rig_id(host->radio), uuid)) {
+         return host;
+      }
+   }
+   return NULL;
+}
 static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata) {
    rr_graph_capture_t *capture = userdata;
    if (!capture || !pcm || !frames || frames > 4096 || g_atomic_int_get(&server_audio_stopping)) {
@@ -886,11 +910,7 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
       if (!rrserver_audio_routing_capture_edge_live(lane->rig_uuid, capture->name,
             capture->rate, capture->channels, lane->source_channel, lane->target_channel, lane->gain_percent))
          continue;
-      rr_server_rig_t *radio = rr_rig_registry_find_uuid(rig.rigs, lane->rig_uuid);
-      if (!radio || (server_audio_detached && g_hash_table_contains(server_audio_detached, radio))) {
-         continue;
-      }
-      rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
+      rr_server_audio_host_t *host = graph_capture_host_locked(lane->rig_uuid);
       if (!host || !host->rx_hq) {
          continue;
       }
@@ -940,9 +960,7 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
             lane->accepted_frames = 0;
             continue;
          }
-         rr_server_rig_t *radio = rr_rig_registry_find_uuid(rig.rigs, lane->rig_uuid);
-         rr_server_audio_host_t *host = radio && server_audio_hosts ?
-            g_hash_table_lookup(server_audio_hosts, radio) : NULL;
+         rr_server_audio_host_t *host = graph_capture_host_locked(lane->rig_uuid);
          rr_audio_stream_status_t status = {0};
          const bool stream_exists = host && host->rx_hq &&
             rr_audio_engine_stream_status(host->rx_hq, lane->stream_id, &status);
@@ -961,7 +979,7 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
                   "Check capture queue and mixer timing with Audio devices / no sound.";
             Log(LOG_WARN, "audio.graph.capture",
                 "Capture %s: RX mixer rejected PCM for rig %s, input %s (%s). %s",
-                capture->name, radio ? rr_rig_registry_alias(rig.rigs, radio) : lane->rig_uuid,
+                capture->name, lane->rig_uuid,
                 lane->stream_id, reason, next);
          }
          Log(LOG_DEBUG, "audio.graph.capture",
@@ -1023,7 +1041,7 @@ static gboolean graph_audio_tick(gpointer unused) {
           (unsigned long long)graph_audio_slow_work,
           degraded ? (graph_audio_slow_work ?
              "; inspect PCM graph work duration" :
-             "; shared core event loop missed audio deadlines; inspect network/catalog callbacks") : "");
+             "; capture worker missed audio deadlines; inspect CPU scheduling and lock contention") : "");
       graph_audio_clock_degraded = degraded;
       graph_audio_stats_start_us = now_us;
       graph_audio_tick_count = graph_audio_late_ticks = graph_audio_skipped_ticks = 0;
@@ -1031,9 +1049,10 @@ static gboolean graph_audio_tick(gpointer unused) {
       graph_audio_work_total_us = graph_audio_slow_work = 0;
       graph_audio_max_work_us = 0;
    }
-   /* One main-context clock services physical PCM queues and software
-    * generators. Rig/CAT polling keeps its own, slower scheduler. */
-   rrserver_media_host_audio_poll();
+   /* A dedicated worker owns physical PCM draining and generation.
+    * The core only publishes/retires the endpoint inventory. */
+   g_mutex_lock(&graph_capture_lock);
+   graph_capture_poll_locked();
    for (guint i = 0; graph_captures && i < graph_captures->len; i++) {
       rr_graph_capture_t *card = g_ptr_array_index(graph_captures, i);
       if (!card->software_generator || !card->lanes->len) {
@@ -1045,10 +1064,9 @@ static gboolean graph_audio_tick(gpointer unused) {
           rr_testgen_render(&card->generator, pcm, frames))
          graph_capture_pcm(pcm, frames, card);
    }
-   /* Quantify the actual work performed inside the 20ms source. When
-    * max-gap vastly exceeds work-max, the main context was starved
-    * elsewhere; when work-max exceeds 20ms, capture draining itself
-    * is holding up the core event loop. Neither case changes wiring. */
+   g_mutex_unlock(&graph_capture_lock);
+   /* Includes time waiting for graph/host locks. No catch-up burst
+    * when the OS or another worker misses a deadline. */
    const gint64 work_us = g_get_monotonic_time() - now_us;
    if (work_us > 0) {
       graph_audio_work_total_us += (guint64)work_us;
@@ -1058,42 +1076,47 @@ static gboolean graph_audio_tick(gpointer unused) {
    }
    return G_SOURCE_CONTINUE;
 }
-/* Unlike a repeating GLib timeout, this source never schedules its
- * next deadline relative to the late dispatch time. It remains on the
- * owning core context. Missed periods are counted and skipped, not
- * replayed as bursts of stale PCM or software generator frames. */
-static gboolean graph_audio_clock_dispatch(GSource *source, GSourceFunc callback,
-                                             gpointer user) {
-   const gint64 due = g_source_get_ready_time(source);
-   const gint64 start = g_get_monotonic_time();
-   if (due < 0 || !callback) {
-      return G_SOURCE_REMOVE;
-   }
-   const guint64 late = start > due ?
-      (guint64)((start - due) / GRAPH_AUDIO_PERIOD_US) : 0;
-   graph_audio_skipped_ticks += late;
-   if (!callback(user)) {
-      return G_SOURCE_REMOVE;
-   }
-   gint64 next = due + (gint64)(late + 1) * GRAPH_AUDIO_PERIOD_US;
-   const gint64 end = g_get_monotonic_time();
-   if (next <= end) {
-      const guint64 missed = (guint64)((end - next) / GRAPH_AUDIO_PERIOD_US) + 1;
+/* Absolute monotonic deadlines; a missed period is counted, never
+ * replayed as a burst of stale generator samples. The condition variable
+ * also lets shutdown wake the thread immediately. */
+static gpointer graph_audio_worker(gpointer unused) {
+   (void)unused;
+   gint64 due = g_get_monotonic_time() + GRAPH_AUDIO_PERIOD_US;
+   g_mutex_lock(&graph_audio_wait_lock);
+   while (!g_atomic_int_get(&server_audio_stopping)) {
+      while (!g_atomic_int_get(&server_audio_stopping) &&
+             g_get_monotonic_time() < due) {
+         g_cond_wait_until(&graph_audio_wait, &graph_audio_wait_lock, due);
+      }
+      if (g_atomic_int_get(&server_audio_stopping)) {
+         break;
+      }
+      g_mutex_unlock(&graph_audio_wait_lock);
+      const gint64 start = g_get_monotonic_time();
+      const guint64 missed = start > due ?
+         (guint64)((start - due) / GRAPH_AUDIO_PERIOD_US) : 0;
       graph_audio_skipped_ticks += missed;
-      next += (gint64)missed * GRAPH_AUDIO_PERIOD_US;
+      graph_audio_tick(NULL);
+      due += (gint64)(missed + 1) * GRAPH_AUDIO_PERIOD_US;
+      const gint64 end = g_get_monotonic_time();
+      if (due <= end) {
+         const guint64 overrun = (guint64)((end - due) / GRAPH_AUDIO_PERIOD_US) + 1;
+         graph_audio_skipped_ticks += overrun;
+         due += (gint64)overrun * GRAPH_AUDIO_PERIOD_US;
+      }
+      g_mutex_lock(&graph_audio_wait_lock);
    }
-   g_source_set_ready_time(source, next);
-   return G_SOURCE_CONTINUE;
+   g_mutex_unlock(&graph_audio_wait_lock);
+   return NULL;
 }
-static GSourceFuncs graph_audio_clock_funcs = {
-   .dispatch = graph_audio_clock_dispatch
-};
 
 static void graph_capture_stop(void) {
    /* The graph timer is owned by media startup/shutdown, not by each
     * graph revision. Reloading a device must not stop PCM scheduling. */
+   g_mutex_lock(&graph_capture_lock);
    GPtrArray *old = graph_captures;
    graph_captures = NULL;
+   g_mutex_unlock(&graph_capture_lock);
    if (!old) {
       return;
    }
@@ -1234,19 +1257,20 @@ static bool graph_capture_start(void) {
       g_ptr_array_add(fresh, card); /* also clean up partially wired cards */
    }
    g_free(doc);
+   g_mutex_lock(&graph_capture_lock);
    graph_captures = fresh;
+   g_mutex_unlock(&graph_capture_lock);
    if (!ok) {
       graph_capture_stop();
       return false;
    }
    return true;
 }
-void rrserver_media_host_audio_poll(void) {
-   /* Called on the 20 ms graph clock, never on a host device thread. */
+static void graph_capture_poll_locked(void) {
+   /* Called exclusively by the 20 ms capture executor. */
    for (guint i = 0; graph_captures && i < graph_captures->len; i++) {
       rr_graph_capture_t *card = g_ptr_array_index(graph_captures, i);
-       /* Software PCM generators have their own 20 ms main-loop source;
-        * physical audio endpoint draining retains its existing schedule. */
+      /* Software generators are rendered by the same executor. */
       if (card->native) {
          const bool ready = rr_audio_host_endpoint_ready(card->native);
          if (ready != card->observed_ready) {
@@ -1258,6 +1282,10 @@ void rrserver_media_host_audio_poll(void) {
       }
    }
 }
+/* Compatibility entry point: the dedicated worker owns all draining. */
+void rrserver_media_host_audio_poll(void) {
+}
+
 typedef struct {
    char rig_uuid[64];
    unsigned source_channel, sink_channel, gain_percent;
@@ -2275,9 +2303,12 @@ void rrserver_media_audio_detach_rig(rr_server_rig_t *radio) {
 }
 void rrserver_media_audio_shutdown(void) {
    g_atomic_int_set(&server_audio_stopping, 1);
-   if (graph_audio_timer) {
-      g_source_remove(graph_audio_timer);
-      graph_audio_timer = 0;
+   if (graph_audio_thread) {
+      g_mutex_lock(&graph_audio_wait_lock);
+      g_cond_signal(&graph_audio_wait);
+      g_mutex_unlock(&graph_audio_wait_lock);
+      g_thread_join(graph_audio_thread);
+      graph_audio_thread = NULL;
    }
    graph_io_runtime_initialized=false;
    if (graph_io_reconcile_source) {
@@ -2708,28 +2739,24 @@ bool rrserver_media_audio_init(void) {
    const bool sinks_ok = graph_sinks_start();
    /* The audio graph owns its own 50 Hz scheduler. Never make audio wait
     * for the server's configurable CAT/housekeeping tick (usually 100 ms). */
-   if (!graph_audio_timer) {
+   if (!graph_audio_thread) {
       graph_audio_last_tick_us = graph_audio_stats_start_us = 0;
       graph_audio_tick_count = graph_audio_late_ticks = graph_audio_skipped_ticks = 0;
       graph_audio_clock_degraded = FALSE;
       graph_audio_max_gap_ms = 0;
       graph_audio_work_total_us = graph_audio_slow_work = 0;
       graph_audio_max_work_us = 0;
-      /* The audio scheduler shares the core main context with catalog and
-       * network work. Prioritize its deadline over ordinary idle/control
-       * callbacks without creating a second thread that could race graph
-       * edits or silently bypass the explicit routing epoch. A blocking
-       * callback can still stall it; work/gap diagnostics expose that. */
-      GSource *source = g_source_new(&graph_audio_clock_funcs, sizeof(GSource));
-      g_source_set_ready_time(source, g_get_monotonic_time() + GRAPH_AUDIO_PERIOD_US);
-      g_source_set_priority(source, G_PRIORITY_HIGH);
-      g_source_set_callback(source, graph_audio_tick, NULL, NULL);
-      graph_audio_timer = g_source_attach(source, NULL);
-      g_source_unref(source);
+      GError *error = NULL;
+      graph_audio_thread = g_thread_try_new("rr-audio-capture", graph_audio_worker, NULL, &error);
+      if (!graph_audio_thread) {
+         Log(LOG_WARN, "audio.graph", "Cannot start dedicated PCM capture executor: %s; capture/generators unavailable",
+             error ? error->message : "unknown thread error");
+         g_clear_error(&error);
+      }
    }
-   Log(graph_audio_timer ? LOG_INFO : LOG_WARN, "audio.graph",
-       "Graph PCM clock: %s at 20 ms; physical capture and software sources share the clock",
-       graph_audio_timer ? "active" : "unavailable");
+   Log(graph_audio_thread ? LOG_INFO : LOG_WARN, "audio.graph",
+       "Graph PCM clock: %s at 20 ms; dedicated capture/generator executor",
+       graph_audio_thread ? "active" : "unavailable");
    graph_io_runtime_initialized=true;
    if(!server_ic_retry_source)
       server_ic_retry_source=g_timeout_add_seconds(2,server_ic_retry,NULL);
@@ -2738,7 +2765,7 @@ bool rrserver_media_audio_init(void) {
        "audio.device", "Server audio startup: virtual=%s rig_pcm=%s graph_mics=%s graph_speakers=%s",
        virtual_ok ? "ready" : "failed", rigs_ok ? "ready" : "failed",
        graph_caps_ok ? "ready" : "failed", sinks_ok ? "ready" : "failed");
-   return virtual_ok && rigs_ok && graph_caps_ok && sinks_ok;
+   return virtual_ok && rigs_ok && graph_caps_ok && sinks_ok && graph_audio_thread != NULL;
 }
 
 static bool media_record_log_transition(const char *uuid, bool active) {
