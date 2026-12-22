@@ -834,6 +834,11 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
       }
       dict_add(d, "cat.state.vfo", vfo_name(vfo));
       dict_add_bool(d, "cat.state.ptt", ptt);
+      if (reason && !strcmp(reason, "backend-watchdog")) {
+         dict_add(d, "cat.state.ptt-fault", "backend-watchdog");
+      } else if (ptt) {
+         dict_add(d, "cat.state.ptt-fault", "");
+      }
       dict_add_ulong(d, "msg.ts", now);
       ws_broadcast_dict(NULL, d, WEBSOCKET_OP_TEXT);
       dict_free(d);
@@ -842,6 +847,41 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
    }
 
    return false;
+}
+
+/* Core-thread completion of an autonomous verified hardware release.
+ * Reuse accounting, recording and CAT publication without sending another
+ * OFF command (which would clear the backend's watchdog inhibit). */
+void rr_ptt_backend_verified_watchdog_off(rr_backend_t *backend, rr_vfo_t vfo) {
+   if (!backend || !backend->owner || rig.ptt_rig != backend->owner) {
+      return;
+   }
+   rrconn_t *talker = whos_talking();
+   if (talker && talker->ptt_vfo >= 'A' &&
+       talker->ptt_vfo - 'A' < MAX_VFOS) {
+      vfo = talker->ptt_vfo - 'A';
+   }
+   for (pending_ptt_t *p = pending_ptt; p; p = p->next) {
+      if (p->backend == backend && p->state) {
+         p->superseded = true;
+      }
+   }
+   pending_ptt_t verified = {.backend = backend, .radio = backend->owner,
+                             .owner = talker, .vfo = vfo, .state = false};
+   completing_ptt = &verified;
+   (void)rr_ptt_request(vfo, false, "backend-watchdog");
+   completing_ptt = NULL;
+   if (talker) {
+      talker->is_ptt = false;
+      talker->ptt_vfo = 0;
+      ws_send_userinfo(talker, NULL);
+      ws_send_error(talker, "TX stopped: radio PTT watchdog verified OFF. Release PTT and explicitly reauthorize before transmitting again.");
+   }
+   if (rrserver_media_rx_pause_reconcile) {
+      rrserver_media_rx_pause_reconcile();
+   }
+   Log(LOG_AUDIT, "ptt", "Rig %s: hardware watchdog released TX; grant revoked (VFO=%s)",
+       rr_backend_instance_alias(backend), vfo_name(vfo));
 }
 
 /* Graph KEY is not a grant of TX authority. */

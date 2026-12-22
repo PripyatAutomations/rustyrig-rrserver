@@ -37,6 +37,8 @@ bool rr_backend_worker_submit(rr_backend_t *, rr_server_vfo_t *, rr_backend_oper
 rr_property_update_t rr_backend_property_observe(rr_backend_t *, rr_server_vfo_t *, const char *, val_type_t, const dict_value_t *);
 rr_property_update_t rr_backend_property_unavailable(rr_backend_t *, rr_server_vfo_t *, const char *);
 bool rr_backend_worker_shutdown(rr_backend_t *, int code);
+/* Worker-only: hardware watchdog independently verified rig-wide PTT OFF. */
+void rr_backend_worker_verified_watchdog_off(rr_backend_t *);
 /* Backend associated with the current worker thread, NULL elsewhere. */
 rr_backend_t *rr_backend_worker_current(void);
 /* CLOCK_MONOTONIC ms when the currently executing command was queued;

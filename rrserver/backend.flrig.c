@@ -531,6 +531,7 @@ static void flrig_idle(rr_backend_t *b) {
                      "%s: PTT watchdog verified OFF; TX remains inhibited until explicitly reauthorized",
                      rr_backend_instance_alias(b));
       s->tx_inhibit = true;
+      rr_backend_worker_verified_watchdog_off(b);
    }
 }
 static int cw_check(rr_backend_t *b, rr_server_vfo_t *v, bool starting) {

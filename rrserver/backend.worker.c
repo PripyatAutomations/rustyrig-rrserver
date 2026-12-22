@@ -49,6 +49,7 @@ typedef struct backend_job {
    rr_backend_completion_fn complete;
    void *user;
    bool failed, cancelled, observed, ptt, supported;
+   bool verified_watchdog_off;
    long long queued_ms;
    float power, power_max;
    rr_vfo_data_t state;
@@ -119,6 +120,35 @@ static void finish_job_locked(struct rr_backend_worker *worker, backend_job_t *j
       followers = next;
    }
 }
+
+/* A hardware watchdog can release RF independently of a CAT request.
+ * Queue the verified result in the same ordered completion stream. */
+void rr_backend_worker_verified_watchdog_off(rr_backend_t *backend) {
+   if (!backend || backend != current_worker_backend || !backend->worker) {
+      return;
+   }
+   struct rr_backend_worker *worker = backend->worker;
+   backend_job_t *job = calloc(1, sizeof(*job));
+   if (!job) {
+      abort();
+   }
+   job->verified_watchdog_off = true;
+   job->operation = RR_BACKEND_PTT;
+   job->index = backend->active_vfo;
+   if (job->index < VFO_A || job->index >= MAX_VFOS) {
+      job->index = VFO_A;
+   }
+   /* flrig PTT is rig-wide, not per VFO. */
+   memset(worker->keyed, 0, sizeof(worker->keyed));
+   pthread_mutex_lock(&worker->mutex);
+   worker->outstanding++;
+   finish_job_locked(worker, job);
+   pthread_mutex_unlock(&worker->mutex);
+}
+
+/* Optional in standalone backend worker tests. */
+extern void rr_ptt_backend_verified_watchdog_off(rr_backend_t *, rr_vfo_t)
+   __attribute__((weak));
 
 static void free_job(backend_job_t *job) {
    while (job->observations) {
@@ -798,6 +828,20 @@ void rr_backend_worker_drain(rr_backend_t *backend) {
    while (jobs) {
       backend_job_t *job = jobs;
       jobs = job->next;
+
+      if (job->verified_watchdog_off) {
+         for (unsigned i = 0; i < MAX_VFOS; i++) {
+            worker->cache[i].ptt = false;
+         }
+         pthread_mutex_lock(&worker->mutex);
+         worker->outstanding--;
+         pthread_mutex_unlock(&worker->mutex);
+         if (rr_ptt_backend_verified_watchdog_off) {
+            rr_ptt_backend_verified_watchdog_off(backend, job->index);
+         }
+         free_job(job);
+         continue;
+      }
 
       if (worker->stopping && !(job->operation == RR_BACKEND_PTT && !job->value.i)) {
          job->failed = job->cancelled = true;
