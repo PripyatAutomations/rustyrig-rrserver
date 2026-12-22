@@ -2037,9 +2037,13 @@ static void lost(const char *event, const char *node, rrconn_t *client, void *us
                   dict_free(state);
                }
                rr_relay_update_membership(local->client, room, false);
+               char owner_label[192], withdrawn_label[192];
+               rrserver_links_format_node(c->owner, owner_label, sizeof(owner_label));
+               rrserver_links_format_node(node, withdrawn_label, sizeof(withdrawn_label));
                ws_send_error(local->client,
-                             "Owner of room %s disconnected; remote subscriptions are unavailable until the owner reconnects and synchronization completes",
-                             room);
+                             "Room %s unavailable: owner=%s (uuid=%s); mesh route withdrawn via node=%s. "
+                             "Remote subscriptions resume after the route returns and catalog synchronization completes.",
+                             room, owner_label, c->owner, withdrawn_label);
             }
          }
       }
