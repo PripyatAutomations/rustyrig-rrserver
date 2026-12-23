@@ -290,8 +290,9 @@ static void new_rig_default_chain_test(void) {
    assert(doc && parsed);
    rr_audio_route_document_init(doc);
    unsigned page1 = 0, page2 = 0;
-   /* Even a historical document default with live links must never
-    * automatically connect newly created rig blocks. */
+   /* Existing documents never implicitly acquire routes, but new rigs
+    * are explicitly provisioned with visible RX, playback and talkback
+    * cables. The user can disconnect each cable independently. */
    doc->defaults.remote_rx = true;
    doc->defaults.serial_rx = true;
    doc->defaults.tx_playback = true;
@@ -304,9 +305,15 @@ static void new_rig_default_chain_test(void) {
    assert(page1 == 1 && doc->rig_count == 1 && doc->page_count == 1);
    assert(doc->page_block_count == 0); /* Page 1 is the implicit default. */
    assert(doc->rigs[0].state.ptt_control_enabled);
-   assert(!doc->rigs[0].state.capture_to_rx && !doc->rigs[0].state.remote_rx);
-   assert(!doc->rigs[0].state.tx_playback && !doc->rigs[0].state.serial_rx);
-   assert(!doc->rigs[0].state.talkback_to_codec && !doc->rigs[0].state.aux_to_playback);
+   assert(!doc->rigs[0].state.capture_to_rx && doc->rigs[0].state.remote_rx);
+   assert(doc->rigs[0].state.tx_playback && !doc->rigs[0].state.serial_rx);
+   assert(doc->rigs[0].state.talkback_to_codec && !doc->rigs[0].state.aux_to_playback);
+   rr_audio_route_matrix_t provisioned = {0};
+   assert(rr_audio_route_compile_matrix(&doc->rigs[0].state, &provisioned));
+   assert(rr_audio_route_matrix_connected(&provisioned,
+      RR_AUDIO_ROUTE_SOURCE_TRANSPORT, RR_AUDIO_ROUTE_SINK_TRANSPORT));
+   assert(rr_audio_route_matrix_connected(&provisioned,
+      RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_TRANSPORT));
    assert(!doc->rigs[0].state.modem_input_enabled);
    /* PTT authorization must not depend on PCM connectivity. */
    assert(doc->rigs[0].state.ptt_control_enabled);
