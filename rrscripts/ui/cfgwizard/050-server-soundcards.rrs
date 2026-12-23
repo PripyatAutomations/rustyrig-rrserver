@@ -114,22 +114,53 @@ void wz_soundcards(string parent) {
 
     wz_label(parent, "wz_inventory_title", "Detected server devices")
     int n = state.get("wz.device.count")
+    bool pulse_available = false
     int i = 0
     while (i < n) {
         dict d = state.get("wz.device.d" + string.str(i))
-        string id = "wz_dev_" + string.str(i)
-        if (d.direction == "capture" || d.direction == "playback") {
-            widget rr_ui_auto_122 = ui.widget.create(parent, "column", id, "")
-            wz_label(id, id + "_name", d.description + " (" + d.backend + ")")
-            wz_label(id, id + "_uri", d.uri)
-            string button = "Use for RX capture"
-            if (d.direction == "playback") {
-                button = "Use for TX playback"
-            }
-            widget rr_ui_auto_129 = ui.widget.create(id, "button", id + "_pick", button)
-            widget rr_ui_auto_130 = ui.widget.create(id, "separator", id + "_sep", "")
+        if ((d.direction == "capture" || d.direction == "playback") &&
+            (d.backend == "pulse" || d.backend == "pipewire")) {
+            pulse_available = true
         }
         i++
+    }
+    if (pulse_available) {
+        wz_label(parent, "wz_backend_preference",
+            "Recommended: PulseAudio/PipeWire-Pulse (desktop session). ALSA remains available for dedicated services and manually chosen devices.")
+    } else {
+        wz_label(parent, "wz_backend_preference",
+            "No Pulse/PipeWire device was discovered by rrserver. Select ALSA for a headless service, or check that the desktop session's audio server is accessible.")
+    }
+    /* Show live Pulse/PipeWire endpoints first when discovered, but never
+     * change an already configured ALSA/Pulse URI or auto-wire hardware. */
+    int pass = 0
+    while (pass < 2) {
+        i = 0
+        while (i < n) {
+            dict d = state.get("wz.device.d" + string.str(i))
+            bool is_pulse = d.backend == "pulse" || d.backend == "pipewire"
+            if ((d.direction == "capture" || d.direction == "playback") &&
+                ((pass == 0 && is_pulse) || (pass == 1 && !is_pulse))) {
+                string id = "wz_dev_" + string.str(i)
+                widget rr_ui_auto_122 = ui.widget.create(parent, "column", id, "")
+                string backend_label = d.backend
+                if (is_pulse) {
+                    backend_label = "Pulse/PipeWire (desktop preferred)"
+                } else if (d.backend == "alsa") {
+                    backend_label = "ALSA (headless/service compatible)"
+                }
+                wz_label(id, id + "_name", d.description + " (" + backend_label + ")")
+                wz_label(id, id + "_uri", d.uri)
+                string button = "Use for RX capture"
+                if (d.direction == "playback") {
+                    button = "Use for TX playback"
+                }
+                widget rr_ui_auto_129 = ui.widget.create(id, "button", id + "_pick", button)
+                widget rr_ui_auto_130 = ui.widget.create(id, "separator", id + "_sep", "")
+            }
+            i++
+        }
+        pass++
     }
 }
 
@@ -167,7 +198,7 @@ event script.init {
         return
     }
     wz_label(root, "wz_cards_intro", "RX is audio FROM the radio into server capture (mic/line-in). TX is audio TO the radio through server playback (speaker/line-out).")
-    wz_label(root, "wz_cards_help", "Select an enumerated ALSA/Pulse device on rrserver, not this computer. It is safe to configure one direction at a time.")
+    wz_label(root, "wz_cards_help", "Prefer a discovered Pulse/PipeWire device in desktop mode. For a system service, choose ALSA if Pulse/PipeWire is not available to rrserver. Select devices on the SERVER, not this client; each direction is configured separately. Existing explicit devices and graph wiring are never replaced.")
     wz_soundcards(root)
 }
 
