@@ -604,23 +604,54 @@ static int rr_maintenance_certs(enum rr_maintenance_action action) {
 }
 
 static int rr_maintenance_factory_reset(void) {
-   rr_reset_t reset = {.server = true, .preview = true, .packaged = rr_reset_packages()};
-   if (!reset.packaged) {
-      fprintf(stderr, "Cannot verify package ownership; refusing system factory reset.\n");
+   /* Desktop and system services share Debian conffiles, but the desktop
+    * login must never reset the shared /etc tree. The installer records
+    * the selected owner in rrserver.run-mode; never infer it from HOME. */
+   const bool desktop = rrserver_support_is_desktop();
+   if (!desktop && geteuid() != 0) {
+      fprintf(stderr,
+              "Refusing system factory reset as a non-root user. "
+              "Select the desktop account through the installer or "
+              "run the system reset explicitly as root. No changes made.\n");
       return EXIT_FAILURE;
    }
-   const char *roots[] = {"/etc/rustyrig", "/var/lib/rustyrig", "/var/log/rustyrig"};
+   rr_reset_t reset = {.server = true, .preview = true, .packaged = rr_reset_packages()};
+   if (!reset.packaged) {
+      fprintf(stderr, "Cannot verify package ownership; refusing factory reset.\n");
+      return EXIT_FAILURE;
+   }
+   /* Desktop mode still reads /etc/rustyrig/rrserver.cfg from the package.
+    * Preserve the entire shared config tree, including run-mode selection,
+    * and reset only this server's writable runtime directories. */
+   const char *system_roots[] = {
+      "/etc/rustyrig", "/var/lib/rustyrig", "/var/log/rustyrig"
+   };
+   const char *desktop_roots[] = {
+      "/var/lib/rustyrig", "/var/log/rustyrig"
+   };
+   const char *const *roots = desktop ? desktop_roots : system_roots;
+   const unsigned count = desktop ? G_N_ELEMENTS(desktop_roots) :
+                                    G_N_ELEMENTS(system_roots);
+   if (desktop) {
+      fprintf(stderr,
+              "Desktop factory reset: preserving /etc/rustyrig and all "
+              "package configuration; only server state/log files will "
+              "be considered below.\n");
+   }
    bool ok = true;
    for (unsigned pass = 0; pass < 2 && ok; pass++) {
       reset.preview = pass == 0;
-      for (unsigned i = 0; i < G_N_ELEMENTS(roots) && ok; i++) {
+      for (unsigned i = 0; i < count && ok; i++) {
          ok = rr_reset_target(&reset, roots[i], true);
       }
       if (pass == 0 && ok) {
-         ok = rr_reset_confirm("--factory-reset", "rrserver") && rrserver_maintenance_lock();
+         ok = rr_reset_confirm("--factory-reset", "rrserver") &&
+              rrserver_maintenance_lock();
       }
    }
-   fprintf(stderr, ok ? "Factory reset complete: %u files removed.\n" : "Factory reset incomplete or cancelled: %u files removed.\n", reset.removed);
+   fprintf(stderr, ok ? "Factory reset complete: %u files removed.\n" :
+                        "Factory reset incomplete or cancelled: %u files removed.\n",
+           reset.removed);
    g_hash_table_unref(reset.packaged);
    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
