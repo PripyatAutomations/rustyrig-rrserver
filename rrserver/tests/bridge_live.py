@@ -40,6 +40,7 @@ rig.instances=rig0 rig3
 rig.default=rig0
 path.db.master={work}/master.db
 path.identity={identity}
+path.modules={work}
 net.http.tls-cert={identity}/tls-cert.pem
 net.http.tls-key={identity}/tls-key.pem
 log.file={work}/server.log
