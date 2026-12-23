@@ -370,15 +370,22 @@ static void new_rig_selected_page_test(void) {
    assert(chosen == target && doc->rig_count == 1);
    assert(rr_audio_route_page_of(doc, "rig1.backend") == target);
    assert(rr_audio_route_page_of(doc, "rig1.mix.rx.hq") == target);
+   /* New rigs visibly return TX PCM to the RX encoder by default.
+    * Disabling the single saved cable is still an explicit choice. */
+   assert(doc->rigs[0].state.talkback_to_codec);
    assert(rr_audio_route_document_provision_rig_on_page(doc, b, "rig2", 1, &chosen));
    assert(chosen == 1 && rr_audio_route_page_of(doc, "rig2.backend") == 1);
    assert(rr_audio_route_page_of(doc, "rig1.backend") == target);
+   assert(doc->rigs[1].state.talkback_to_codec);
+   doc->rigs[0].state.talkback_to_codec = false; /* deliberate opt-out */
    char *snapshot = rr_audio_route_document_format(doc);
    assert(snapshot);
    rr_audio_route_document_t *loaded = g_new0(rr_audio_route_document_t, 1);
    assert(loaded && rr_audio_route_document_parse(snapshot, loaded, NULL, 0));
    assert(rr_audio_route_page_of(loaded, "rig1.backend") == target);
    assert(rr_audio_route_page_of(loaded, "rig2.backend") == 1);
+   assert(!loaded->rigs[0].state.talkback_to_codec);
+   assert(loaded->rigs[1].state.talkback_to_codec);
    g_free(snapshot);
    g_free(loaded);
    g_free(doc);
