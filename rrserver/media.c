@@ -193,8 +193,9 @@ static server_ic_pcm_route_t server_ic_routes[RR_AUDIO_ROUTE_MAX_IC_LINKS];
 static unsigned server_ic_route_count;
 static GMutex server_ic_route_lock;
 static volatile gint server_ic_queued; /* Bound main-context PCM input queue. */
-static void server_codec_tx_pcm(rr_server_rig_t *radio, const void *pcm,
-                                size_t bytes, bool talkback);
+static void server_rx_channel_pcm(rr_server_rig_t *radio, const void *pcm,
+                                  size_t bytes, unsigned rate,
+                                  unsigned channels, bool decoded_tx);
 static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
                                  size_t len, bool talkback,
                                  unsigned rate, unsigned channels);
@@ -702,18 +703,26 @@ static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
    }
 }
 
-/* Runtime adapter for the rig's tx.codec block. Existing fwdsp
- * subscriber fan-out remains the single encoder implementation. */
-static void server_codec_tx_pcm(rr_server_rig_t *radio, const void *pcm, size_t bytes, bool talkback) {
-   if (!radio || !pcm || !bytes || (bytes & 1u)) {
+/* Every RF RX and decoded talker buffer targets this same RX-channel
+ * encoder, subject to the committed graph cable and PTT source selector.
+ * Preserve the producer's native PCM contract; mismatched RX codecs are
+ * not silently resampled or converted. */
+static void server_rx_channel_pcm(rr_server_rig_t *radio, const void *pcm,
+                                  size_t bytes, unsigned rate,
+                                  unsigned channels, bool decoded_tx) {
+   if (!radio || !pcm || !bytes || !channels ||
+       bytes % (sizeof(int16_t) * channels)) {
       return;
    }
    char id[128];
    rr_audio_route_port_descriptor_t port;
    if (!rr_audio_route_transport_id(rr_server_rig_id(radio), id, sizeof(id)) ||
-       !rr_audio_route_transport_port_format_at(id, false, 16000, 1, 0, &port) ||
-       port.output || port.rate_hz != 16000) return;
-   media_feed_rx_format(radio, pcm, bytes, talkback, 16000, 1);
+       !rr_audio_route_transport_port_format_at(
+          id, false, rate, channels, 0, &port) ||
+       port.output || port.rate_hz != rate) {
+      return;
+   }
+   media_feed_rx_format(radio, pcm, bytes, decoded_tx, rate, channels);
 }
 
 /* Same headless 16 kHz PCM mixer used in rrclient. Each rig has its own
@@ -1824,7 +1833,7 @@ static void server_audio_transport_output_epoch(const int16_t *stereo, size_t fr
     * A source mixed here never keys TX or owns PTT. */
    rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(host->radio), RR_AUDIO_TONE_NETWORK_16,
       16000, mono, frames, 1, g_get_monotonic_time());
-   server_codec_tx_pcm(host->radio, mono, sizeof(mono), false);
+   server_rx_channel_pcm(host->radio, mono, sizeof(mono), 16000, 1, false);
 }
 /* A worker observes exactly one routing revision per output buffer. */
 static void server_audio_transport_output(const int16_t *stereo, size_t frames, void *userdata) {
@@ -2574,10 +2583,14 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
        * mixer may deliver the transport's PCM to serial/modem consumers. */
       (void)mixed;
    }
-   /* A single transport block exposes the same encoder/decoder workers.
-    * The existing subscribed/recorded channel fan-out is authoritative. */
-   if (codec && !hq_codec) {
-      server_codec_tx_pcm(radio, samples, len, true);
+   /* Feed the existing RX channel from decoded TX while keyed, including
+    * configured HQ formats. No second talkback stream or subscription:
+    * only a rate/channel-compatible RX codec can accept these samples.
+    * Other explicit PCM sinks (modem, recorder, waterfall) remain wired. */
+   if (codec) {
+      server_rx_channel_pcm(radio, samples, len,
+                            pcm_format.pcm_rate_hz,
+                            pcm_format.pcm_channels, true);
    }
 }
 
