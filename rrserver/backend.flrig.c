@@ -267,7 +267,7 @@ static bool create(rr_backend_t *b) {
    g_mutex_init(&s->model_mutex);
    s->modes = g_ptr_array_new_with_free_func(g_free);
    s->bandwidths = g_array_new(FALSE, FALSE, sizeof(int));
-   s->ptt_max_ms = CLAMP(rr_backend_config_get_int(b, "flrig.ptt-max-ms", 300000), 1000, 300000);
+   s->ptt_max_ms = rr_backend_ptt_watchdog_ms(b);
    s->http.port = (uint16_t)port;
    s->http.timeout_ms = (unsigned)timeout;
    s->http.parser = rr_flrig_xml_parser();
