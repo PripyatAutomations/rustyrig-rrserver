@@ -15,6 +15,21 @@
 #include <rrserver/au.h>
 #include <rrserver/rig.registry.h>
 #include <rrserver/rig.properties.h>
+/* The release-only fixture never starts a recording. Preserve normal
+ * default recording policy while exercising key-up and interlocks. */
+const char *rr_rig_config_get(const char *alias, const char *key) {
+   (void)alias;
+   (void)key;
+   return NULL;
+}
+
+bool rr_rig_config_get_bool(const char *alias, const char *key,
+                           bool default_value) {
+   (void)alias;
+   (void)key;
+   return default_value;
+}
+
 /* The release-only fixture has no authenticated PTT session to notify. */
 rrconn_t *whos_talking(void) {
    return NULL;
