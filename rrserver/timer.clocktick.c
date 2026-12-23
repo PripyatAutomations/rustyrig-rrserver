@@ -32,8 +32,6 @@ extern struct timespec mono_now;
 extern int cfg_backend_announce_interval; // main.c: how many times to skip
 // announcing unless diff
 
-// This is the hardware limit, not reconfigurable
-const time_t cfg_rig_hard_tot = RF_TALK_TIMEOUT;
 static time_t be_poll_last = 0;
 static int clock_expire_http_iter = 0;
 static int clock_expire_fwdsp_iter = 0;
