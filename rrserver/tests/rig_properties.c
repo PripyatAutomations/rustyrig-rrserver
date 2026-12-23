@@ -12,8 +12,19 @@
 #include <librustyaxe/event-bus.h>
 #include <librrprotocol/rrprotocol.h>
 #include <rrserver/rig.compat.h>
+#include <rrserver/globalstate.h>
+#include <rrserver/rig.registry.h>
 #include <rrserver/rig.properties.h>
 #include <rrserver/rig.vfo.h>
+
+/* This isolated CAT property suite has no mesh room catalog. */
+struct GlobalState rig;
+const char *rr_rig_registry_room(const rr_rig_registry_t *registry,
+                                 const rr_server_rig_t *radio) {
+   (void)registry;
+   (void)radio;
+   return NULL;
+}
 
 time_t now = 100;
 bool dying;
