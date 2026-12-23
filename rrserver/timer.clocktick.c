@@ -26,6 +26,8 @@
 #include <rrserver/supervision.h>
 #include <rrserver/performance.h>
 #include <rrserver/relay.h>
+#include <rrserver/link.h>
+#include <rrserver/connection.state.h>
 
 extern struct timespec loop_start; // main.c
 extern struct timespec mono_now;
@@ -48,6 +50,96 @@ void timer_profile_dump_fn(void *arg) {
    rrserver_performance_sample();
 }
 
+/* A single low-noise cluster summary per minute. This reads the same
+ * authenticated neighbor and catalog samples as Resource Explorer. It
+ * neither walks the network nor emits any new probes or announcements. */
+typedef struct {
+   unsigned known, online, degraded, flaps, auth_errors;
+   long long max_rtt_ms;
+} rr_cluster_health_counts_t;
+
+static void rr_cluster_health_neighbor(const char *subject, const char *site,
+                                        bool online, unsigned flaps,
+                                        unsigned auth_errors, long long rtt_ms,
+                                        long long avg_rtt_ms, long long max_rtt_ms,
+                                        unsigned samples, unsigned high_streak,
+                                        bool latency_degraded, void *context) {
+   (void)subject;
+   (void)site;
+   (void)avg_rtt_ms;
+   (void)samples;
+   (void)high_streak;
+   rr_cluster_health_counts_t *counts = context;
+   counts->known++;
+   if (online) {
+      counts->online++;
+      if (latency_degraded) {
+         counts->degraded++;
+      }
+      if (rtt_ms >= 0 && rtt_ms > counts->max_rtt_ms) {
+         counts->max_rtt_ms = rtt_ms;
+      }
+   }
+   counts->flaps += flaps;
+   counts->auth_errors += auth_errors;
+   if (max_rtt_ms > counts->max_rtt_ms && online) {
+      counts->max_rtt_ms = max_rtt_ms;
+   }
+}
+
+static void rr_cluster_health_minute(void) {
+   static gint64 previous_us;
+   const gint64 current_us = g_get_monotonic_time();
+   if (!previous_us) {
+      previous_us = current_us;
+      return;
+   }
+   if (current_us - previous_us < 60 * G_USEC_PER_SEC) {
+      return;
+   }
+   previous_us = current_us;
+   if (!cfg_get_bool("log.health-summary", true)) {
+      return;
+   }
+
+   rr_cluster_health_counts_t neighbors = {0};
+   rrserver_links_health_foreach(rr_cluster_health_neighbor, &neighbors);
+   unsigned sessions = 0;
+   for (rrconn_t *client = http_client_list; client; client = client->next) {
+      if (rrserver_client_is_connected(client)) {
+         sessions++;
+      }
+   }
+   rr_catalog_profile_info_t catalog = {0};
+   const bool catalog_available = rr_relay_catalog_profile_summary(&catalog);
+   if (catalog_available) {
+      Log(LOG_INFO, "cluster.health",
+          "Cluster health/60s (local view): authenticated_clients=%u "
+          "mesh_neighbors=%u online=%u offline=%u degraded=%u "
+          "rtt_max_ms=%lld link_flaps=%u link_auth_errors=%u; "
+          "catalog_entries=%llu pending_snapshots=%llu pending_acks=%llu "
+          "ack_timeouts_last_%llus=%llu. "
+          "Inspect Resource Explorer > Performance/Links for per-peer detail.",
+          sessions, neighbors.known, neighbors.online,
+          neighbors.known - neighbors.online, neighbors.degraded,
+          neighbors.max_rtt_ms, neighbors.flaps, neighbors.auth_errors,
+          (unsigned long long)catalog.catalog_entries,
+          (unsigned long long)catalog.pending_snapshots,
+          (unsigned long long)catalog.pending_acks,
+          (unsigned long long)catalog.sample_seconds,
+          (unsigned long long)catalog.ack_timeouts);
+   } else {
+      Log(LOG_INFO, "cluster.health",
+          "Cluster health/60s (local view): authenticated_clients=%u "
+          "mesh_neighbors=%u online=%u offline=%u degraded=%u "
+          "rtt_max_ms=%lld link_flaps=%u link_auth_errors=%u; "
+          "catalog counters not sampled yet.",
+          sessions, neighbors.known, neighbors.online,
+          neighbors.known - neighbors.online, neighbors.degraded,
+          neighbors.max_rtt_ms, neighbors.flaps, neighbors.auth_errors);
+   }
+}
+
 // Here we do the things that aren't terribly time sensitive, with about a 1hz interval
 void timer_clock_tick_fn(void *arg) {
    now = time(NULL);
@@ -57,6 +149,7 @@ void timer_clock_tick_fn(void *arg) {
 
    rrserver_media_recording_tick();
    rrserver_supervision_tick();
+   rr_cluster_health_minute();
 
    // Check thermals
    if (are_we_on_fire()) {
