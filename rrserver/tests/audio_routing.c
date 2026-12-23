@@ -347,7 +347,10 @@ static void new_rig_default_chain_test(void) {
    assert(rr_audio_route_page_of(parsed, "rig2.backend") == page2);
    rr_audio_graph_t *combined = rr_audio_route_document_pcm_graph(parsed, 48000);
    assert(combined && rr_audio_graph_node_count(combined) == 20);
-   assert(rr_audio_graph_link_count(combined) == 0);
+   /* Two provisioned rigs, each with stereo talkback (2), TX playback
+    * (2) and playback SRC/sink connections (1+2). Their logical PCM
+    * graphs must preserve all fourteen explicitly connected edges. */
+   assert(rr_audio_graph_link_count(combined) == 14);
    rr_audio_graph_free(combined);
    rr_audio_route_modem_t *unwired_modem = rr_audio_route_document_modem(doc, a, "new-decoder", true);
    assert(unwired_modem && !unwired_modem->network && !unwired_modem->playback && !unwired_modem->hq_input);
