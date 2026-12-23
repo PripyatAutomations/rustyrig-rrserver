@@ -24,6 +24,7 @@
 #include <rrserver/globalstate.h>
 #include <rrserver/rig.registry.h>
 #include <rrserver/rig.rooms.h>
+#include <rrserver/backend.h>
 #include <rrserver/database.h>
 #include <rrserver/discovery.h>
 extern struct GlobalState rig;
@@ -693,6 +694,22 @@ bool rr_relay_proxy_tx_subscribed(struct remote_session *r, const char *room) {
    return false;
 }
 
+/* Room-owned watchdog duration. The backend block's flrig.ptt-max-ms
+ * governs flrig rigs, with a five-minute default; other backends use
+ * ptt.watchdog-ms. Never infer a live TX grant from this timeout. */
+uint64_t rr_relay_proxy_tx_timeout_us(const char *room) {
+   rr_server_rig_t *radio = room ? rrserver_rig_for_room(room) : NULL;
+   rr_backend_t *backend = radio ? rr_server_rig_backend(radio) : NULL;
+   int milliseconds = 300000;
+   if (backend) {
+      const char *key = backend->type && backend->type->name &&
+                        !strcmp(backend->type->name, "flrig")
+                        ? "flrig.ptt-max-ms" : "ptt.watchdog-ms";
+      milliseconds = rr_backend_config_get_int(backend, key, 300000);
+   }
+   return (uint64_t)CLAMP(milliseconds, 1000, 300000) * 1000;
+}
+
 /* Check accepted-audio liveness and remaining proxy TX authority. */
 bool rrserver_relay_proxy_tx_active(rrconn_t *client, const char *room, uint64_t at) {
    struct remote_session *r = rr_relay_remote_for(client);
@@ -703,7 +720,7 @@ bool rrserver_relay_proxy_tx_active(rrconn_t *client, const char *room, uint64_t
    }
    uint64_t heard = r->proxy_frame > r->proxy_started ? r->proxy_frame : r->proxy_started;
 
-   return heard && at >= heard && at - heard < UINT64_C(3000000);
+   return heard && at >= heard && at - heard < rr_relay_proxy_tx_timeout_us(room);
 }
 
 /* Only frames accepted by the authoritative codec, room, permission and PTT checks keep proxy TX live. Neither control traffic nor incomplete fragments count.
