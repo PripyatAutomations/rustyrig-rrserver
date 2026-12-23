@@ -1640,7 +1640,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
          case 5: case 6: ok = !strcmp(v, "true") || !strcmp(v, "false"); break;
          case 7: ok = !strcmp(v, "44100") || !strcmp(v, "48000"); break;
          case 8: ok = strlen(v) <= 128 && !strpbrk(v, " \t\r\n"); break;
-         case 9: ok = backend_stage_number(v, 1000, 180000); break;
+         case 9: ok = backend_stage_number(v, 1000, 300000); break;
          case 10: case 11:
             ok = !strcmp(v, "true") || !strcmp(v, "false") || !strcmp(v, "inherit");
             break;
@@ -3240,7 +3240,7 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    g_snprintf(flrig_timeout, sizeof(flrig_timeout), "%d", rr_rig_config_get_int(alias, "flrig.timeout-ms", 2000));
    dict_add(item, "flrig_timeout", flrig_timeout);
    char flrig_ptt_max[24];
-   g_snprintf(flrig_ptt_max, sizeof(flrig_ptt_max), "%d", rr_rig_config_get_int(alias, "flrig.ptt-max-ms", 30000));
+   g_snprintf(flrig_ptt_max, sizeof(flrig_ptt_max), "%d", rr_rig_config_get_int(alias, "flrig.ptt-max-ms", 300000));
    dict_add(item, "flrig_ptt_max", flrig_ptt_max);
    dict_add(item, "backend_vfos", backend_vfos);
    dict_add(item, "backend_tx_enabled", ((backend_hamlib && rr_rig_config_get_bool(alias, "hamlib.tx-enabled", false)) ||
