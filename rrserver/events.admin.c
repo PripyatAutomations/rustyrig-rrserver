@@ -4678,16 +4678,24 @@ static void admin_log_diagnostics(rrconn_t *client, const char *action,
          ((*spec && seconds) || (!*spec && !seconds)) &&
          logger_diagnostic_override_set(spec, seconds);
       if (ok) {
-         Log(LOG_AUDIT, "admin.logging",
-             "Temporary diagnostics %s by %s duration=%us (security/audit unchanged)",
-             seconds && *spec ? "enabled" : "cleared",
-             client->chatname, seconds);
+         if (*spec && seconds == G_MAXUINT) {
+            Log(LOG_AUDIT, "admin.logging",
+                "Temporary diagnostics enabled by %s until server restart (security/audit unchanged)",
+                client->chatname);
+         } else {
+            Log(LOG_AUDIT, "admin.logging",
+                "Temporary diagnostics %s by %s duration=%us (security/audit unchanged)",
+                seconds && *spec ? "enabled" : "cleared",
+                client->chatname, seconds);
+         }
          if (rr_log_diag_expiry_timer) {
             g_source_remove(rr_log_diag_expiry_timer);
             rr_log_diag_expiry_timer = 0;
          }
-         if (seconds && *spec)
-            rr_log_diag_expiry_timer = g_timeout_add_seconds(1, admin_log_diag_expiry, NULL);
+         if (seconds && seconds != G_MAXUINT && *spec) {
+            rr_log_diag_expiry_timer =
+               g_timeout_add_seconds(1, admin_log_diag_expiry, NULL);
+         }
       }
       if (args) dict_free(args);
    }
@@ -4696,12 +4704,15 @@ static void admin_log_diagnostics(rrconn_t *client, const char *action,
       dict_add_bool(row, "ok", ok);
       const unsigned remaining = logger_diagnostic_override_remaining();
       dict_add(row, "message", !ok ?
-         "Server diagnostics were not changed. Load a server profile, or use named rules such as media.decoder:debug for 5, 15, or 60 minutes." :
+         "Server diagnostics were not changed. Load a server profile, or use named rules such as media.decoder:debug for 5, 15, 30 or 60 minutes, or until restart." :
+         remaining == G_MAXUINT ?
+            "Server diagnostics are active until this server restarts or you apply Normal." :
          remaining ? "Temporary server diagnostics are active. Normal logging resumes automatically." :
                      "Temporary server diagnostics are off. The server is using its normal logging policy.");
       dict_add(row, "target", cfg_get("station.name") ? cfg_get("station.name") : "server");
       dict_add(row, "status", remaining ? "active" : "inactive");
       dict_add_ullong(row, "remaining", remaining);
+      dict_add_bool(row, "until_restart", remaining == G_MAXUINT);
       rrserver_admin_send(client, "server-log-diagnostics", ok ? "status" : "rejected", row);
       dict_free(row);
    }
