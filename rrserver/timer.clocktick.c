@@ -70,7 +70,12 @@ void timer_clock_tick_fn(void *arg) {
    // Has the TOT expired?
    if (global_tot_time > 0 && global_tot_time <= now) {
       rrconn_t *talker = whos_talking();
-      Log(LOG_AUDIT, "ptt", "TOT (rig.tot: %d) expired, halting TX!", cfg_get_int("rig.tot", 300));
+      const unsigned limit_ms = rr_backend_ptt_watchdog_ms(rr_backend_for_ptt());
+      Log(LOG_AUDIT, "ptt",
+          "TX duration expired: backend watchdog limit=%u ms; "
+          "releasing PTT (no separate rig.tot timer). "
+          "Inspect the rig backend block PTT limit and backend logs.",
+          limit_ms);
       // rr_ptt_set_all_off() also clears the talker's is_ptt/ptt_vfo, so
       // whos_talking() doesn't keep returning them after TOT.
       rr_ptt_set_all_off_reason("timeout");
@@ -84,7 +89,7 @@ void timer_clock_tick_fn(void *arg) {
       // echo doesn't overwrite the client's TOT warning state.
       dict *tot_msg = dict_new();
       dict_add(tot_msg, "msg.type", "ptt.tot-expired");
-      dict_add_int(tot_msg, "ptt.tot.secs", cfg_get_int("rig.tot", 300));
+      dict_add_int(tot_msg, "ptt.tot.secs", (int)((limit_ms + 999u) / 1000u));
       dict_add_ulong(tot_msg, "msg.ts", now);
 
       if (talker) {
