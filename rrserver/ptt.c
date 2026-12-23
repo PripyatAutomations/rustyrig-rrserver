@@ -877,13 +877,20 @@ void rr_ptt_backend_verified_watchdog_off(rr_backend_t *backend, rr_vfo_t vfo) {
       talker->is_ptt = false;
       talker->ptt_vfo = 0;
       ws_send_userinfo(talker, NULL);
-      ws_send_error(talker, "TX stopped: radio PTT watchdog verified OFF. Release PTT and explicitly reauthorize before transmitting again.");
+      ws_send_error(talker,
+         "TX stopped: the rig backend PTT watchdog verified RF OFF and revoked the grant. "
+         "Check backend.flrig for TX limit versus CAT connection loss. "
+         "Click Clear PTT Error to acknowledge the fault, then request a new PTT grant.");
    }
    if (rrserver_media_rx_pause_reconcile) {
       rrserver_media_rx_pause_reconcile();
    }
-   Log(LOG_AUDIT, "ptt", "Rig %s: hardware watchdog released TX; grant revoked (VFO=%s)",
-       rr_backend_instance_alias(backend), vfo_name(vfo));
+   Log(LOG_AUDIT, "ptt",
+       "Rig %s: backend PTT watchdog verified OFF and revoked TX grant (VFO=%s "
+       "talker=%s). Cause and configured limit are logged by backend.flrig; "
+       "acknowledge the fault before requesting another grant.",
+       rr_backend_instance_alias(backend), vfo_name(vfo),
+       talker ? talker->chatname : "(disconnected)");
 }
 
 /* Graph KEY is not a grant of TX authority. */
