@@ -700,14 +700,7 @@ bool rr_relay_proxy_tx_subscribed(struct remote_session *r, const char *room) {
 uint64_t rr_relay_proxy_tx_timeout_us(const char *room) {
    rr_server_rig_t *radio = room ? rrserver_rig_for_room(room) : NULL;
    rr_backend_t *backend = radio ? rr_server_rig_backend(radio) : NULL;
-   int milliseconds = 300000;
-   if (backend) {
-      const char *key = backend->type && backend->type->name &&
-                        !strcmp(backend->type->name, "flrig")
-                        ? "flrig.ptt-max-ms" : "ptt.watchdog-ms";
-      milliseconds = rr_backend_config_get_int(backend, key, 300000);
-   }
-   return (uint64_t)CLAMP(milliseconds, 1000, 300000) * 1000;
+   return (uint64_t)rr_backend_ptt_watchdog_ms(backend) * 1000;
 }
 
 /* Check accepted-audio liveness and remaining proxy TX authority. */
