@@ -312,7 +312,9 @@ int main(void) {
    /* A renewed subscription receives the paused snapshot. */
    assert(ws_handle_mediachan_msg(&member, request));
    assert(pause_messages == 2);
-   rrserver_media_set_rx_paused(other, false);
+   /* PTT must not preserve a global RX PAUSE; reconciliation releases
+    * legacy half-duplex suspension without touching subscriptions. */
+   rrserver_media_rx_pause_reconcile();
    assert(resume_messages == 1);
    rrserver_media_set_rx_paused(other, false);
    assert(resume_messages == 1);
