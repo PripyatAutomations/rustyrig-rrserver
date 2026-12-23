@@ -14,8 +14,11 @@ The request uses the existing `talk.cmd=admin` protocol with
 {"spec":"audio.*:debug,media.*:debug,routing.*:debug,fwdsp.*:info","seconds":900}
 ```
 
-Accepted durations are 300, 900 and 3600 seconds (5, 15 or 60 minutes).
-A blank spec clears the current override. The optional
+Accepted durations are 300, 900, 1800 and 3600 seconds (5, 15, 30 or
+60 minutes), plus 4294967295 (`G_MAXUINT`) for **Until Restart**.
+The latter is an in-memory, process-lifetime override, not a multi-year
+timer: it is cleared by server restart or by applying Normal, and never
+persisted to configuration. A blank spec clears the current override. The optional
 `log-diagnostics-get` action reads the current active/remaining status.
 Server responses use `talk.target=server-log-diagnostics`.
 
