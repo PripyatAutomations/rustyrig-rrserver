@@ -784,11 +784,12 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
          return true;
       }
 
-      // set or clear the talk timeout
-      // Config: rig.tot - max TX time in seconds (default 300) before the
-      // clocktick timer halts PTT. PARITY: rrserver/timer.clocktick.c TOT check
+      /* The backend block owns TX duration. The server-wide TOT is a
+       * second enforcement path for the same configured limit, not an
+       * independent rig.tot override or a hidden 30-second cutoff. */
       if (ptt) {
-         global_tot_time = now + cfg_get_int("rig.tot", 300);
+         unsigned limit_ms = rr_backend_ptt_watchdog_ms(backend);
+         global_tot_time = now + (time_t)((limit_ms + 999u) / 1000u);
          if (backend && rr_cw_key_selected(backend->cw_key)) {
             if (!rr_cw_key_grant(backend->cw_key)) {
                ptt_log_stop(ptt_talker, vfo, "cw-grant-expired");
