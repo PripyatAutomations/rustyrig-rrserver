@@ -45,6 +45,7 @@ rig.instances=
 rig.default=configured
 path.db.master={work}/master.db
 path.identity={identity}
+path.modules={ROOT}/bin
 net.http.tls-cert={cert}
 net.http.tls-key={key}
 log.file={work}/server.log
