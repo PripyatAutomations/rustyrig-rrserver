@@ -40,17 +40,13 @@ int http_count_clients(void) {
    return n;
 }
 static bool saw_hq_stereo_catalog;
-static unsigned pause_messages, resume_messages;
 bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *message, int type) {
    (void)sender;
-   if (message && !strcmp(dict_get(message, "media.cmd", ""), "pause")) {
-      assert(!strcmp(dict_get(message, "media.reason", ""), "half-duplex-tx"));
-      assert(*dict_get(message, "media.chan-uuid", ""));
-      pause_messages++;
-   } else if (message && !strcmp(dict_get(message, "media.cmd", ""), "resume")) {
-      assert(*dict_get(message, "media.chan-uuid", ""));
-      resume_messages++;
-   }
+   /* A PTT transition is a source switch in the same RX channel, not
+    * a network PAUSE/RESUME or a second talkback subscription. */
+   assert(!message ||
+          (strcmp(dict_get(message, "media.cmd", ""), "pause") &&
+           strcmp(dict_get(message, "media.cmd", ""), "resume")));
    if (message && !strcmp(dict_get(message, "media.cmd", ""), "available") &&
        !strcmp(dict_get(message, "media.codec", ""), "ops2")) {
       assert(dict_get_ulong(message, "media.pcm-rate", 0) == 48000);
@@ -288,6 +284,24 @@ int main(void) {
    }
 
    assert(shared_count == 2);
+   /* The rig still has exactly one RX and one TX transport. Idle audio
+    * and decoded talkback select the SAME RX channel and sequence space. */
+   assert(rrserver_media_halfduplex_rx_select(
+      false, RR_BINFRAME_VFO_NA, RR_BINFRAME_VFO_NA, false));
+   assert(!rrserver_media_halfduplex_rx_select(
+      false, RR_BINFRAME_VFO_NA, RR_BINFRAME_VFO_NA, true));
+   assert(rrserver_media_halfduplex_rx_select(
+      true, 0, RR_BINFRAME_VFO_NA, true));
+   assert(!rrserver_media_halfduplex_rx_select(
+      true, 0, RR_BINFRAME_VFO_NA, false));
+   assert(rrserver_media_halfduplex_rx_select(true, 0, 0, true));
+   assert(!rrserver_media_halfduplex_rx_select(true, 0, 0, false));
+   /* A half-duplex rig cannot capture another VFO while transmitting.
+    * A VFO-specific RX also cannot impersonate the wrong talker. */
+   assert(!rrserver_media_halfduplex_rx_select(true, 0, 1, false));
+   assert(!rrserver_media_halfduplex_rx_select(true, 0, 1, true));
+   assert(rrserver_media_halfduplex_rx_select(
+      false, 0, 1, false)); /* Another rig's PTT does not stop our RX. */
 
    /* Lobby membership cannot attach audio; JOIN/PART controls access. */
    rrconn_t member = {.authenticated = true, .is_ws = true};
@@ -302,27 +316,12 @@ int main(void) {
    assert(ws_handle_mediachan_msg(&member, request));
    unsigned id = (unsigned)(other - media_channels) + 1;
    assert(chan_id_in_array(member.rx_channels, MAX_RX_CHANNELS, id));
-   /* Runtime suspension preserves subscription and room identity. */
+   /* Re-subscribing to the same RX channel while keyed does not
+    * advertise PAUSE or alter membership. */
    http_client_list = &member;
-   rrserver_media_set_rx_paused(other, true);
-   assert(pause_messages == 1);
-   rrserver_media_set_rx_paused(other, true);
-   assert(pause_messages == 1);
-   assert(chan_id_in_array(member.rx_channels, MAX_RX_CHANNELS, id));
-   /* A renewed subscription receives the paused snapshot. */
    assert(ws_handle_mediachan_msg(&member, request));
-   assert(pause_messages == 2);
-   /* PTT must not preserve a global RX PAUSE; reconciliation releases
-    * legacy half-duplex suspension without touching subscriptions. */
-   rrserver_media_rx_pause_reconcile();
-   assert(resume_messages == 1);
-   rrserver_media_set_rx_paused(other, false);
-   assert(resume_messages == 1);
    assert(chan_id_in_array(member.rx_channels, MAX_RX_CHANNELS, id));
    assert(ws_client_part_room(&member, "#testsite-rig1"));
-   rrserver_media_set_rx_paused(other, true);
-   rrserver_media_set_rx_paused(other, false);
-   assert(pause_messages == 2 && resume_messages == 1);
    http_client_list = NULL;
    assert(!chan_id_in_array(member.rx_channels, MAX_RX_CHANNELS, id));
    assert(!media_client_in_channel_room(&member, other));
