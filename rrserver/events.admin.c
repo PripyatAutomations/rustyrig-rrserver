@@ -1581,7 +1581,8 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       {"rx_independent", "rx-independent-tuning"}, {"audio_per_vfo", "audio.per-vfo"},
       {"audio_rate", "audio.rate"},
       {"room_key", "room-key"}, {"flrig_ptt_max", "flrig.ptt-max-ms"},
-      {"record_rx", "record.rx"}, {"record_tx", "record.tx"}
+      {"record_rx", "record.rx"}, {"record_tx", "record.tx"},
+      {"ptt_watchdog", "ptt.watchdog-ms"}
    };
    gchar *extra_values[G_N_ELEMENTS(extras)] = {0};
    for (guint i = 0; ok && i < G_N_ELEMENTS(extras); i++)
@@ -1644,6 +1645,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
          case 10: case 11:
             ok = !strcmp(v, "true") || !strcmp(v, "false") || !strcmp(v, "inherit");
             break;
+         case 12: ok = backend_stage_number(v, 1000, 300000); break;
          default: ok = false; break;
          }
          if (!ok) break;
@@ -1653,7 +1655,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       const char *allowed[] = {"alias", "type", "device", "model", "baud", "tx_enabled", "vfos", "create",
                                "name", "reconnect_interval", "state_interval", "hamlib_timeout", "flrig_timeout",
                                "rx_independent", "audio_per_vfo", "audio_rate", "room_key", "flrig_ptt_max",
-                               "record_rx", "record_tx", "page"};
+                               "record_rx", "record_tx", "ptt_watchdog", "page"};
       gsize count = 0;
       gchar **keys = g_key_file_get_keys(kf, "backend", &count, NULL);
       ok = keys && count <= G_N_ELEMENTS(allowed);
@@ -3242,6 +3244,10 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    char flrig_ptt_max[24];
    g_snprintf(flrig_ptt_max, sizeof(flrig_ptt_max), "%d", rr_rig_config_get_int(alias, "flrig.ptt-max-ms", 300000));
    dict_add(item, "flrig_ptt_max", flrig_ptt_max);
+   char ptt_watchdog[24];
+   g_snprintf(ptt_watchdog, sizeof(ptt_watchdog), "%d",
+              rr_rig_config_get_int(alias, "ptt.watchdog-ms", 300000));
+   dict_add(item, "ptt_watchdog", ptt_watchdog);
    dict_add(item, "backend_vfos", backend_vfos);
    dict_add(item, "backend_tx_enabled", ((backend_hamlib && rr_rig_config_get_bool(alias, "hamlib.tx-enabled", false)) ||
       (backend_flrig && rr_rig_config_get_bool(alias, "flrig.tx-enabled", false))) ? "true" : "false");
