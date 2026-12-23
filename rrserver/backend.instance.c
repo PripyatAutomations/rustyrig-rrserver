@@ -287,3 +287,20 @@ int rr_backend_config_get_int(const rr_backend_t *backend, const char *key, int 
 bool rr_backend_config_get_bool(const rr_backend_t *backend, const char *key, bool default_value) {
    return backend ? rr_rig_config_get_bool(backend->config_alias, key, default_value) : default_value;
 }
+
+/* One TX duration per backend. Do not resurrect the retired node-wide
+ * rig.tot or the obsolete 30-second flrig default: all three observers
+ * (CAT/flrig, relay liveness and server TOT) read this same setting. */
+unsigned rr_backend_ptt_watchdog_ms(const rr_backend_t *backend) {
+   const char *key = backend && backend->type && backend->type->name &&
+                     !strcmp(backend->type->name, "flrig") ?
+                     "flrig.ptt-max-ms" : "ptt.watchdog-ms";
+   int value = rr_backend_config_get_int(backend, key, 300000);
+   if (value < 1000) {
+      return 1000;
+   }
+   if (value > 300000) {
+      return 300000;
+   }
+   return (unsigned)value;
+}
