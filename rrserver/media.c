@@ -1804,19 +1804,33 @@ static unsigned server_audio_rate(rr_server_rig_t *radio) {
  * the one physical sound-card worker; there is no second device opener. */
 static void server_audio_feed_hq_codec(rr_server_audio_host_t *host,
                                       const int16_t *stereo, size_t frames) {
-   if (!host || !host->radio || !stereo || host->hq_rate != 48000 ||
-       frames != 960 || !host->execution_bound ||
-       !host->execution_route.capture_to_rx) return;
-   const unsigned mask = (unsigned)g_atomic_int_get(&host->graph_capture_mask);
-   if (!(mask & RR_AG_CHANNEL_STEREO)) return;
-   if (mask == RR_AG_CHANNEL_STEREO)
-      media_feed_rx_format(host->radio, stereo, frames * 2 * sizeof(int16_t),
-                           false, 48000, 2);
+   if (!host || !host->radio || !stereo || !host->execution_bound ||
+       (host->hq_rate != 44100 && host->hq_rate != 48000) ||
+       frames != host->hq_rate / 50u ||
+       !host->execution_route.capture_to_rx ||
+       !rr_audio_route_matrix_connected(
+          &host->execution_matrix, RR_AUDIO_ROUTE_SOURCE_CAPTURE,
+          RR_AUDIO_ROUTE_SINK_TRANSPORT)) {
+      return;
+   }
+   const unsigned mask =
+      (unsigned)g_atomic_int_get(&host->graph_capture_mask);
+   if (!(mask & RR_AG_CHANNEL_STEREO)) {
+      return;
+   }
+   /* Native 44.1/48 kHz PCM is an ordinary source on the one RX
+    * transport. No hardcoded clock, hidden conversion or second stream. */
+   if (mask == RR_AG_CHANNEL_STEREO) {
+      server_rx_channel_pcm(host->radio, stereo,
+         frames * 2 * sizeof(int16_t), host->hq_rate, 2, false);
+   }
    int16_t mono[960];
    const unsigned lane = mask == RR_AG_CHANNEL_RIGHT ?
       RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
-   if (rr_pcm_pack_transport_s16(mono, stereo, frames, lane))
-      media_feed_rx_format(host->radio, mono, sizeof(mono), false, 48000, 1);
+   if (rr_pcm_pack_transport_s16(mono, stereo, frames, lane)) {
+      server_rx_channel_pcm(host->radio, mono,
+         frames * sizeof(int16_t), host->hq_rate, 1, false);
+   }
 }
 /* Network encoders consume one explicitly selected mono lane. The
  * mixer uses interleaved L/R storage internally; codec transport must not
