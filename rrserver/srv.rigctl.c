@@ -247,6 +247,47 @@ bool ws_handle_rigctl_msg(rrconn_t *cptr, dict *d) {
    char canonical_vfo[2] = {(char)('A' + index), 0};
    vfo = canonical_vfo;
 
+   /* A watchdog has already revoked TX ownership. A fault acknowledgement
+    * is NOT a fresh PTT grant or another owner's release. Verify that the
+    * rig is idle and that this operator is authorized before asking the
+    * backend to confirm PTT OFF and clear its own safety inhibit. */
+   if (cmd && !strcasecmp(cmd, "ptt-fault-ack")) {
+      if (whos_talking() || cptr->is_ptt) {
+         rrserver_send_target_error(cptr, control_room,
+            "Cannot clear PTT fault on VFO %s in %s while a transmitter is active; release TX first",
+            vfo, control_room);
+         return false;
+      }
+      if (cptr->user->is_muted ||
+          !ws_room_control_allowed(cptr, control_room, false) ||
+          !ws_rigctl_has_tx_authority(cptr, control_room, "ptt") ||
+          !ws_supervision_allowed(cptr, control_room, false)) {
+         rrserver_send_target_error(cptr, control_room,
+            "Cannot acknowledge PTT fault on VFO %s in %s: TX control authorization required",
+            vfo, control_room);
+         return false;
+      }
+      dict *command = dict_new();
+      if (!command) {
+         ws_send_error(cptr, "Cannot acknowledge PTT fault: server memory allocation failed");
+         return false;
+      }
+      dict_add(command, "msg.type", "rigctl");
+      dict_add(command, "rigctl.room", control_room);
+      dict_add(command, "rigctl.cmd", "ptt");
+      dict_add_bool(command, "rigctl.ptt", false);
+      dict_add(command, "rigctl.from", cptr->chatname);
+      dict_add(command, "rigctl.vfo", vfo);
+      /* No client ownership is granted. Worker completion supplies the
+       * authoritative cleared-fault state after verified radio PTT OFF. */
+      Log(LOG_AUDIT, "ptt",
+          "PTT fault acknowledgement requested by %s: room=%s VFO=%s; verifying hardware OFF without a TX grant",
+          cptr->chatname, control_room, vfo);
+      event_emit_dict("rigctl", NULL, command);
+      dict_free(command);
+      return true;
+   }
+
    if (releasing && !override_release && (!own_release || cptr->ptt_vfo != vfo[0])) {
       rrserver_send_target_error(cptr, control_room, "You do not hold PTT on VFO %s in room %s", vfo, control_room);
 
