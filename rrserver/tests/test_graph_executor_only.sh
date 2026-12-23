@@ -4,7 +4,10 @@ set -eu
 cd "$(dirname "$0")/../.."
 core=rrserver/media.c
 route=rrserver/audio.routing.c
-grep -Fq 'server_audio_use_engine = true;' "$core"
+if grep -Fq 'server_audio_use_engine' "$core"; then
+   echo 'FAIL: legacy audio executor selector remains in server media' >&2
+   exit 1
+fi
 if grep -Fq 'server_audio_use_engine = cfg_get_bool(' "$core"; then
    echo 'FAIL: legacy executor can be re-enabled via config' >&2
    exit 1
