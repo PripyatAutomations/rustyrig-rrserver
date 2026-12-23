@@ -601,29 +601,18 @@ static bool media_rx_has_talker(rr_server_rig_t *radio, const struct rr_mediacha
    return radio && rig.ptt_rig == radio && talker && (channel->vfo == RR_BINFRAME_VFO_NA || talker->ptt_vfo == 'A' + channel->vfo);
 }
 
-/* Talkback is opt-out, per listener. A PTT transition must never PAUSE
- * every subscribed RX channel: that silences non-transmitting operators and
- * overrides the local speaker MUTE graph. Keep the explicit pause protocol
- * for other uses and clear pauses left by earlier half-duplex behavior.
- *
- * The producer still follows the committed rig graph. With a talkback cable,
- * transmitted PCM reaches the RX encoder; without one, no hidden audio
- * loopback is synthesized. */
-void rrserver_media_rx_pause_reconcile(void) {
-   for (unsigned i = 0; i < MAX_MEDIA_CHANNELS; i++) {
-      struct rr_mediachan *channel = &media_channels[i];
-      if (channel->uuid[0] &&
-          channel->subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
-          channel->direction == RR_BINFRAME_DIR_RX) {
-         rrserver_media_set_rx_paused(channel, false);
-      }
-   }
-}
-
 static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
                                  size_t len, bool talkback,
                                  unsigned rate, unsigned channels) {
-   uint8_t index = rr_rig_registry_media_index(rig.rigs, radio);
+   const uint8_t index = rr_rig_registry_media_index(rig.rigs, radio);
+   /* One PTT snapshot selects exactly one source for the existing RX
+    * channel. We never create another talkback subscription or pause the
+    * receiver's decoders. */
+   rrconn_t *talker = whos_talking();
+   const bool keyed = talker && rig.ptt_rig == radio;
+   const unsigned tx_vfo = keyed && talker->ptt_vfo >= 'A' &&
+      talker->ptt_vfo <= 'Z' ? (unsigned)(talker->ptt_vfo - 'A') :
+      RR_BINFRAME_VFO_NA;
 
    for (int i = 0; i < MAX_MEDIA_CHANNELS; i++) {
       struct rr_mediachan *channel = &media_channels[i];
@@ -642,8 +631,11 @@ static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
          continue;
       }
 
-      /* Keep capture draining; graph-owned network sink selects its own PCM. */
-      if (media_rx_has_talker(radio, channel) != talkback) {
+      /* A keyed half-duplex rig produces no physical RX audio, even
+       * on its other VFO. Talkback uses the same channel UUID, encoder,
+       * subscription and decoder/recorder fanout as ordinary radio RX. */
+      if (!rrserver_media_halfduplex_rx_select(
+             keyed, tx_vfo, channel->vfo, talkback)) {
          continue;
       }
 
@@ -2906,7 +2898,6 @@ static void media_record_channel(struct rr_mediachan *channel, rrconn_t *talker,
 // after a client disconnects, so the periodic server tick also stops an RX
 // recorder that no longer has a listener and starts one when a client returns.
 void rrserver_media_recording_tick(void) {
-   rrserver_media_rx_pause_reconcile();
    bool clients = http_count_clients() > 0;
 
    for (int i = 0; i < MAX_MEDIA_CHANNELS; i++) {
