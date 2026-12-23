@@ -316,8 +316,8 @@ int main(void) {
    assert(ws_handle_mediachan_msg(&member, request));
    unsigned id = (unsigned)(other - media_channels) + 1;
    assert(chan_id_in_array(member.rx_channels, MAX_RX_CHANNELS, id));
-   /* Re-subscribing to the same RX channel while keyed does not
-    * advertise PAUSE or alter membership. */
+   /* Re-subscribing to the existing RX channel never advertises
+    * a global PAUSE or changes that subscriber's channel identity. */
    http_client_list = &member;
    assert(ws_handle_mediachan_msg(&member, request));
    assert(chan_id_in_array(member.rx_channels, MAX_RX_CHANNELS, id));
