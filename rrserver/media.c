@@ -601,46 +601,22 @@ static bool media_rx_has_talker(rr_server_rig_t *radio, const struct rr_mediacha
    return radio && rig.ptt_rig == radio && talker && (channel->vfo == RR_BINFRAME_VFO_NA || talker->ptt_vfo == 'A' + channel->vfo);
 }
 
-/* Apply the same producer selection as media_feed_rx_format. Physical
- * RX is deliberately gated during this rig/VFO's talker interval. A
- * graph-selected talkback path is still expected to deliver PCM; do not
- * suppress diagnostics for that path if it fails. */
+/* Talkback is opt-out, per listener. A PTT transition must never PAUSE
+ * every subscribed RX channel: that silences non-transmitting operators and
+ * overrides the local speaker MUTE graph. Keep the explicit pause protocol
+ * for other uses and clear pauses left by earlier half-duplex behavior.
+ *
+ * The producer still follows the committed rig graph. With a talkback cable,
+ * transmitted PCM reaches the RX encoder; without one, no hidden audio
+ * loopback is synthesized. */
 void rrserver_media_rx_pause_reconcile(void) {
-   if (!rig.rigs) {
-      return;
-   }
    for (unsigned i = 0; i < MAX_MEDIA_CHANNELS; i++) {
       struct rr_mediachan *channel = &media_channels[i];
-      if (!channel->uuid[0] || channel->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
-          channel->direction != RR_BINFRAME_DIR_RX || !channel->codec[0] ||
-          !channel->rig_uuid[0] || channel->rig == RR_BINFRAME_RIG_NA ||
-          channel->codec[3] == 'T' || channel->codec[3] == 'P') {
-         continue;
+      if (channel->uuid[0] &&
+          channel->subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
+          channel->direction == RR_BINFRAME_DIR_RX) {
+         rrserver_media_set_rx_paused(channel, false);
       }
-      rr_server_rig_t *radio = rr_rig_registry_find_uuid(rig.rigs, channel->rig_uuid);
-      if (!radio || !rr_server_rig_backend(radio) ||
-          !strcmp(rr_server_rig_backend(radio)->type->name, "bridge")) {
-         continue;
-      }
-      bool paused = media_rx_has_talker(radio, channel);
-      if (paused) {
-         rr_audio_route_matrix_t plan;
-         /* Unknown graph state is not evidence of intentional silence. */
-         if (!rrserver_audio_routing_plan_rig(channel->rig_uuid, &plan)) {
-            paused = false;
-         } else {
-            rr_audio_codec_format_t format = {0};
-            const bool known = rr_audio_codec_format(channel->codec, &format);
-            const bool talkback_pcm = !known ||
-               (format.pcm_rate_hz == 16000 && format.pcm_channels == 1);
-            if (talkback_pcm &&
-                rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_TRANSPORT,
-                                                  RR_AUDIO_ROUTE_SINK_TRANSPORT)) {
-               paused = false;
-            }
-         }
-      }
-      rrserver_media_set_rx_paused(channel, paused);
    }
 }
 
