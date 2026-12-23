@@ -82,6 +82,8 @@ void rrserver_script_shutdown(void);
 #include <rrserver/media.h>
 #include <rrserver/sdr.local.h>
 #include <rrserver/relay.h>
+/* Factory reset needs the installer-selected run mode before main starts. */
+static gboolean rrserver_support_is_desktop(void);
 #include <rrserver/maintenance.h>
 
 extern void rrserver_register_events(void);       // events.c
