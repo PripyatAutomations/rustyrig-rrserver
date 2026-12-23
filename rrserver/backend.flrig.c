@@ -266,7 +266,7 @@ static bool create(rr_backend_t *b) {
    g_mutex_init(&s->model_mutex);
    s->modes = g_ptr_array_new_with_free_func(g_free);
    s->bandwidths = g_array_new(FALSE, FALSE, sizeof(int));
-   s->ptt_max_ms = CLAMP(rr_backend_config_get_int(b, "flrig.ptt-max-ms", 30000), 1000, 180000);
+   s->ptt_max_ms = CLAMP(rr_backend_config_get_int(b, "flrig.ptt-max-ms", 300000), 1000, 300000);
    s->http.port = (uint16_t)port;
    s->http.timeout_ms = (unsigned)timeout;
    s->http.parser = rr_flrig_xml_parser();
@@ -284,9 +284,10 @@ static bool create(rr_backend_t *b) {
    meter.unit = "W";
    (void)rr_rig_property_define(b->owner, &meter);
    rr_backend_log(b, LOG_INFO, "backend.flrig",
-                  "%s: flrig XML-RPC %s:%u (%s XML), TX initially inhibited",
+                  "%s: flrig XML-RPC %s:%u (%s XML), PTT watchdog=%u ms "
+                  "(flrig.ptt-max-ms); TX initially inhibited",
                   rr_backend_instance_alias(b), s->http.host, s->http.port,
-                  s->http.parser->name);
+                  s->http.parser->name, s->ptt_max_ms);
    return false;
 }
 static void destroy(rr_backend_t *b) {
