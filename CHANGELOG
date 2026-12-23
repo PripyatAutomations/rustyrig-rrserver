@@ -1,5 +1,9 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Prefer discovered Pulse/PipeWire soundcards in desktop setup, with
+    explicit ALSA selection for headless/system service installations.
+    Preserve all saved physical device URIs and graph connections.
+
   * Restrict desktop --factory-reset to writable server state/log paths;
     leave shared /etc/rustyrig package config and installation mode intact.
     Refuse system-scope reset without root privileges.
