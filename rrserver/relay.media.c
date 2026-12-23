@@ -603,22 +603,6 @@ void rr_relay_media_catalog(const char *event, const void *data, size_t length, 
    }
 }
 
-/* Forward producer state through the same signed session reply path as
- * subscriptions. Never broadcast it to an unrelated room or subscriber. */
-void rr_relay_media_pause(const char *event, const void *data, size_t length,
-                          rrconn_t *client, void *user) {
-   (void)event;
-   (void)client;
-   (void)user;
-   if (length != sizeof(rrserver_media_pause_event_t)) {
-      return;
-   }
-   const rrserver_media_pause_event_t *state = data;
-   for (struct remote_session *r = rr_relay_remotes; r; r = r->next) {
-      rrserver_media_send_rx_pause(&r->client, state->channel, state->paused);
-   }
-}
-
 /* Report whether relay subscriptions require a local media channel. */
 void rr_relay_media_demand(const char *event, const void *data, size_t length, rrconn_t *client, void *user) {
    if (length != sizeof(rr_media_demand_t)) {
