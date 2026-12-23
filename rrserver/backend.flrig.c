@@ -520,16 +520,34 @@ static void flrig_idle(rr_backend_t *b) {
    if (s->connected && s->ptt_deadline_us && now < s->ptt_deadline_us)
       return;
    s->next_release_retry_us = now + 2000000;
+   const gboolean connection_lost = !s->connected;
+   const gint64 keyed_us = s->ptt_deadline_us ?
+      now - (s->ptt_deadline_us - (gint64)s->ptt_max_ms * 1000) : -1;
+   rr_backend_log(b, LOG_WARN, "backend.flrig",
+                  "%s: PTT safety watchdog triggered: reason=%s "
+                  "elapsed_tx_ms=%lld configured_limit_ms=%u "
+                  "flrig_connected=%s. Requesting verified PTT OFF; "
+                  "automatic re-key is inhibited. "
+                  "Inspect flrig connectivity and the backend block's "
+                  "flrig.ptt-max-ms setting.",
+                  rr_backend_instance_alias(b),
+                  connection_lost ? "FLRIG_CONNECTION_LOST" : "TX_TIME_LIMIT",
+                  keyed_us >= 0 ? (long long)(keyed_us / 1000) : -1LL,
+                  s->ptt_max_ms, s->connected ? "yes" : "no");
    s->tx_inhibit = true;
    rr_server_vfo_t *vfo = rr_server_vfo_find_alias(b->owner, "A");
    if (!vfo) vfo = rr_server_vfo_find_alias(b->owner, "B");
    if (!vfo || ptt_set(b, vfo, false)) {
       rr_backend_log(b, LOG_WARN, "backend.flrig",
-                     "%s: PTT watchdog release still unconfirmed",
+                     "%s: PTT watchdog release still unconfirmed; "
+                     "radio may remain keyed. Inspect flrig communication and "
+                     "verify RF is OFF before attempting another TX",
                      rr_backend_instance_alias(b));
    } else {
       rr_backend_log(b, LOG_WARN, "backend.flrig",
-                     "%s: PTT watchdog verified OFF; TX remains inhibited until explicitly reauthorized",
+                     "%s: PTT watchdog verified OFF; TX grant revoked. "
+                     "Use Clear PTT Error to request backend OFF verification; "
+                     "a new PTT grant is required before RF transmission",
                      rr_backend_instance_alias(b));
       s->tx_inhibit = true;
       rr_backend_worker_verified_watchdog_off(b);
