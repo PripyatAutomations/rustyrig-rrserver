@@ -30,6 +30,26 @@ catalog is simply empty. This does not disable GStreamer/fwdsp or their
 independently installed runtime plugins. The old RRSERVER_HOST_AUDIO
 switch remains accepted for compatibility.
 
+## Desktop vs system-service backend selection
+
+RustyRig exposes separate, explicit `pulse:` and `alsa:` sound-card
+identities. **Desktop sessions prefer PulseAudio / PipeWire-Pulse when a
+device is actually discovered by that server process**. The Server Soundcards
+setup wizard puts these devices first, but it does not create connections,
+change a saved device URI, or silently swap backends. If a desktop session has
+no available Pulse endpoint, ALSA remains an ordinary selectable option.
+
+**System services normally select ALSA**, because their service account
+cannot assume access to a login user's Pulse/PipeWire socket. The service
+may still use an explicitly selected Pulse endpoint when its administrator
+has arranged a supported audio session, but RustyRig never assumes that
+session is accessible from module presence alone. Missing Pulse discovery is
+not a reason to rewrite a previously committed graph.
+
+Backend selection belongs to physical sound-device nodes and setup only;
+it must never introduce an implicit PCM wire, alter rig PTT, or redirect a
+stream after a host backend failure.
+
 ## Shared module discovery
 
 `librustyaxe` already supports loadable modules with
