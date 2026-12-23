@@ -123,7 +123,6 @@ void rr_relay_media_outgoing(const char *event, const void *data, size_t length,
 void rr_relay_media_incoming(const char *event, const void *data, size_t length, rrconn_t *client, void *user);
 void rr_relay_remote_talker(const char *event, const void *data, size_t length, rrconn_t *client, void *user);
 void rr_relay_media_catalog(const char *event, const void *data, size_t length, rrconn_t *client, void *user);
-void rr_relay_media_pause(const char *event, const void *data, size_t length, rrconn_t *client, void *user);
 void rr_relay_media_demand(const char *event, const void *data, size_t length, rrconn_t *client, void *user);
 void rr_relay_media_fanout(const char *event, const void *data, size_t length, rrconn_t *client, void *user);
 bool rr_relay_proxy_tx_subscribed(struct remote_session *r, const char *room);
