@@ -793,7 +793,9 @@ bool rrserver_audio_routing_apply(const char *text) {
       return false;
    }
    rr_audio_route_document_t *old = route_doc;
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
    const bool physical_changed = server_graph_io_changed(old, next);
+#endif
    rr_ag_rate_transition_t *old_rate = active_rate_transition;
    rr_compound_plan_t *old_ic = active_ic_plan;
    route_doc = next;
