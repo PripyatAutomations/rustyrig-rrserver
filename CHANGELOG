@@ -1,5 +1,13 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Publish read-only MIDI input ports as signed node-owned catalog services
+    with a dedicated MIDI device type. Resolve optional native backend on
+    the server, never through the client PC's USB ports.
+  * Add owner-authorized MIDI binding administration over existing rrclient
+    admin transport (midi-list, midi-bind, midi-remove), storing persistent
+    logical controller names. No SSH or device activation required for setup.
+    Graph CV/gate runtime blocks remain a separate integration.
+
   * Keep periodic capture and playback silence at DEBUG. Warn once per
     actual RX route failure and name the affected output on device failure.
 
