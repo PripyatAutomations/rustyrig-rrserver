@@ -1,3 +1,4 @@
+#include <librustyrig/audio.graph.h>
 //
 // rrserver/events.admin.c: admin event listeners from
 // librrprotocol
@@ -4473,6 +4474,26 @@ static bool rr_server_audio_frame_batch_row(rr_server_rig_t *radio, void *userda
                           id, (guint64)rx, (guint64)tx);
    return false;
 }
+/* Optional runtime field, ignored by older clients. Keys are base64 so
+ * arbitrary backend names cannot inject separators. '-' means unobserved. */
+static char *rr_server_audio_pcm_batch(void) {
+   rr_ag_pcm_observation_t rows[RR_AUDIO_GRAPH_MAX_NODES];
+   guint count = rr_audio_graph_pcm_account_list(rows, G_N_ELEMENTS(rows));
+   GString *batch = g_string_sized_new(1024);
+   for (guint i = 0; i < count; i++) {
+      const rr_ag_pcm_observation_t *r = &rows[i];
+      char *key = g_base64_encode((const guchar *)r->id, strlen(r->id));
+      g_string_append_printf(batch, "%s:", key);
+      g_free(key);
+      if (r->input_known) g_string_append_printf(batch, "%" G_GUINT64_FORMAT, r->input_frames);
+      else g_string_append_c(batch, '-');
+      g_string_append_c(batch, ',');
+      if (r->output_known) g_string_append_printf(batch, "%" G_GUINT64_FORMAT, r->output_frames);
+      else g_string_append_c(batch, '-');
+      g_string_append_c(batch, ';');
+   }
+   return g_string_free(batch, FALSE);
+}
 static bool rr_server_audio_frame_batch_send(rrconn_t *client) {
    rr_server_audio_frame_batch_t batch = {.batch = g_string_sized_new(256)};
    if (rig.rigs)
@@ -4481,6 +4502,9 @@ static bool rr_server_audio_frame_batch_send(rrconn_t *client) {
    bool ok = row != NULL;
    if (row) {
       dict_add(row, "frames", batch.batch->str);
+      char *pcm = rr_server_audio_pcm_batch();
+      dict_add(row, "pcm_frames", pcm);
+      g_free(pcm);
       char *sdr_frames = rrserver_media_audio_sdr_network_frames_batch();
       if (sdr_frames) dict_add(row, "sdr_frames", sdr_frames);
       ok = rrserver_admin_send(client, "server-audio-routing", "status-media", row);
