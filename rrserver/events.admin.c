@@ -2569,7 +2569,7 @@ static bool admin_midi_alias_valid(const char *alias) {
    return true;
 }
 
-static bool admin_midi_storage_ready(void) {
+static bool admin_midi_storage_ready(sqlite3 *configdb) {
    return configdb && sqlite3_exec(configdb,
       "CREATE TABLE IF NOT EXISTS server_midi_bindings ("
       "alias TEXT PRIMARY KEY NOT NULL,"
@@ -2599,6 +2599,7 @@ static bool admin_midi_device_present(rr_midi_host_t *host, const char *device) 
 }
 
 static void admin_midi_list(rrconn_t *client) {
+   sqlite3 *configdb = rr_server_config_db();
    dict *begin = dict_new();
    char detail[256] = {0};
    rr_midi_host_t *host = rr_midi_host_load_installed(detail, sizeof(detail));
@@ -2628,7 +2629,7 @@ static void admin_midi_list(rrconn_t *client) {
       g_free(devices);
       rr_midi_host_unload(host);
    }
-   if (admin_midi_storage_ready()) {
+   if (admin_midi_storage_ready(configdb)) {
       sqlite3_stmt *stmt = NULL;
       if (sqlite3_prepare_v2(configdb,
           "SELECT alias,device FROM server_midi_bindings ORDER BY alias",
@@ -2655,6 +2656,7 @@ static void admin_midi_list(rrconn_t *client) {
 }
 
 static void admin_midi_bind(rrconn_t *client, const char *json) {
+   sqlite3 *configdb = rr_server_config_db();
    dict *arg = json2dict(json ? json : "");
    const char *alias = arg ? dict_get(arg, "alias", "") : "";
    const char *device = arg ? dict_get(arg, "device", "") : "";
@@ -2664,7 +2666,7 @@ static void admin_midi_bind(rrconn_t *client, const char *json) {
       g_strlcpy(error,
          "MIDI controller name must start with a letter and contain "
          "1–24 letters, digits, '-' or '_'.", sizeof(error));
-   } else if (!admin_midi_storage_ready()) {
+   } else if (!admin_midi_storage_ready(configdb)) {
       g_strlcpy(error, "Server MIDI binding storage unavailable.", sizeof(error));
    } else {
       rr_midi_host_t *host = rr_midi_host_load_installed(
@@ -2713,7 +2715,8 @@ static void admin_midi_bind(rrconn_t *client, const char *json) {
 }
 
 static void admin_midi_remove(rrconn_t *client, const char *alias) {
-   if (!admin_midi_alias_valid(alias) || !admin_midi_storage_ready()) {
+   sqlite3 *configdb = rr_server_config_db();
+   if (!admin_midi_alias_valid(alias) || !admin_midi_storage_ready(configdb)) {
       ws_send_error(client, "MIDI binding cannot be removed: invalid name or storage unavailable");
       return;
    }
