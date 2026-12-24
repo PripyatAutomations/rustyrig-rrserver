@@ -29,6 +29,7 @@
 #include "sdr.local.h"
 #include "hardware.watch.h"
 #include <rrserver/platform.controls.h>
+#include <librustyrig/midi.h>
 #include <rrserver/gps.h>
 #include <rrserver/relay.h>
 #include <rrserver/media.direct.h>
@@ -860,7 +861,7 @@ bool rr_relay_catalog_put_reason(const char *owner, dict *d, enum rr_catalog_rej
            strcmp(kind, "sdr-device") && strcmp(kind, "audio-card") && strcmp(kind, "audio-source") && strcmp(kind, "audio-sink") &&
            strcmp(kind, "gst-registry") && strcmp(kind, "gst-element-page") &&
            strcmp(kind, "audio-graph-summary") && strcmp(kind, "audio-graph-page") &&
-           strcmp(kind, "audio-graph-ic")) ||
+           strcmp(kind, "audio-graph-ic") && strcmp(kind, "midi-device")) ||
           strlen(service) < 9 + strlen(owner) || strlen(service) >= sizeof(key) || strncmp(service, "service:", 8) ||
           strncmp(service + 8, owner, strlen(owner)) || service[8 + strlen(owner)] != ':') {
          return catalog_reject(reason, RR_CAT_SERVICE);
@@ -1452,6 +1453,51 @@ static void collect_audio_card(const char *name, bool selected, const char *prof
    dict_add(row, "inventory.action", "Administer owning node in Srv Routing > Devices");
    collect_service(row, (void *)rrserver_links_node());
 }
+/* MIDI ports are discoverable, read-only node-owned catalog resources.
+ * They are not audio streams, PTT endpoints or invitations to attach.
+ * Editor configuration still goes through the authenticated server-midi
+ * administration API; future per-user catalog visibility can filter these
+ * ordinary service descriptors without changing the MIDI backend. */
+static void collect_midi_devices(void) {
+   char error[160] = {0};
+   rr_midi_host_t *host = rr_midi_host_load_installed(error, sizeof(error));
+   if (!host) {
+      return; /* Optional package absent: no phantom devices or log flood. */
+   }
+   const size_t count = MIN(rr_midi_host_enumerate(host, NULL, 0), 128u);
+   rr_midi_device_t *devices = g_new0(
+      rr_midi_device_t, count ? count : 1u);
+   const size_t found = rr_midi_host_enumerate(host, devices, count);
+   for (size_t i = 0; i < MIN(found, count); i++) {
+      const rr_midi_device_t *dev = &devices[i];
+      if (!dev->id[0] || !dev->name[0]) {
+         continue;
+      }
+      /* Device ID disambiguates otherwise identical controller names.
+       * Saved routing blocks use a user alias, not this ephemeral port ID. */
+      char name[256];
+      g_snprintf(name, sizeof(name), "%s (%s)", dev->name, dev->id);
+      dict *row = rr_inventory_row("", 0, "midi-device", name, NULL);
+      if (!row) {
+         continue;
+      }
+      dict_add(row, "inventory.description",
+         "MIDI input device connected to the owning server. "
+         "Select it in SrvRouting > Add > External > MIDI Controller. "
+         "Device administration requires server owner privilege.");
+      dict_add(row, "inventory.service", dev->id);
+      dict_add(row, "inventory.backend", rr_midi_host_platform(host));
+      dict_add(row, "inventory.direction", "input");
+      dict_add(row, "inventory.state", "available");
+      dict_add(row, "inventory.access", "read-only");
+      dict_add(row, "inventory.action",
+         "SrvRouting > Add > External > MIDI Controller");
+      collect_service(row, (void *)rrserver_links_node());
+   }
+   g_free(devices);
+   rr_midi_host_unload(host);
+}
+
 /* Local hardware catalog resources carry stable physical identifiers.
  * They are metadata only; permission to open USB or edit routing is separate. */
 static bool collect_sdr_hardware(const rrserver_sdr_device_t *dev, void *user) {
@@ -1668,6 +1714,7 @@ void rr_relay_collect_local(void) {
    add_object(rrserver_links_node(), "node", NULL, cfg_get("station.name"), ws_site_room());
    collect_services(rrserver_links_node(), "station");
    rrserver_audio_card_foreach(collect_audio_card, NULL);
+   collect_midi_devices();
    collect_gstreamer_elements();
    collect_audio_graph_audit();
    char sdr_error[256] = {0};
