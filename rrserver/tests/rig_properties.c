@@ -196,8 +196,13 @@ static void test_block_provider(void) {
    provider_counter_t count = {.stop_after = 100};
    assert(rp->foreach(rig, rr_server_rig_id(rig), provider_count, &count));
    assert(count.count == 2);
-   count = (provider_counter_t){.stop_after = 1};
+   /* Shared enumeration returns false when the visitor stops early,
+    * as opposed to a successful complete enumeration. */
+   count = (provider_counter_t){.stop_after = 100};
    assert(vp->foreach(vfo, rr_server_vfo_id(vfo), provider_count, &count));
+   assert(count.count > 1);
+   count = (provider_counter_t){.stop_after = 1};
+   assert(!vp->foreach(vfo, rr_server_vfo_id(vfo), provider_count, &count));
    assert(count.count == 1);
    assert(!rp->foreach(rig, "wrong-id", provider_count, &count));
    rr_property_descriptor_t descriptor = {0};
