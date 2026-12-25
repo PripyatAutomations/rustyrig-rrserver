@@ -88,6 +88,16 @@ bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *message, int type) {
    }
    return dest && type == WEBSOCKET_OP_TEXT;
 }
+/* Protocol error delivery is a transport boundary in this fixture. */
+bool ws_send_error(rrconn_t *client, const char *format, ...) {
+   (void)format;
+   return client != NULL;
+}
+bool rrserver_send_target_error(rrconn_t *client, const char *target, const char *format, ...) {
+   (void)target;
+   (void)format;
+   return client != NULL;
+}
 bool has_priv(int uid, const char *roles) {
    (void)uid;
    (void)roles;
