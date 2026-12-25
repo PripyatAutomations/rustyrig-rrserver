@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import time
 
-from ws_helpers import TEST_ACLS, WebSocket, test_password_hash
+from ws_helpers import TEST_ACLS, WebSocket, test_password_hash, flatten
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -52,7 +52,7 @@ def result(client, target, action_name):
             and m.get("talk", {}).get("action") == action_name))
     if wire.get("msg", {}).get("type") == "error":
         raise AssertionError(f"{action_name}: server rejected request: {wire}")
-    return json.loads(wire["talk"]["data"])
+    return flatten(json.loads(wire["talk"]["data"]))
 
 
 with tempfile.TemporaryDirectory(prefix="rr-server-routing-") as temporary:
@@ -197,10 +197,10 @@ enabled=false
             assert admin_graph["writable"] == "true", admin_graph
             action(admin, "audio-routing-lock-acquire")
             acquired = result(admin, "audio-routing-lock", "status")
-            assert acquired["result"] == "acquired" and acquired["lock.mine"] == "true", acquired
+            assert acquired["result"] == "acquired" and acquired["lock.mine"] is True, acquired
             action(admin, "audio-routing-lock-release")
             released = result(admin, "audio-routing-lock", "status")
-            assert released["result"] == "released" and released["lock.held"] == "false", released
+            assert released["result"] == "released" and released["lock.held"] is False, released
             # A real rig result accompanies the graph snapshot, rather than
             # the unrelated 'users' table that the old dispatch returned.
             rig = result(owner, "server-audio-routing", "rig")
@@ -309,7 +309,7 @@ enabled=false
             # action used by GTK. No physical TX or sound device is active.
             action(owner, "audio-routing-lock-acquire")
             own_lease = result(owner, "audio-routing-lock", "status")
-            assert own_lease["result"] == "acquired" and own_lease["lock.mine"] == "true", own_lease
+            assert own_lease["result"] == "acquired" and own_lease["lock.mine"] is True, own_lease
             base_revision = int(editable["revision"])
             original = editable["data"]
             assert "remote_gain_percent=100" in original, original
