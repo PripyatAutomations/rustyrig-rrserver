@@ -145,6 +145,9 @@ int main(void) {
    assert(db_user_password_login_enabled(db, "policy-test"));
    assert(db_user_key_revoke(db, "policy-test", "device-test"));
    assert(!db_user_set_password_login(db, "policy-test", false));
+   /* The policy fixture owns UID 20; remove it before user-count and
+    * next-UID tests that exercise the fresh seeded account set. */
+   assert(db_user_remove(db, "policy-test"));
    g_free(encoded_key);
 
 
