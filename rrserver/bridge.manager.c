@@ -1040,7 +1040,31 @@ static bool handle(struct bridge_child *b, const rrp_bridge_ipc_message_t *m) {
          return true;
       }
 
-      return publish_metadata(b, m->metadata_key, m->metadata_value, true);
+      /* Driver lifecycle diagnostics are transient, not catalog fields.
+       * Rejecting a valid progress/failure record used to kill Kiwi during
+       * its initial connection or authentication retry. Keep these out of
+       * the persistent receiver metadata cache. */
+      if (!strcmp(m->metadata_key, "connection.progress")) {
+         Log(LOG_DEBUG, "bridge.lifecycle", "[%s] %s", bridge_public_name(b),
+             m->metadata_value);
+         return true;
+      }
+      if (!strcmp(m->metadata_key, "connection.failure") ||
+          !strcmp(m->metadata_key, "connection.terminal") ||
+          !strcmp(m->metadata_key, "connection.waterfall.failure")) {
+         if (strcmp(m->metadata_key, "connection.waterfall.failure")) {
+            g_strlcpy(b->connection_failure, m->metadata_value, sizeof(b->connection_failure));
+         }
+         Log(LOG_DEBUG, "bridge.lifecycle", "[%s] %s: %s", bridge_public_name(b),
+             m->metadata_key, m->metadata_value);
+         return true;
+      }
+      if (!publish_metadata(b, m->metadata_key, m->metadata_value, true)) {
+         Log(LOG_WARN, "bridge", "[%s] unsupported receiver metadata key '%s'",
+             bridge_public_name(b), m->metadata_key);
+         return false;
+      }
+      return true;
    }
 
    if (m->type == RRP_BRIDGE_IPC_HEARTBEAT) {
@@ -1386,7 +1410,13 @@ void rrserver_bridges_poll(void) {
 
             if (got < 0 || !handle(b, &m)) {
                if (!b->idling) {
-                  Log(LOG_WARN, "bridge", "[%s] disconnected or invalid control record", bridge_public_name(b));
+                  if (got < 0) {
+                     Log(LOG_WARN, "bridge", "[%s] control socket closed or malformed IPC record", bridge_public_name(b));
+                  } else {
+                     Log(LOG_WARN, "bridge", "[%s] rejected control record: type=%u ready=%d key=%.31s",
+                         bridge_public_name(b), m.type, b->ready,
+                         m.type == RRP_BRIDGE_IPC_METADATA ? m.metadata_key : "");
+                  }
                }
                disconnect(b);
                break;
@@ -1764,7 +1794,7 @@ static bool websdr_autoroom_name(const char *room) {
    return true;
 }
 
-static struct bridge_child *websdr_create(const char *driver, const char *host, unsigned port, bool secure, const char *profile, const char *room) {
+static bool websdr_temporary_limit_reached(void) {
    unsigned temporary = 0;
 
    for (struct bridge_child *b = children; b; b = b->next) {
@@ -1773,7 +1803,11 @@ static struct bridge_child *websdr_create(const char *driver, const char *host, 
 
    int limit = cfg_get_int("websdr.max-temporary", 8);
 
-   if (limit <= 0 || temporary >= (unsigned)limit || !config_path || stopping) {
+   return limit <= 0 || temporary >= (unsigned)limit;
+}
+
+static struct bridge_child *websdr_create(const char *driver, const char *host, unsigned port, bool secure, const char *profile, const char *room) {
+   if (websdr_temporary_limit_reached() || !config_path || stopping) {
       return NULL;
    }
    char *uuid = g_uuid_string_random(), *vfo_uuid = g_uuid_string_random();
@@ -1980,6 +2014,8 @@ static void websdr_request(const char *event, const void *data, size_t length, r
       } else if (b && initial) {
          b = NULL;
          error = "Initial tuning requires a new receiver; existing listeners are not retuned";
+      } else if (!b && websdr_temporary_limit_reached()) {
+         error = "Temporary SDR receiver limit reached; disconnect an unused receiver or ask the administrator to review websdr.max-temporary";
       } else if (!b && !(b = websdr_create(driver, host, port, secure, profile, requested_room))) {
          error = "SDR backend creation failed: check websdr.max-temporary, bridge configuration path, receiver VFO registration and server sdr.status log";
       }
