@@ -865,9 +865,9 @@ static void live_per_rig_routes(void) {
    assert(rr_audio_route_matrix_connected(&playback_routes, RR_AUDIO_ROUTE_SOURCE_AUX_PCM, RR_AUDIO_ROUTE_SINK_PLAYBACK));
    assert(rrserver_audio_routing_plan_modem(first, "other-worker", &playback_routes));
    actual = rrserver_audio_routing_current_rig(second);
-   /* This rig has no microphone cable: inherited capture defaults are
-    * not allowed to open an implicit audio path. */
-   assert(!actual.capture_to_rx && actual.remote_rx && actual.tx_playback);
+   /* A rig with no committed routes must remain disconnected. Neither
+    * hardware nor network RX/TX legs may be inherited implicitly. */
+   assert(!actual.capture_to_rx && !actual.remote_rx && !actual.tx_playback);
    assert(!actual.playback_to_device);
    assert(!actual.aux_to_playback);
    char *snapshot = rrserver_audio_routing_snapshot();
