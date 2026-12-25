@@ -978,7 +978,7 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
          capture->admitted_frames += frames;
          lane->accepted_frames += frames;
          /* Mixer input totals count accepted frames per explicitly wired lane. */
-         server_pcm_account_rig(lane->rig_uuid, "mix.rx.hq", false, frames);
+
       } else {
          capture->rejected_frames += frames;
          lane->rejected_frames += frames;
@@ -1361,6 +1361,18 @@ static void server_pcm_queue(const char *uuid, const char *suffix,
       st.queue_range_valid, st.queue_min_frames, st.queue_max_frames,
       st.dropped_frames, st.starvation_events);
 }
+static void server_pcm_mixer(const char *uuid, const char *suffix, rr_audio_engine_t *engine) {
+   rr_audio_mixer_observation_t st = {0};
+   char id[64];
+   if (!rr_audio_engine_mixer_observation(engine, &st) ||
+       g_snprintf(id, sizeof(id), "%s.%s", uuid, suffix) >= (int)sizeof(id)) return;
+   rr_audio_graph_pcm_account_set(id, st.input_frames, st.output_frames);
+   if (st.queue_known) {
+      rr_audio_graph_pcm_queue_account(id, st.rate_hz, st.queued_frames,
+         st.queue_range_valid, st.queue_min_frames, st.queue_max_frames,
+         st.dropped_frames, st.starvation_events);
+   }
+}
 void rrserver_media_host_audio_poll(void) {
    g_mutex_lock(&server_audio_lock);
    if (server_audio_hosts) {
@@ -1371,6 +1383,9 @@ void rrserver_media_host_audio_poll(void) {
          rr_server_audio_host_t *host = value;
          if (!host->execution_bound) continue;
          const char *id = rr_server_rig_id(host->radio);
+         server_pcm_mixer(id, "mix.rx.hq", host->rx_hq);
+         server_pcm_mixer(id, "mix.rx.lq", host->engine);
+         server_pcm_mixer(id, "mix.tx.hq", host->tx_hq);
          server_pcm_queue(id, "resample.rx.lq", host->engine, "rig.rx.hq");
          server_pcm_queue(id, "gain.codec", host->transport_mix, "capture.16");
          server_pcm_queue(id, "gain.modem", host->aux_mix, "capture.16");
@@ -1979,9 +1994,6 @@ static void server_audio_render_epoch(const int16_t *stereo, size_t frames, void
       return;
    }
    if (!host->execution_bound) return;
-   if (host->execution_route.capture_to_rx) {
-      server_pcm_account_rig(rr_server_rig_id(host->radio), "mix.rx.lq", true, frames);
-   }
    const rr_audio_route_matrix_t *plan = &host->execution_matrix;
    const bool to_transport = rr_audio_route_matrix_connected(plan, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_TRANSPORT);
    const bool to_serial = rr_audio_route_matrix_connected(plan, RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_AUX_PCM);
@@ -2031,7 +2043,7 @@ static void server_audio_rx_hq_output_epoch(const int16_t *stereo, size_t frames
       return;
    }
    if (!host->execution_bound || !host->execution_route.capture_to_rx) return;
-   server_pcm_account_rig(rr_server_rig_id(host->radio), "mix.rx.hq", true, frames);
+
    /* Narrowband codec and serial RX are mono consumers. Select one
     * explicitly routed physical lane at native clock before the single
     * 16 kHz SRC. Never fold down stereo by averaging independent signals.
@@ -2087,7 +2099,7 @@ static void server_audio_tx_hq_output_epoch(const int16_t *stereo, size_t frames
       host->hq_rate, stereo, frames, 2, g_get_monotonic_time());
    if (!host->execution_bound || !host->execution_route.playback_to_device)
       return;
-   server_pcm_account_rig(rr_server_rig_id(host->radio), "mix.tx.hq", true, frames);
+
    graph_sinks_submit(rr_server_rig_id(host->radio), host->hq_rate, stereo, frames);
 }
 /* A worker observes exactly one routing revision per output buffer. */
@@ -2616,8 +2628,9 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
    }
    if (sent) {
       rig_tx_pcm_mixer_buffers[slot]++;
-      server_pcm_account_rig(rr_server_rig_id(radio),
-         hq_codec ? "mix.tx.hq" : "resample.tx.hq", false, pcm_frames);
+      if (!hq_codec) {
+         server_pcm_account_rig(rr_server_rig_id(radio), "resample.tx.hq", false, pcm_frames);
+      }
    }
    if (report) {
       rig_tx_pcm_seen[slot] = now;
