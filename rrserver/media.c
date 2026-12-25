@@ -1346,7 +1346,37 @@ static void graph_capture_poll_locked(void) {
    }
 }
 /* Compatibility entry point: the dedicated worker owns all draining. */
+/* Only report the actual queue belonging to each named execution boundary.
+ * Inactive or multi-input stages without a unique observation remain unknown. */
+static void server_pcm_queue(const char *uuid, const char *suffix,
+                             rr_audio_engine_t *engine, const char *stream) {
+   rr_audio_stream_status_t st = {0};
+   if (!engine || !rr_audio_engine_stream_status(engine, stream, &st) ||
+       st.route == 'M') {
+      return;
+   }
+   char id[64];
+   if (g_snprintf(id, sizeof(id), "%s.%s", uuid, suffix) >= (int)sizeof(id)) return;
+   rr_audio_graph_pcm_queue_account(id, st.mixer_rate_hz, st.queued_frames,
+      st.queue_range_valid, st.queue_min_frames, st.queue_max_frames,
+      st.dropped_frames, st.starvation_events);
+}
 void rrserver_media_host_audio_poll(void) {
+   g_mutex_lock(&server_audio_lock);
+   if (server_audio_hosts) {
+      GHashTableIter iter;
+      gpointer value;
+      g_hash_table_iter_init(&iter, server_audio_hosts);
+      while (g_hash_table_iter_next(&iter, NULL, &value)) {
+         rr_server_audio_host_t *host = value;
+         if (!host->execution_bound) continue;
+         const char *id = rr_server_rig_id(host->radio);
+         server_pcm_queue(id, "resample.rx.lq", host->engine, "rig.rx.hq");
+         server_pcm_queue(id, "gain.codec", host->transport_mix, "capture.16");
+         server_pcm_queue(id, "gain.modem", host->aux_mix, "capture.16");
+      }
+   }
+   g_mutex_unlock(&server_audio_lock);
 }
 
 typedef struct {

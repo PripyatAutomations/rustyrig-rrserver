@@ -4476,7 +4476,7 @@ static bool rr_server_audio_frame_batch_row(rr_server_rig_t *radio, void *userda
 }
 /* Optional runtime field, ignored by older clients. Keys are base64 so
  * arbitrary backend names cannot inject separators. '-' means unobserved. */
-static char *rr_server_audio_pcm_batch(void) {
+static char *rr_server_audio_pcm_batch(bool extended) {
    rr_ag_pcm_observation_t rows[RR_AUDIO_GRAPH_MAX_NODES];
    guint count = rr_audio_graph_pcm_account_list(rows, G_N_ELEMENTS(rows));
    GString *batch = g_string_sized_new(1024);
@@ -4490,6 +4490,15 @@ static char *rr_server_audio_pcm_batch(void) {
       g_string_append_c(batch, ',');
       if (r->output_known) g_string_append_printf(batch, "%" G_GUINT64_FORMAT, r->output_frames);
       else g_string_append_c(batch, '-');
+      if (extended && r->queue_known) {
+         g_string_append_printf(batch, ",%u,%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ",",
+            r->queued_ms, r->dropped_frames, r->starvation_events);
+         if (r->queue_range_known) {
+            g_string_append_printf(batch, "%u,%u", r->queue_min_ms, r->queue_max_ms);
+         } else {
+            g_string_append(batch, "-,-");
+         }
+      }
       g_string_append_c(batch, ';');
    }
    return g_string_free(batch, FALSE);
@@ -4502,8 +4511,12 @@ static bool rr_server_audio_frame_batch_send(rrconn_t *client) {
    bool ok = row != NULL;
    if (row) {
       dict_add(row, "frames", batch.batch->str);
-      char *pcm = rr_server_audio_pcm_batch();
+      rrserver_media_host_audio_poll();
+      char *pcm = rr_server_audio_pcm_batch(false);
       dict_add(row, "pcm_frames", pcm);
+      g_free(pcm);
+      pcm = rr_server_audio_pcm_batch(true);
+      dict_add(row, "pcm_stats_v2", pcm);
       g_free(pcm);
       char *sdr_frames = rrserver_media_audio_sdr_network_frames_batch();
       if (sdr_frames) dict_add(row, "sdr_frames", sdr_frames);
