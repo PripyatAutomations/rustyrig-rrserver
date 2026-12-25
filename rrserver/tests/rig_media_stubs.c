@@ -20,7 +20,7 @@ bool rrserver_rig_room_refresh_capabilities(struct rr_server_rig *radio) {
    (void)radio;
    return false;
 }
-bool db_room_detach_vfo_and_prune(sqlite3 *db, const char *binding) {
+__attribute__((weak)) bool db_room_detach_vfo_and_prune(sqlite3 *db, const char *binding) {
    (void)db;
    (void)binding;
    return true;
