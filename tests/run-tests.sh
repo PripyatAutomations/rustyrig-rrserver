@@ -5,16 +5,16 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 # Standalone runner uses the Makefile's default profile; make test passes its
-# selected PROFILE explicitly. Export it through Xvfb and test supervisors.
+# selected PROFILE explicitly. Export it through the test supervisors.
 PROFILE=${PROFILE:-rrserver}
 export PROFILE
 if [[ ! -f "config/$PROFILE.config.json" ]]; then
   echo "FAIL: unknown build profile: $PROFILE" >&2
   exit 1
 fi
-if [[ ${RR_TEST_XVFB:-} != 1 ]]; then
-  exec "$ROOT/tests/with-xvfb.sh" bash "$ROOT/tests/run-tests.sh" "$@"
-fi
+# Server, packaging and selftest suites are headless. The client repository
+# owns GUI regressions and its own Xvfb supervisor.
+unset DISPLAY WAYLAND_DISPLAY
 
 # The public headers live under inc/rrclient/ and inc/rrserver/.
 # Some standalone test scripts omit -Iinc; propagate it to every test compiler
@@ -41,7 +41,7 @@ if [[ ${1:-} == --skip-codecs ]]; then
 fi
 if [[ ${1:-} == --help ]]; then
   echo 'Usage: tests/run-tests.sh [--skip-codecs] [suite ...]'
-  echo 'All suites run inside Xvfb. --skip-codecs omits codec-specific checks and DSP codec integrations.'
+  echo 'All suites run headless. --skip-codecs omits codec-specific checks and DSP codec integrations.'
   echo 'RR_RELEASE_QUARANTINE=1: exact listed release regressions run as advisory; default is strict.'
   exit 0
 fi
