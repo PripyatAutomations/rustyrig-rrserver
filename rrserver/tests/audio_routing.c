@@ -537,7 +537,8 @@ static void live_per_rig_routes(void) {
    assert(!rr_audio_route_document_sdr_edge(sdr_restored, "sdr0.slice1", 2));
    g_free(sdr_restored);
    g_free(sdr_snapshot);
-   /* Pre-release schemas are rejected; no layout migration survives. */
+   /* Version 6 has an explicit migration to 7. Earlier layouts remain
+    * unsupported and must be rejected without mutating the live document. */
    char schema_error[256] = {0};
    rr_audio_route_document_t *defaults = g_new0(rr_audio_route_document_t, 1);
    assert(rr_audio_route_document_parse(rrserver_audio_routing_default(), defaults, schema_error, sizeof(schema_error)));
@@ -546,8 +547,13 @@ static void live_per_rig_routes(void) {
    char *version = strstr(prior, "version=7");
    assert(version);
    memcpy(version + 8, "6", 1);
+   assert(rr_audio_route_document_parse(prior, defaults, schema_error, sizeof(schema_error)));
+   char *migrated = rr_audio_route_document_format(defaults);
+   assert(migrated && strstr(migrated, "version=7"));
+   g_free(migrated);
+   memcpy(version + 8, "5", 1);
    assert(!rr_audio_route_document_parse(prior, defaults, schema_error, sizeof(schema_error)));
-   assert(strstr(schema_error, "version 6"));
+   assert(strstr(schema_error, "version 5"));
    g_free(prior);
    g_free(defaults);
    rr_audio_route_rig_t *rig = rr_audio_route_document_ensure(doc, first);
