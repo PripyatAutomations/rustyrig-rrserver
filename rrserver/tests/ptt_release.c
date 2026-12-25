@@ -110,6 +110,12 @@ bool rr_backend_vfo_supported(rr_server_rig_t *radio, rr_server_vfo_t *object) {
    return true;
 }
 
+/* The release-only backend has no independent hardware watchdog. */
+unsigned rr_backend_ptt_watchdog_ms(const rr_backend_t *backend) {
+   (void)backend;
+   return 0;
+}
+
 static bool use_worker;
 const char *rr_backend_instance_alias(const rr_backend_t *backend) {
    return backend ? "rig0" : NULL;
