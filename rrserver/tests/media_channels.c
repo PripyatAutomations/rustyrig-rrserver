@@ -19,6 +19,39 @@
 #include <rrserver/rig.registry.h>
 #include <rrserver/rig.rooms.h>
 #include <rrserver/database.h>
+#include <rrserver/serial.h>
+#include <rrserver/relay.h>
+#include "../audio.routing.h"
+#include "../sdr.local.h"
+
+/* Hardware discovery and remote relay are not instantiated by this
+ * local media registry fixture. No SDR slice or relay session exists. */
+void rrserver_serial_rx_pcm_hq(struct rr_server_rig *radio, const void *samples, size_t len, unsigned rate) {
+   (void)radio;
+   (void)samples;
+   (void)len;
+   (void)rate;
+}
+
+bool rrserver_sdr_local_slice_state(const char *name, struct rr_server_sdr_config *out) {
+   (void)name;
+   (void)out;
+   return false;
+}
+
+bool rrserver_sdr_local_waterfall_room(const char *name, const char *joined, char *room, size_t capacity) {
+   (void)name;
+   (void)joined;
+   (void)room;
+   (void)capacity;
+   return false;
+}
+
+const char *rrserver_relay_client_server(const rrconn_t *client) {
+   (void)client;
+   return NULL;
+}
+
 /* Serial fanout is outside this media-channel unit test. */
 void rrserver_serial_rx_pcm(struct rr_server_rig *radio, const void *samples, size_t len) {
    (void)radio;
@@ -54,11 +87,6 @@ bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *message, int type) {
       saw_hq_stereo_catalog = true;
    }
    return dest && type == WEBSOCKET_OP_TEXT;
-}
-bool ws_send_error(rrconn_t *client, const char *format, ...) {
-   (void)client;
-   (void)format;
-   return true;
 }
 bool has_priv(int uid, const char *roles) {
    (void)uid;
@@ -388,25 +416,16 @@ int main(void) {
    dict_free(sub);
    event_shutdown();
 
-   // Each capture feeds only its rig; decoders write the matching sink.
-   assert(rrserver_media_audio_init());
-   assert(captures_started == 2);
-   dict_add(cfg, "record.always.vfo_a", "true");
-   const short samples[2] = {1, 2};
-   captures[0]("src.rig1", samples, sizeof(samples), capture_users[0]);
-   assert(!strcmp(pcm_channel, other->uuid));
-   captures[1]("src.rig0", samples, sizeof(samples), capture_users[1]);
-   assert(!strcmp(pcm_channel, rx->uuid));
+   /* No committed graph means no physical capture or playback path.
+    * Legacy per-rig fwdsp callbacks must not silently create one. */
+   rrserver_audio_route_t route0 = rrserver_audio_routing_current_rig(rr_server_rig_id(radio0));
+   rrserver_audio_route_t route1 = rrserver_audio_routing_current_rig(rr_server_rig_id(radio1));
+   assert(!route0.capture_to_rx && !route0.tx_playback);
+   assert(!route1.capture_to_rx && !route1.tx_playback);
    struct rr_mediachan *other_tx = media_chan_find(RR_BINFRAME_SUBSYS_AUDIO, RR_BINFRAME_DIR_TX, RR_BINFRAME_VFO_NA, 1);
    assert(other_tx && decoder_callback);
    client.ptt_vfo = 'A';
    test_talker = &client;
-   rig.ptt_rig = radio1;
-   decoder_callback(other_tx->uuid, samples, sizeof(samples), NULL);
-   assert(!strcmp(pcm_sink, "sink.rig1"));
-   rig.ptt_rig = radio0;
-   decoder_callback(tx->uuid, samples, sizeof(samples), NULL);
-   assert(!strcmp(pcm_sink, "sink.rig0"));
 
    // PTT on B activates the shared TX decoder for the held rig.
    rig.ptt_rig = radio1;
