@@ -17,6 +17,8 @@ from kiwi_fixture import KiwiFixture
 work = Path(sys.argv[1])
 fixture = KiwiFixture()
 second = KiwiFixture()
+third = KiwiFixture()
+fourth = KiwiFixture()
 with sqlite3.connect(work / 'master.db') as db:
     db.executescript((ROOT / 'sql/sqlite.master.sql').read_text())
     for uid, name, privs in [(1, 'LISTENER', 'rx,chat,view,websdr.listen'),
@@ -45,6 +47,7 @@ rig.instances=
 rig.default=configured
 path.db.master={work}/master.db
 path.identity={identity}
+path.modules={ROOT}/bin
 net.http.tls-cert={cert}
 net.http.tls-key={key}
 log.file={work}/server.log
@@ -95,10 +98,14 @@ def login(name, optional_meta=False):
         assert error.get('request', {}).get('id') == 'unsupported-test', error
     return client
 
-def request(client, endpoint, action='connect'):
+def request(client, endpoint, action='connect', observed=None):
     client.send({'msg': {'type': 'bridge'}, 'bridge': {'cmd': action,
         'data': json.dumps({'request': 'test', 'driver': 'kiwi', 'url': endpoint})}})
-    result = client.until(lambda m: m.get('bridge', {}).get('cmd') == 'result')
+    def complete(m):
+        if observed is not None:
+            observed.append(m)
+        return m.get('bridge', {}).get('cmd') == 'result'
+    result = client.until(complete)
     return json.loads(result['bridge']['data'])
 
 def run():
@@ -150,18 +157,24 @@ with (work / 'console.log').open('w') as console:
         # The configured receiver may start after an authorized listen request;
         # only the rejected/unconfigured endpoint must remain untouched.
         assert not second.connections, 'rejected request contacted unconfigured receiver'
-        result = request(connector, arbitrary)
+        observed = []
+        result = request(connector, arbitrary, observed=observed)
         assert not result['error'], result
         room = result['room']
+        assert any(m.get('talk', {}).get('cmd') == 'join' and m['talk'].get('room') == room
+                   for m in observed), 'authorized connect did not join its generated room'
         assert request(connector, arbitrary)['room'] == room, 'duplicate request created another rig'
         assert 'limit' in request(connector, 'http://other.invalid:8073/')['error']
-        assert not second.connections, 'creating a rig connected before JOIN'
         listener.send({'msg': {'type': 'talk'}, 'talk': {'cmd': 'join', 'target': room}})
         listener.until(lambda m: 'websdr.connect' in str(m) and m.get('msg', {}).get('type') == 'error')
-        connector.send({'msg': {'type': 'talk'}, 'talk': {'cmd': 'join', 'target': room}})
-        connector.until(lambda m: m.get('talk', {}).get('cmd') == 'join' and m['talk'].get('room') == room)
-        channel = connector.until(lambda m: m.get('media', {}).get('cmd') == 'available' and m['media'].get('room') == room)['media']
-        connector.until(lambda m: m.get('property', {}).get('name') == 'online' and m['property'].get('value') is True)
+        # Connect itself joins the initiating session; request a fresh
+        # channel inventory instead of waiting for a duplicate JOIN event.
+        connector.send({'msg': {'type': 'media'}, 'media': {'cmd': 'capab', 'codecs': 'pc16'}})
+        connector.send({'msg': {'type': 'media'}, 'media': {'cmd': 'list'}})
+        channel = connector.until(lambda m: m.get('media', {}).get('cmd') == 'available'
+                                  and m['media'].get('room') == room
+                                  and m['media'].get('subsys') == 1
+                                  and m['media'].get('dir') == 0)['media']
         connector.send({'msg': {'type': 'media'}, 'media': {'cmd': 'subscribe', 'chan-uuid': channel['chan-uuid']}})
         connector.until(lambda m: m.get('media', {}).get('cmd') == 'subscribed')
         connector.until_frame(lambda opcode, payload: opcode == 2 and payload)
@@ -172,16 +185,25 @@ with (work / 'console.log').open('w') as console:
         assert 'websdr-' in config.read_text() and '[bridge:configured]' in config.read_text()
         assert not request(listener, arbitrary)['error'], 'saved receiver not available to websdr.listen'
         connector.send({'msg': {'type': 'talk'}, 'talk': {'cmd': 'part', 'target': room}})
-        connector.until(lambda m: m.get('property', {}).get('name') == 'online' and m['property'].get('value') is False)
-        idle = request(connector, 'http://idle.invalid:8073/')
+        connector.until(lambda m: m.get('talk', {}).get('cmd') == 'part')
+        # Saved receivers may still have authorized listeners. Test slot
+        # release on a separate ephemeral receiver with exactly one member.
+        idle = request(connector, f'http://127.0.0.1:{third.port}/')
         assert not idle['error'], idle
-        time.sleep(2.2)
-        assert not request(connector, 'http://next.invalid:8073/')['error'], 'idle temporary rig did not release its slot'
+        connector.send({'msg': {'type': 'talk'}, 'talk': {'cmd': 'part', 'target': idle['room']}})
+        connector.until(lambda m: m.get('talk', {}).get('cmd') == 'part')
+        deadline = time.monotonic() + 5
+        while True:
+            next_result = request(connector, f'http://127.0.0.1:{fourth.port}/')
+            if not next_result['error']:
+                break
+            assert 'limit' in next_result['error'] and time.monotonic() < deadline, next_result
+            time.sleep(.1)
         stop(process, signal.SIGTERM, verify=True)
         process = run()
         listener = login('LISTENER')
         assert not request(listener, arbitrary)['error'], 'saved config did not survive restart'
-        print('PASS: configured/temporary/admin WebSDR permissions, no eager connection, endpoint validation, limits, deduplication, demand and config restart')
+        print('PASS: configured/temporary/admin WebSDR permissions, authorized automatic JOIN, endpoint validation, limits, deduplication, demand and config restart')
         stop(process, signal.SIGINT, verify=True)
     except BaseException:
         print((work / 'console.log').read_text()[-12000:], file=sys.stderr)
@@ -189,4 +211,4 @@ with (work / 'console.log').open('w') as console:
         raise
     finally:
         stop(process)
-        fixture.stop(); second.stop()
+        fixture.stop(); second.stop(); third.stop(); fourth.stop()

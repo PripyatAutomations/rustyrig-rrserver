@@ -15,6 +15,21 @@
 #include <rrserver/au.h>
 #include <rrserver/rig.registry.h>
 #include <rrserver/rig.properties.h>
+/* The release-only fixture never starts a recording. Preserve normal
+ * default recording policy while exercising key-up and interlocks. */
+const char *rr_rig_config_get(const char *alias, const char *key) {
+   (void)alias;
+   (void)key;
+   return NULL;
+}
+
+bool rr_rig_config_get_bool(const char *alias, const char *key,
+                           bool default_value) {
+   (void)alias;
+   (void)key;
+   return default_value;
+}
+
 /* The release-only fixture has no authenticated PTT session to notify. */
 rrconn_t *whos_talking(void) {
    return NULL;
@@ -93,6 +108,12 @@ bool rr_vfo_property_read(const rr_server_vfo_t *vfo, const char *name, rr_prope
 
 bool rr_backend_vfo_supported(rr_server_rig_t *radio, rr_server_vfo_t *object) {
    return true;
+}
+
+/* The release-only backend has no independent hardware watchdog. */
+unsigned rr_backend_ptt_watchdog_ms(const rr_backend_t *backend) {
+   (void)backend;
+   return 0;
 }
 
 static bool use_worker;

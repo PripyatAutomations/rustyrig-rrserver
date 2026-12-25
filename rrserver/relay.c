@@ -2095,12 +2095,23 @@ static void retry_remote_ptt(struct remote_session *r, uint64_t at) {
    if (at < r->release_retry) {
       return;
    }
+   const uint64_t timeout_us = rr_relay_proxy_tx_timeout_us(r->client.ptt_room);
+   const gboolean subscribed = rr_relay_proxy_tx_subscribed(r, r->client.ptt_room);
+   const long long last_audio_ms = r->proxy_frame && at >= r->proxy_frame ?
+      (long long)((at - r->proxy_frame) / 1000) : -1LL;
+   const long long grace_ms = r->proxy_started && at >= r->proxy_started ?
+      (long long)((at - r->proxy_started) / 1000) : -1LL;
    Log(LOG_WARN, "relay.ptt",
-       "Releasing remote PTT: user=%s room=%s direct_tx=unavailable proxy_subscribed=%s proxy_audio_age_ms=%lld proxy_started_age_ms=%lld (3s audio liveness "
-       "limit)",
-       r->client.chatname, r->client.ptt_room, rr_relay_proxy_tx_subscribed(r, r->client.ptt_room) ? "yes" : "no",
-       r->proxy_frame && at >= r->proxy_frame ? (long long)((at - r->proxy_frame) / 1000) : -1LL,
-       r->proxy_started && at >= r->proxy_started ? (long long)((at - r->proxy_started) / 1000) : -1LL);
+       "Releasing remote PTT: user=%s room=%s reason=%s "
+       "direct_tx=unavailable proxy_subscribed=%s accepted_audio_age_ms=%lld "
+       "proxy_start_age_ms=%lld watchdog_ms=%llu. "
+       "Check relay TX media subscription, PTT authorization, stream mapping "
+       "and accepted encoded audio frames; this is not the backend hardware watchdog.",
+       r->client.chatname, r->client.ptt_room,
+       !subscribed ? "NO_AUTHORIZED_PROXY_TX_CHANNEL" :
+       last_audio_ms < 0 ? "NO_ACCEPTED_TX_AUDIO" : "TX_AUDIO_STALE",
+       subscribed ? "yes" : "no", last_audio_ms, grace_ms,
+       (unsigned long long)(timeout_us / 1000));
    ws_release_ptt_on_disconnect(&r->client);
    r->release_retry = r->client.is_ptt ? at + UINT64_C(1000000) : 0;
 }
@@ -2226,7 +2237,6 @@ void rrserver_relay_register_events(void) {
    event_on_binary("media.frame.tx.channel", rr_relay_proxy_tx_frame, NULL);
    event_on_binary(RR_MEDIA_FANOUT_EVENT, rr_relay_media_fanout, NULL);
    event_on_binary(RR_MEDIA_DEMAND_EVENT, rr_relay_media_demand, NULL);
-   event_on_binary(RRSERVER_MEDIA_PAUSE_EVENT, rr_relay_media_pause, NULL);
    event_on_binary(RR_SERVER_ROUTE_EVENT, route_request, NULL);
    event_on_binary(RR_SERVER_SEND_EVENT, rr_relay_send_remote, NULL);
    event_on_binary(RR_SERVER_PUBLISH_EVENT, rr_relay_publish, NULL);

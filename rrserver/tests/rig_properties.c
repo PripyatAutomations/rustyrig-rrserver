@@ -12,8 +12,19 @@
 #include <librustyaxe/event-bus.h>
 #include <librrprotocol/rrprotocol.h>
 #include <rrserver/rig.compat.h>
+#include <rrserver/globalstate.h>
+#include <rrserver/rig.registry.h>
 #include <rrserver/rig.properties.h>
 #include <rrserver/rig.vfo.h>
+
+/* This isolated CAT property suite has no mesh room catalog. */
+struct GlobalState rig;
+const char *rr_rig_registry_room(const rr_rig_registry_t *registry,
+                                 const rr_server_rig_t *radio) {
+   (void)registry;
+   (void)radio;
+   return NULL;
+}
 
 time_t now = 100;
 bool dying;
@@ -185,8 +196,13 @@ static void test_block_provider(void) {
    provider_counter_t count = {.stop_after = 100};
    assert(rp->foreach(rig, rr_server_rig_id(rig), provider_count, &count));
    assert(count.count == 2);
-   count = (provider_counter_t){.stop_after = 1};
+   /* Shared enumeration returns false when the visitor stops early,
+    * as opposed to a successful complete enumeration. */
+   count = (provider_counter_t){.stop_after = 100};
    assert(vp->foreach(vfo, rr_server_vfo_id(vfo), provider_count, &count));
+   assert(count.count > 1);
+   count = (provider_counter_t){.stop_after = 1};
+   assert(!vp->foreach(vfo, rr_server_vfo_id(vfo), provider_count, &count));
    assert(count.count == 1);
    assert(!rp->foreach(rig, "wrong-id", provider_count, &count));
    rr_property_descriptor_t descriptor = {0};

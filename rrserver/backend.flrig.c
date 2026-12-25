@@ -33,6 +33,7 @@ typedef struct {
    guint failed_polls;
    bool ptt_requested;
    gint64 ptt_deadline_us, next_release_retry_us;
+   gint64 last_watchdog_trigger_log_us, last_watchdog_retry_log_us;
    guint ptt_max_ms;
    float power, power_max;
    gboolean power_known;
@@ -266,7 +267,7 @@ static bool create(rr_backend_t *b) {
    g_mutex_init(&s->model_mutex);
    s->modes = g_ptr_array_new_with_free_func(g_free);
    s->bandwidths = g_array_new(FALSE, FALSE, sizeof(int));
-   s->ptt_max_ms = CLAMP(rr_backend_config_get_int(b, "flrig.ptt-max-ms", 30000), 1000, 180000);
+   s->ptt_max_ms = rr_backend_ptt_watchdog_ms(b);
    s->http.port = (uint16_t)port;
    s->http.timeout_ms = (unsigned)timeout;
    s->http.parser = rr_flrig_xml_parser();
@@ -284,9 +285,10 @@ static bool create(rr_backend_t *b) {
    meter.unit = "W";
    (void)rr_rig_property_define(b->owner, &meter);
    rr_backend_log(b, LOG_INFO, "backend.flrig",
-                  "%s: flrig XML-RPC %s:%u (%s XML), TX initially inhibited",
+                  "%s: flrig XML-RPC %s:%u (%s XML), PTT watchdog=%u ms "
+                  "(flrig.ptt-max-ms); TX initially inhibited",
                   rr_backend_instance_alias(b), s->http.host, s->http.port,
-                  s->http.parser->name);
+                  s->http.parser->name, s->ptt_max_ms);
    return false;
 }
 static void destroy(rr_backend_t *b) {
@@ -519,16 +521,42 @@ static void flrig_idle(rr_backend_t *b) {
    if (s->connected && s->ptt_deadline_us && now < s->ptt_deadline_us)
       return;
    s->next_release_retry_us = now + 2000000;
+   const gboolean connection_lost = !s->connected;
+   const gint64 keyed_us = s->ptt_deadline_us ?
+      now - (s->ptt_deadline_us - (gint64)s->ptt_max_ms * 1000) : -1;
+   if (!s->last_watchdog_trigger_log_us ||
+       now - s->last_watchdog_trigger_log_us >= 30 * G_USEC_PER_SEC) {
+      s->last_watchdog_trigger_log_us = now;
+      rr_backend_log(b, LOG_WARN, "backend.flrig",
+                     "%s: PTT safety watchdog triggered: reason=%s "
+                     "elapsed_tx_ms=%lld configured_limit_ms=%u "
+                     "flrig_connected=%s. Requesting verified PTT OFF; "
+                     "automatic re-key is inhibited. "
+                     "Inspect flrig connectivity and the backend block's "
+                     "flrig.ptt-max-ms setting.",
+                     rr_backend_instance_alias(b),
+                     connection_lost ? "FLRIG_CONNECTION_LOST" : "TX_TIME_LIMIT",
+                     keyed_us >= 0 ? (long long)(keyed_us / 1000) : -1LL,
+                     s->ptt_max_ms, s->connected ? "yes" : "no");
+   }
    s->tx_inhibit = true;
    rr_server_vfo_t *vfo = rr_server_vfo_find_alias(b->owner, "A");
    if (!vfo) vfo = rr_server_vfo_find_alias(b->owner, "B");
    if (!vfo || ptt_set(b, vfo, false)) {
-      rr_backend_log(b, LOG_WARN, "backend.flrig",
-                     "%s: PTT watchdog release still unconfirmed",
-                     rr_backend_instance_alias(b));
+      if (!s->last_watchdog_retry_log_us ||
+          now - s->last_watchdog_retry_log_us >= 10 * G_USEC_PER_SEC) {
+         s->last_watchdog_retry_log_us = now;
+         rr_backend_log(b, LOG_WARN, "backend.flrig",
+                        "%s: PTT watchdog release still unconfirmed; "
+                        "radio may remain keyed. Inspect flrig communication and "
+                        "verify RF is OFF before attempting another TX",
+                        rr_backend_instance_alias(b));
+      }
    } else {
       rr_backend_log(b, LOG_WARN, "backend.flrig",
-                     "%s: PTT watchdog verified OFF; TX remains inhibited until explicitly reauthorized",
+                     "%s: PTT watchdog verified OFF; TX grant revoked. "
+                     "Use Clear PTT Error to request backend OFF verification; "
+                     "a new PTT grant is required before RF transmission",
                      rr_backend_instance_alias(b));
       s->tx_inhibit = true;
       rr_backend_worker_verified_watchdog_off(b);

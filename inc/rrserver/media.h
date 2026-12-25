@@ -63,18 +63,23 @@ extern bool rrserver_media_sdr_push(const char *slice_name, const void *pcm, siz
 extern bool rrserver_media_rx_requested(struct rr_server_rig *radio);
 extern bool rrserver_media_init(void);
 struct rr_mediachan;
-/* Server core only. PAUSE describes the actual RX producer gate, not PTT
- * permission or the persisted graph. The relay event carries a borrowed
- * channel pointer for synchronous dispatch. */
-#define RRSERVER_MEDIA_PAUSE_EVENT "server.media.rx.pause"
-typedef struct {
-   const struct rr_mediachan *channel;
-   bool paused;
-} rrserver_media_pause_event_t;
-void rrserver_media_set_rx_paused(struct rr_mediachan *channel, bool paused);
-void rrserver_media_send_rx_pause(rrconn_t *client, const struct rr_mediachan *channel,
-                                  bool paused);
-void rrserver_media_rx_pause_reconcile(void);
+/* One existing RX transport carries either the physical radio capture
+ * (idle) or the admitted talker's decoded TX PCM (keyed). During TX a
+ * half-duplex rig cannot deliver independent physical RX, including
+ * from another VFO. A VFO-specific channel may only carry its talker.
+ *
+ * The server does not PAUSE the channel: subscriptions, decoder taps and
+ * recordings remain active, and each client controls its own monitor. */
+static inline bool rrserver_media_halfduplex_rx_select(
+   bool rig_keyed, unsigned tx_vfo, unsigned rx_vfo, bool decoded_tx) {
+   if (!rig_keyed) {
+      return !decoded_tx;
+   }
+   if (rx_vfo != RR_BINFRAME_VFO_NA && rx_vfo != tx_vfo) {
+      return false;
+   }
+   return decoded_tx;
+}
 extern bool rrserver_media_uuid_assign(struct rr_mediachan *channel, const char *scope_uuid, const char *role);
 extern bool rrserver_media_uuid_assign_node(struct rr_mediachan *channel, const char *role);
 bool rrserver_media_add_rig(struct rr_server_rig *radio);

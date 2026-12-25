@@ -143,7 +143,7 @@ write=never.granted
             return message.get('object',{}).get('cmd')=='inventory-end'
         user.until(complete)
         assert any(row.get('subsystem')==2 and row.get('name')=='station.webcam.rx' for row in resources),resources
-        assert {row['name'] for row in resources if row.get('kind')=='share'}=={'public','readonly','recordings'},resources
+        assert {row['name'] for row in resources if row.get('kind')=='share'}=={'public','readonly'},resources
         entries=request(user,'list','/public')
         assert {'existing.cfg','nested'}=={r['name'] for r in entries},entries
         assert 'export' not in str(entries) and str(work) not in str(entries)

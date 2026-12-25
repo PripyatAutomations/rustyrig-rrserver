@@ -19,6 +19,39 @@
 #include <rrserver/rig.registry.h>
 #include <rrserver/rig.rooms.h>
 #include <rrserver/database.h>
+#include <rrserver/serial.h>
+#include <rrserver/relay.h>
+#include "../audio.routing.h"
+#include "../sdr.local.h"
+
+/* Hardware discovery and remote relay are not instantiated by this
+ * local media registry fixture. No SDR slice or relay session exists. */
+void rrserver_serial_rx_pcm_hq(struct rr_server_rig *radio, const void *samples, size_t len, unsigned rate) {
+   (void)radio;
+   (void)samples;
+   (void)len;
+   (void)rate;
+}
+
+bool rrserver_sdr_local_slice_state(const char *name, struct rr_server_sdr_config *out) {
+   (void)name;
+   (void)out;
+   return false;
+}
+
+bool rrserver_sdr_local_waterfall_room(const char *name, const char *joined, char *room, size_t capacity) {
+   (void)name;
+   (void)joined;
+   (void)room;
+   (void)capacity;
+   return false;
+}
+
+const char *rrserver_relay_client_server(const rrconn_t *client) {
+   (void)client;
+   return NULL;
+}
+
 /* Serial fanout is outside this media-channel unit test. */
 void rrserver_serial_rx_pcm(struct rr_server_rig *radio, const void *samples, size_t len) {
    (void)radio;
@@ -40,17 +73,13 @@ int http_count_clients(void) {
    return n;
 }
 static bool saw_hq_stereo_catalog;
-static unsigned pause_messages, resume_messages;
 bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *message, int type) {
    (void)sender;
-   if (message && !strcmp(dict_get(message, "media.cmd", ""), "pause")) {
-      assert(!strcmp(dict_get(message, "media.reason", ""), "half-duplex-tx"));
-      assert(*dict_get(message, "media.chan-uuid", ""));
-      pause_messages++;
-   } else if (message && !strcmp(dict_get(message, "media.cmd", ""), "resume")) {
-      assert(*dict_get(message, "media.chan-uuid", ""));
-      resume_messages++;
-   }
+   /* A PTT transition is a source switch in the same RX channel, not
+    * a network PAUSE/RESUME or a second talkback subscription. */
+   assert(!message ||
+          (strcmp(dict_get(message, "media.cmd", ""), "pause") &&
+           strcmp(dict_get(message, "media.cmd", ""), "resume")));
    if (message && !strcmp(dict_get(message, "media.cmd", ""), "available") &&
        !strcmp(dict_get(message, "media.codec", ""), "ops2")) {
       assert(dict_get_ulong(message, "media.pcm-rate", 0) == 48000);
@@ -59,10 +88,15 @@ bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *message, int type) {
    }
    return dest && type == WEBSOCKET_OP_TEXT;
 }
+/* Protocol error delivery is a transport boundary in this fixture. */
 bool ws_send_error(rrconn_t *client, const char *format, ...) {
-   (void)client;
    (void)format;
-   return true;
+   return client != NULL;
+}
+bool rrserver_send_target_error(rrconn_t *client, const char *target, const char *format, ...) {
+   (void)target;
+   (void)format;
+   return client != NULL;
 }
 bool has_priv(int uid, const char *roles) {
    (void)uid;
@@ -288,6 +322,24 @@ int main(void) {
    }
 
    assert(shared_count == 2);
+   /* The rig still has exactly one RX and one TX transport. Idle audio
+    * and decoded talkback select the SAME RX channel and sequence space. */
+   assert(rrserver_media_halfduplex_rx_select(
+      false, RR_BINFRAME_VFO_NA, RR_BINFRAME_VFO_NA, false));
+   assert(!rrserver_media_halfduplex_rx_select(
+      false, RR_BINFRAME_VFO_NA, RR_BINFRAME_VFO_NA, true));
+   assert(rrserver_media_halfduplex_rx_select(
+      true, 0, RR_BINFRAME_VFO_NA, true));
+   assert(!rrserver_media_halfduplex_rx_select(
+      true, 0, RR_BINFRAME_VFO_NA, false));
+   assert(rrserver_media_halfduplex_rx_select(true, 0, 0, true));
+   assert(!rrserver_media_halfduplex_rx_select(true, 0, 0, false));
+   /* A half-duplex rig cannot capture another VFO while transmitting.
+    * A VFO-specific RX also cannot impersonate the wrong talker. */
+   assert(!rrserver_media_halfduplex_rx_select(true, 0, 1, false));
+   assert(!rrserver_media_halfduplex_rx_select(true, 0, 1, true));
+   assert(rrserver_media_halfduplex_rx_select(
+      false, 0, 1, false)); /* Another rig's PTT does not stop our RX. */
 
    /* Lobby membership cannot attach audio; JOIN/PART controls access. */
    rrconn_t member = {.authenticated = true, .is_ws = true};
@@ -302,25 +354,12 @@ int main(void) {
    assert(ws_handle_mediachan_msg(&member, request));
    unsigned id = (unsigned)(other - media_channels) + 1;
    assert(chan_id_in_array(member.rx_channels, MAX_RX_CHANNELS, id));
-   /* Runtime suspension preserves subscription and room identity. */
+   /* Re-subscribing to the existing RX channel never advertises
+    * a global PAUSE or changes that subscriber's channel identity. */
    http_client_list = &member;
-   rrserver_media_set_rx_paused(other, true);
-   assert(pause_messages == 1);
-   rrserver_media_set_rx_paused(other, true);
-   assert(pause_messages == 1);
-   assert(chan_id_in_array(member.rx_channels, MAX_RX_CHANNELS, id));
-   /* A renewed subscription receives the paused snapshot. */
    assert(ws_handle_mediachan_msg(&member, request));
-   assert(pause_messages == 2);
-   rrserver_media_set_rx_paused(other, false);
-   assert(resume_messages == 1);
-   rrserver_media_set_rx_paused(other, false);
-   assert(resume_messages == 1);
    assert(chan_id_in_array(member.rx_channels, MAX_RX_CHANNELS, id));
    assert(ws_client_part_room(&member, "#testsite-rig1"));
-   rrserver_media_set_rx_paused(other, true);
-   rrserver_media_set_rx_paused(other, false);
-   assert(pause_messages == 2 && resume_messages == 1);
    http_client_list = NULL;
    assert(!chan_id_in_array(member.rx_channels, MAX_RX_CHANNELS, id));
    assert(!media_client_in_channel_room(&member, other));
@@ -387,25 +426,16 @@ int main(void) {
    dict_free(sub);
    event_shutdown();
 
-   // Each capture feeds only its rig; decoders write the matching sink.
-   assert(rrserver_media_audio_init());
-   assert(captures_started == 2);
-   dict_add(cfg, "record.always.vfo_a", "true");
-   const short samples[2] = {1, 2};
-   captures[0]("src.rig1", samples, sizeof(samples), capture_users[0]);
-   assert(!strcmp(pcm_channel, other->uuid));
-   captures[1]("src.rig0", samples, sizeof(samples), capture_users[1]);
-   assert(!strcmp(pcm_channel, rx->uuid));
+   /* No committed graph means no physical capture or playback path.
+    * Legacy per-rig fwdsp callbacks must not silently create one. */
+   rrserver_audio_route_t route0 = rrserver_audio_routing_current_rig(rr_server_rig_id(radio0));
+   rrserver_audio_route_t route1 = rrserver_audio_routing_current_rig(rr_server_rig_id(radio1));
+   assert(!route0.capture_to_rx && !route0.tx_playback);
+   assert(!route1.capture_to_rx && !route1.tx_playback);
    struct rr_mediachan *other_tx = media_chan_find(RR_BINFRAME_SUBSYS_AUDIO, RR_BINFRAME_DIR_TX, RR_BINFRAME_VFO_NA, 1);
    assert(other_tx && decoder_callback);
    client.ptt_vfo = 'A';
    test_talker = &client;
-   rig.ptt_rig = radio1;
-   decoder_callback(other_tx->uuid, samples, sizeof(samples), NULL);
-   assert(!strcmp(pcm_sink, "sink.rig1"));
-   rig.ptt_rig = radio0;
-   decoder_callback(tx->uuid, samples, sizeof(samples), NULL);
-   assert(!strcmp(pcm_sink, "sink.rig0"));
 
    // PTT on B activates the shared TX decoder for the held rig.
    rig.ptt_rig = radio1;

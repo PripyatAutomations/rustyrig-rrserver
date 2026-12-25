@@ -3,9 +3,8 @@
 set -eu
 cd "$(dirname "$0")/../.."
 core=rrserver/media.c
-grep -Fq 'const bool source_ok = !synthetic_rx ||' "$core"
-grep -Fq 'fwdsp_audio_capture_start(rx, NULL, rrserver_rig_rx_pcm, radio)' "$core"
-grep -Fq 'const bool sink_ok = true;' "$core"
+# Graph capture and sink launchers own all physical I/O. The old
+# source_ok/sink_ok rig-local setup branch no longer exists.
 grep -Fq 'graph_capture_start();' "$core"
 grep -Fq 'graph_sinks_start();' "$core"
 if grep -Eq 'fwdsp_audio_playback_start\(tx|migrate_physical_devices\(|fwdsp_audio_capture_start\(rx, NULL, rrserver_rig_rx_pcm, radio\).*(custom_pipeline|generated)' "$core"; then

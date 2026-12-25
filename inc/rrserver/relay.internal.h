@@ -123,10 +123,10 @@ void rr_relay_media_outgoing(const char *event, const void *data, size_t length,
 void rr_relay_media_incoming(const char *event, const void *data, size_t length, rrconn_t *client, void *user);
 void rr_relay_remote_talker(const char *event, const void *data, size_t length, rrconn_t *client, void *user);
 void rr_relay_media_catalog(const char *event, const void *data, size_t length, rrconn_t *client, void *user);
-void rr_relay_media_pause(const char *event, const void *data, size_t length, rrconn_t *client, void *user);
 void rr_relay_media_demand(const char *event, const void *data, size_t length, rrconn_t *client, void *user);
 void rr_relay_media_fanout(const char *event, const void *data, size_t length, rrconn_t *client, void *user);
 bool rr_relay_proxy_tx_subscribed(struct remote_session *r, const char *room);
+uint64_t rr_relay_proxy_tx_timeout_us(const char *room);
 void rr_relay_proxy_tx_frame(const char *event, const void *data, size_t length, rrconn_t *client, void *user);
 struct remote_session *rr_relay_remote_for(rrconn_t *client);
 /* Destination-side TX grant for authenticated relay sessions (never local UID roles). */

@@ -784,11 +784,12 @@ bool rr_ptt_request(rr_vfo_t vfo, bool ptt, const char *reason) {
          return true;
       }
 
-      // set or clear the talk timeout
-      // Config: rig.tot - max TX time in seconds (default 300) before the
-      // clocktick timer halts PTT. PARITY: rrserver/timer.clocktick.c TOT check
+      /* The backend block owns TX duration. The server-wide TOT is a
+       * second enforcement path for the same configured limit, not an
+       * independent rig.tot override or a hidden 30-second cutoff. */
       if (ptt) {
-         global_tot_time = now + cfg_get_int("rig.tot", 300);
+         unsigned limit_ms = rr_backend_ptt_watchdog_ms(backend);
+         global_tot_time = now + (time_t)((limit_ms + 999u) / 1000u);
          if (backend && rr_cw_key_selected(backend->cw_key)) {
             if (!rr_cw_key_grant(backend->cw_key)) {
                ptt_log_stop(ptt_talker, vfo, "cw-grant-expired");
@@ -877,13 +878,20 @@ void rr_ptt_backend_verified_watchdog_off(rr_backend_t *backend, rr_vfo_t vfo) {
       talker->is_ptt = false;
       talker->ptt_vfo = 0;
       ws_send_userinfo(talker, NULL);
-      ws_send_error(talker, "TX stopped: radio PTT watchdog verified OFF. Release PTT and explicitly reauthorize before transmitting again.");
+      ws_send_error(talker,
+         "TX stopped: the rig backend PTT watchdog verified RF OFF and revoked the grant. "
+         "Check backend.flrig for TX limit versus CAT connection loss. "
+         "Click Clear PTT Error to acknowledge the fault, then request a new PTT grant.");
    }
    if (rrserver_media_rx_pause_reconcile) {
       rrserver_media_rx_pause_reconcile();
    }
-   Log(LOG_AUDIT, "ptt", "Rig %s: hardware watchdog released TX; grant revoked (VFO=%s)",
-       rr_backend_instance_alias(backend), vfo_name(vfo));
+   Log(LOG_AUDIT, "ptt",
+       "Rig %s: backend PTT watchdog verified OFF and revoked TX grant (VFO=%s "
+       "talker=%s). Cause and configured limit are logged by backend.flrig; "
+       "acknowledge the fault before requesting another grant.",
+       rr_backend_instance_alias(backend), vfo_name(vfo),
+       talker ? talker->chatname : "(disconnected)");
 }
 
 /* Graph KEY is not a grant of TX authority. */

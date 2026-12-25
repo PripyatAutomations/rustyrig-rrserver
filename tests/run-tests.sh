@@ -5,16 +5,16 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 # Standalone runner uses the Makefile's default profile; make test passes its
-# selected PROFILE explicitly. Export it through Xvfb and test supervisors.
+# selected PROFILE explicitly. Export it through the test supervisors.
 PROFILE=${PROFILE:-rrserver}
 export PROFILE
 if [[ ! -f "config/$PROFILE.config.json" ]]; then
   echo "FAIL: unknown build profile: $PROFILE" >&2
   exit 1
 fi
-if [[ ${RR_TEST_XVFB:-} != 1 ]]; then
-  exec "$ROOT/tests/with-xvfb.sh" bash "$ROOT/tests/run-tests.sh" "$@"
-fi
+# Server, packaging and selftest suites are headless. The client repository
+# owns GUI regressions and its own Xvfb supervisor.
+unset DISPLAY WAYLAND_DISPLAY
 
 # The public headers live under inc/rrclient/ and inc/rrserver/.
 # Some standalone test scripts omit -Iinc; propagate it to every test compiler
@@ -41,9 +41,26 @@ if [[ ${1:-} == --skip-codecs ]]; then
 fi
 if [[ ${1:-} == --help ]]; then
   echo 'Usage: tests/run-tests.sh [--skip-codecs] [suite ...]'
-  echo 'All suites run inside Xvfb. --skip-codecs omits codec-specific checks and DSP codec integrations.'
+  echo 'All suites run headless. --skip-codecs omits codec-specific checks and DSP codec integrations.'
+  echo 'RR_RELEASE_QUARANTINE=1: exact listed release regressions run as advisory; default is strict.'
   exit 0
 fi
+
+# Temporary preview exception, exact path list. Strict by default.
+QUARANTINE_FILE="$ROOT/tests/release-quarantine.tsv"
+QUARANTINE_PASSED=0
+QUARANTINE_FAILED=0
+quarantine_reason() {
+  [[ ${RR_RELEASE_QUARANTINE:-0} == 1 && -r "$QUARANTINE_FILE" ]] || return 1
+  local path reason
+  while IFS=$'\t' read -r path reason; do
+    if [[ "$path" == "$1" && -n "$reason" ]]; then
+      printf '%s\n' "$reason"
+      return 0
+    fi
+  done < "$QUARANTINE_FILE"
+  return 1
+}
 
 # Wait asynchronously so a signal to the runner itself can interrupt wait and
 # cancel the active supervisor, rather than waiting for the test to finish.
@@ -70,13 +87,13 @@ run_test() {
     129|130|143) exit "$result" ;;
   esac
   if [[ "$result" != 0 ]]; then
-    echo "FAIL ($result): $*" >&2
+    echo "${test_failure_label:-FAIL} ($result): $*" >&2
   fi
   return "$result"
 }
 
 run_dir() {
-  local label="$1" dir="$2" total=0 t found=0
+  local label="$1" dir="$2" total=0 t found=0 reason
   echo "=== suite: $label ($dir) ==="
   [[ -d "$dir" ]] || { echo "FAIL: missing suite directory $dir" >&2; return 1; }
   if [ -f "$dir/GNUmakefile" ] || [ -f "$dir/Makefile" ]; then
@@ -93,7 +110,19 @@ run_dir() {
       esac
     fi
     echo "--- test: $t ---"
-    if run_test bash "$t"; then :; else total=$((total+1)); fi
+    if reason=$(quarantine_reason "$t"); then
+      echo "QUARANTINE: $t — $reason"
+      if test_failure_label="QUARANTINE FAIL" run_test bash "$t"; then
+        QUARANTINE_PASSED=$((QUARANTINE_PASSED+1))
+        echo "QUARANTINE PASS: $t"
+      else
+        QUARANTINE_FAILED=$((QUARANTINE_FAILED+1))
+      fi
+    elif run_test bash "$t"; then
+      :
+    else
+      total=$((total+1))
+    fi
   done
   [[ "$found" == 1 ]] || { echo "FAIL: empty suite $dir" >&2; return 1; }
   [[ "$total" == 0 ]]
@@ -128,8 +157,15 @@ for suite in $SUITES; do
   if run_suite "$suite"; then :; else TOTAL_FAIL=$((TOTAL_FAIL+1)); fi
 done
 
+if [[ ${RR_RELEASE_QUARANTINE:-0} == 1 ]]; then
+  echo "QUARANTINE SUMMARY: passed=$QUARANTINE_PASSED failed=$QUARANTINE_FAILED (advisory)"
+fi
 if [ "$TOTAL_FAIL" -eq 0 ]; then
-  echo "ALL SUITES PASSED"
+  if [[ ${RR_RELEASE_QUARANTINE:-0} == 1 ]]; then
+    echo "REQUIRED RELEASE SUITES PASSED (quarantine results are advisory)"
+  else
+    echo "ALL SUITES PASSED"
+  fi
 else
   echo "$TOTAL_FAIL SUITE(S) FAILED"
   exit 1

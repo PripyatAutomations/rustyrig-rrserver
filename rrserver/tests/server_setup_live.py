@@ -97,12 +97,18 @@ net.mqtt-client.enabled=false
 # opened in this isolated headless fixture.
 atu.max=0
 chat.replay-lines=0
+codecs.allowed=pc16
 [rig:rig0]
 backend=internal
 vfos=A
 audio.source=src.pink
 audio.sink=sink.null
+[fwdsp]
+path={os.environ.get("RR_FWDSP_TEST_PATH", "/usr/libexec/rustyrig/fwdsp")}
+subproc.max=8
 [pipelines]
+pc16.rx=appsrc name=rx-src is-live=true format=time ! audio/x-raw,format=S16LE,rate=16000,channels=1 ! appsink name=hub-sink sync=false
+pc16.tx=appsrc name=tx-src is-live=true format=time ! audio/x-raw,format=S16LE,rate=16000,channels=1 ! appsink name=tx-sink sync=false
 src.pink=audiotestsrc is-live=true wave=pink-noise samplesperbuffer=320 ! audio/x-raw,format=S16LE,rate=16000,channels=1 ! appsink name=processor-sink sync=false
 sink.null=appsrc name=processor-src is-live=true format=time ! fakesink sync=false
 [callsign-lookup]

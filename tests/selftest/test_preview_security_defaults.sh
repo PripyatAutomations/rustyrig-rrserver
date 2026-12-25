@@ -26,6 +26,9 @@ effective = [
     for line in peers.splitlines()
     if line.strip().startswith("remote-admin.next-hop-only=")
 ]
-assert effective == ["true"], effective
-print("PASS: preview seeds deny cross-site admin by default; one-hop policy active")
+# Signed multi-hop is now the documented default transport policy.
+# This does not grant remote-admin: the disabled accounts and absence of
+# cross-site privilege assignments above remain mandatory.
+assert effective == ["false"], effective
+print("PASS: preview seeds deny cross-site grants; signed multi-hop routing policy")
 PY

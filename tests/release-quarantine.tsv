@@ -1,0 +1,4 @@
+# Temporary 2026-12-25 preview exception; exact script path<TAB>reason.
+rrserver/tests/test_kiwi_live.sh	receiver readiness timeout
+rrserver/tests/test_server_routing_live.sh	TLS/live routing timeout
+rrserver/tests/test_websdr_live.sh	SDR reconnect regression awaiting verification

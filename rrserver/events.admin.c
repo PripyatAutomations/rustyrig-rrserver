@@ -1,3 +1,4 @@
+#include <librustyrig/audio.graph.h>
 //
 // rrserver/events.admin.c: admin event listeners from
 // librrprotocol
@@ -68,6 +69,7 @@
 #include <librustyscript/control.graph.h>
 #include <libfwdspmgr/fwdsp-mgr.h>
 #include <libfwdspmgr/fwdsp-ctl.h>
+#include <librustyrig/midi.h>
 
 extern struct GlobalState rig;
 extern bool dying, restarting;
@@ -1581,7 +1583,8 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       {"rx_independent", "rx-independent-tuning"}, {"audio_per_vfo", "audio.per-vfo"},
       {"audio_rate", "audio.rate"},
       {"room_key", "room-key"}, {"flrig_ptt_max", "flrig.ptt-max-ms"},
-      {"record_rx", "record.rx"}, {"record_tx", "record.tx"}
+      {"record_rx", "record.rx"}, {"record_tx", "record.tx"},
+      {"ptt_watchdog", "ptt.watchdog-ms"}
    };
    gchar *extra_values[G_N_ELEMENTS(extras)] = {0};
    for (guint i = 0; ok && i < G_N_ELEMENTS(extras); i++)
@@ -1640,10 +1643,11 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
          case 5: case 6: ok = !strcmp(v, "true") || !strcmp(v, "false"); break;
          case 7: ok = !strcmp(v, "44100") || !strcmp(v, "48000"); break;
          case 8: ok = strlen(v) <= 128 && !strpbrk(v, " \t\r\n"); break;
-         case 9: ok = backend_stage_number(v, 1000, 180000); break;
+         case 9: ok = backend_stage_number(v, 1000, 300000); break;
          case 10: case 11:
             ok = !strcmp(v, "true") || !strcmp(v, "false") || !strcmp(v, "inherit");
             break;
+         case 12: ok = backend_stage_number(v, 1000, 300000); break;
          default: ok = false; break;
          }
          if (!ok) break;
@@ -1653,7 +1657,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       const char *allowed[] = {"alias", "type", "device", "model", "baud", "tx_enabled", "vfos", "create",
                                "name", "reconnect_interval", "state_interval", "hamlib_timeout", "flrig_timeout",
                                "rx_independent", "audio_per_vfo", "audio_rate", "room_key", "flrig_ptt_max",
-                               "record_rx", "record_tx", "page"};
+                               "record_rx", "record_tx", "ptt_watchdog", "page"};
       gsize count = 0;
       gchar **keys = g_key_file_get_keys(kf, "backend", &count, NULL);
       ok = keys && count <= G_N_ELEMENTS(allowed);
@@ -2551,6 +2555,191 @@ static bool admin_gr_block_visit(const rr_audio_gr_block_info_t *info,
    scan->emitted++;
    return true;
 }
+/* MIDI enumeration and binding are host-owned administration operations.
+ * This API is intentionally independent of the GUI and RF authorization:
+ * no device is opened and no graph wire is created by discovery or binding. */
+static bool admin_midi_alias_valid(const char *alias) {
+   if (!alias || !g_ascii_isalpha(*alias) || strlen(alias) > 24u) {
+      return false;
+   }
+   for (const unsigned char *p = (const unsigned char *)alias; *p; p++) {
+      if (!g_ascii_isalnum(*p) && *p != '_' && *p != '-') {
+         return false;
+      }
+   }
+   return true;
+}
+
+static bool admin_midi_storage_ready(sqlite3 *configdb) {
+   return configdb && sqlite3_exec(configdb,
+      "CREATE TABLE IF NOT EXISTS server_midi_bindings ("
+      "alias TEXT PRIMARY KEY NOT NULL,"
+      "device TEXT NOT NULL,"
+      "updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')))",
+      NULL, NULL, NULL) == SQLITE_OK;
+}
+
+static bool admin_midi_device_present(rr_midi_host_t *host, const char *device) {
+   if (!host || !device || !*device ||
+       strlen(device) >= RR_MIDI_DEVICE_ID_MAX) {
+      return false;
+   }
+   const size_t total = rr_midi_host_enumerate(host, NULL, 0);
+   const size_t capacity = MIN(total, 256u);
+   rr_midi_device_t *items = g_new0(rr_midi_device_t, capacity ? capacity : 1u);
+   const size_t found = rr_midi_host_enumerate(host, items, capacity);
+   bool present = false;
+   for (size_t i = 0; i < MIN(found, capacity); i++) {
+      if (!strcmp(device, items[i].id)) {
+         present = true;
+         break;
+      }
+   }
+   g_free(items);
+   return present;
+}
+
+static void admin_midi_list(rrconn_t *client) {
+   sqlite3 *configdb = rr_server_config_db();
+   dict *begin = dict_new();
+   char detail[256] = {0};
+   rr_midi_host_t *host = rr_midi_host_load_installed(detail, sizeof(detail));
+   dict_add_bool(begin, "available", host != NULL);
+   dict_add(begin, "message", host ? "" : detail);
+   dict_add(begin, "backend", host ? rr_midi_host_platform(host) : "");
+   rrserver_admin_send(client, "server-midi", "begin", begin);
+   dict_free(begin);
+   size_t count = 0;
+   if (host) {
+      const size_t total = rr_midi_host_enumerate(host, NULL, 0);
+      const size_t capacity = MIN(total, 256u);
+      rr_midi_device_t *devices = g_new0(
+         rr_midi_device_t, capacity ? capacity : 1u);
+      const size_t found = rr_midi_host_enumerate(host, devices, capacity);
+      for (size_t i = 0; i < MIN(found, capacity); i++) {
+         dict *row = dict_new();
+         if (!row) {
+            break;
+         }
+         dict_add(row, "id", devices[i].id);
+         dict_add(row, "name", devices[i].name);
+         rrserver_admin_send(client, "server-midi", "device", row);
+         dict_free(row);
+         count++;
+      }
+      g_free(devices);
+      rr_midi_host_unload(host);
+   }
+   if (admin_midi_storage_ready(configdb)) {
+      sqlite3_stmt *stmt = NULL;
+      if (sqlite3_prepare_v2(configdb,
+          "SELECT alias,device FROM server_midi_bindings ORDER BY alias",
+          -1, &stmt, NULL) == SQLITE_OK) {
+         while (sqlite3_step(stmt) == SQLITE_ROW) {
+            dict *row = dict_new();
+            if (!row) {
+               break;
+            }
+            dict_add(row, "alias",
+               (const char *)sqlite3_column_text(stmt, 0));
+            dict_add(row, "device",
+               (const char *)sqlite3_column_text(stmt, 1));
+            rrserver_admin_send(client, "server-midi", "binding", row);
+            dict_free(row);
+         }
+      }
+      sqlite3_finalize(stmt);
+   }
+   dict *end = dict_new();
+   dict_add_uint(end, "count", (unsigned)count);
+   rrserver_admin_send(client, "server-midi", "end", end);
+   dict_free(end);
+}
+
+static void admin_midi_bind(rrconn_t *client, const char *json) {
+   sqlite3 *configdb = rr_server_config_db();
+   dict *arg = json2dict(json ? json : "");
+   const char *alias = arg ? dict_get(arg, "alias", "") : "";
+   const char *device = arg ? dict_get(arg, "device", "") : "";
+   bool ok = false;
+   char error[256] = {0};
+   if (!admin_midi_alias_valid(alias)) {
+      g_strlcpy(error,
+         "MIDI controller name must start with a letter and contain "
+         "1–24 letters, digits, '-' or '_'.", sizeof(error));
+   } else if (!admin_midi_storage_ready(configdb)) {
+      g_strlcpy(error, "Server MIDI binding storage unavailable.", sizeof(error));
+   } else {
+      rr_midi_host_t *host = rr_midi_host_load_installed(
+         error, sizeof(error));
+      if (!host) {
+         /* Retain previously saved bindings; do not create a binding to
+          * a device that has never been enumerated by this host. */
+      } else if (!admin_midi_device_present(host, device)) {
+         g_strlcpy(error,
+            "Selected MIDI port is not connected to this server. "
+            "Refresh the device list.", sizeof(error));
+      } else {
+         sqlite3_stmt *stmt = NULL;
+         if (sqlite3_prepare_v2(configdb,
+             "INSERT INTO server_midi_bindings(alias,device,updated_at)"
+             " VALUES(?1,?2,strftime('%s','now'))"
+             " ON CONFLICT(alias) DO UPDATE SET device=excluded.device,"
+             " updated_at=excluded.updated_at",
+             -1, &stmt, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(stmt, 1, alias, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 2, device, -1, SQLITE_TRANSIENT);
+            ok = sqlite3_step(stmt) == SQLITE_DONE;
+         }
+         sqlite3_finalize(stmt);
+         if (!ok) {
+            g_strlcpy(error,
+               "Unable to save the MIDI controller binding in server storage.",
+               sizeof(error));
+         }
+      }
+      if (host) {
+         rr_midi_host_unload(host);
+      }
+   }
+   if (ok) {
+      db_add_audit_event(masterdb, client->chatname,
+                         "midi.binding.saved", alias);
+      rrserver_admin_send(client, "server-midi", "changed", NULL);
+   } else {
+      dict *reply = dict_new();
+      dict_add(reply, "message", error[0] ? error : "MIDI binding rejected.");
+      rrserver_admin_send(client, "server-midi", "error", reply);
+      dict_free(reply);
+   }
+   dict_free(arg);
+}
+
+static void admin_midi_remove(rrconn_t *client, const char *alias) {
+   sqlite3 *configdb = rr_server_config_db();
+   if (!admin_midi_alias_valid(alias) || !admin_midi_storage_ready(configdb)) {
+      ws_send_error(client, "MIDI binding cannot be removed: invalid name or storage unavailable");
+      return;
+   }
+   sqlite3_stmt *stmt = NULL;
+   bool ok = false;
+   if (sqlite3_prepare_v2(configdb,
+       "DELETE FROM server_midi_bindings WHERE alias=?1",
+       -1, &stmt, NULL) == SQLITE_OK) {
+      sqlite3_bind_text(stmt, 1, alias, -1, SQLITE_TRANSIENT);
+      ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(configdb) > 0;
+   }
+   sqlite3_finalize(stmt);
+   if (ok) {
+      db_add_audit_event(masterdb, client->chatname,
+                         "midi.binding.removed", alias);
+      rrserver_admin_send(client, "server-midi", "changed", NULL);
+   } else {
+      ws_send_error(client,
+         "MIDI binding '%s' was not found or could not be removed", alias);
+   }
+}
+
 static void admin_access_requests(rrconn_t *client, dict *request) {
    const char *action = dict_get(request, "talk.action", "");
    /* Explicit, audited remote request. No arbitrary PID or signal is accepted.
@@ -2615,6 +2804,28 @@ static void admin_access_requests(rrconn_t *client, dict *request) {
          return;
       }
       admin_backend_stage(client, request);
+      return;
+   }
+   if (!strcmp(action, "midi-list") ||
+       !strcmp(action, "midi-bind") ||
+       !strcmp(action, "midi-remove")) {
+      if (!admin_actor_has_priv(client, "admin|owner")) {
+         ws_send_error(client,
+            "MIDI device administration requires server admin or owner privilege");
+      } else if (!strcmp(action, "midi-list")) {
+         admin_midi_list(client);
+      } else if (!admin_actor_has_priv(client, "owner|superadmin")) {
+         ws_send_error(client,
+            "MIDI binding changes require server owner privilege");
+      } else if (admin_graph_lease_conflicts(client)) {
+         ws_send_error(client,
+            "MIDI configuration rejected: another editor holds the server graph lock");
+      } else if (!strcmp(action, "midi-bind")) {
+         admin_midi_bind(client, dict_get(request, "talk.data", ""));
+      } else {
+         admin_midi_remove(client, dict_get(request, "talk.data", ""));
+      }
+      dict_free(request);
       return;
    }
    if (!strcmp(action, "audio-plugin-catalog")) {
@@ -3240,8 +3451,12 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    g_snprintf(flrig_timeout, sizeof(flrig_timeout), "%d", rr_rig_config_get_int(alias, "flrig.timeout-ms", 2000));
    dict_add(item, "flrig_timeout", flrig_timeout);
    char flrig_ptt_max[24];
-   g_snprintf(flrig_ptt_max, sizeof(flrig_ptt_max), "%d", rr_rig_config_get_int(alias, "flrig.ptt-max-ms", 30000));
+   g_snprintf(flrig_ptt_max, sizeof(flrig_ptt_max), "%d", rr_rig_config_get_int(alias, "flrig.ptt-max-ms", 300000));
    dict_add(item, "flrig_ptt_max", flrig_ptt_max);
+   char ptt_watchdog[24];
+   g_snprintf(ptt_watchdog, sizeof(ptt_watchdog), "%d",
+              rr_rig_config_get_int(alias, "ptt.watchdog-ms", 300000));
+   dict_add(item, "ptt_watchdog", ptt_watchdog);
    dict_add(item, "backend_vfos", backend_vfos);
    dict_add(item, "backend_tx_enabled", ((backend_hamlib && rr_rig_config_get_bool(alias, "hamlib.tx-enabled", false)) ||
       (backend_flrig && rr_rig_config_get_bool(alias, "flrig.tx-enabled", false))) ? "true" : "false");
@@ -4259,6 +4474,35 @@ static bool rr_server_audio_frame_batch_row(rr_server_rig_t *radio, void *userda
                           id, (guint64)rx, (guint64)tx);
    return false;
 }
+/* Optional runtime field, ignored by older clients. Keys are base64 so
+ * arbitrary backend names cannot inject separators. '-' means unobserved. */
+static char *rr_server_audio_pcm_batch(bool extended) {
+   rr_ag_pcm_observation_t rows[RR_AUDIO_GRAPH_MAX_NODES];
+   guint count = rr_audio_graph_pcm_account_list(rows, G_N_ELEMENTS(rows));
+   GString *batch = g_string_sized_new(1024);
+   for (guint i = 0; i < count; i++) {
+      const rr_ag_pcm_observation_t *r = &rows[i];
+      char *key = g_base64_encode((const guchar *)r->id, strlen(r->id));
+      g_string_append_printf(batch, "%s:", key);
+      g_free(key);
+      if (r->input_known) g_string_append_printf(batch, "%" G_GUINT64_FORMAT, r->input_frames);
+      else g_string_append_c(batch, '-');
+      g_string_append_c(batch, ',');
+      if (r->output_known) g_string_append_printf(batch, "%" G_GUINT64_FORMAT, r->output_frames);
+      else g_string_append_c(batch, '-');
+      if (extended && r->queue_known) {
+         g_string_append_printf(batch, ",%u,%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ",",
+            r->queued_ms, r->dropped_frames, r->starvation_events);
+         if (r->queue_range_known) {
+            g_string_append_printf(batch, "%u,%u", r->queue_min_ms, r->queue_max_ms);
+         } else {
+            g_string_append(batch, "-,-");
+         }
+      }
+      g_string_append_c(batch, ';');
+   }
+   return g_string_free(batch, FALSE);
+}
 static bool rr_server_audio_frame_batch_send(rrconn_t *client) {
    rr_server_audio_frame_batch_t batch = {.batch = g_string_sized_new(256)};
    if (rig.rigs)
@@ -4267,6 +4511,13 @@ static bool rr_server_audio_frame_batch_send(rrconn_t *client) {
    bool ok = row != NULL;
    if (row) {
       dict_add(row, "frames", batch.batch->str);
+      rrserver_media_host_audio_poll();
+      char *pcm = rr_server_audio_pcm_batch(false);
+      dict_add(row, "pcm_frames", pcm);
+      g_free(pcm);
+      pcm = rr_server_audio_pcm_batch(true);
+      dict_add(row, "pcm_stats_v2", pcm);
+      g_free(pcm);
       char *sdr_frames = rrserver_media_audio_sdr_network_frames_batch();
       if (sdr_frames) dict_add(row, "sdr_frames", sdr_frames);
       ok = rrserver_admin_send(client, "server-audio-routing", "status-media", row);

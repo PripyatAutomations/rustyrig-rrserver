@@ -290,8 +290,9 @@ static void new_rig_default_chain_test(void) {
    assert(doc && parsed);
    rr_audio_route_document_init(doc);
    unsigned page1 = 0, page2 = 0;
-   /* Even a historical document default with live links must never
-    * automatically connect newly created rig blocks. */
+   /* Existing documents never implicitly acquire routes, but new rigs
+    * are explicitly provisioned with visible RX, playback and talkback
+    * cables. The user can disconnect each cable independently. */
    doc->defaults.remote_rx = true;
    doc->defaults.serial_rx = true;
    doc->defaults.tx_playback = true;
@@ -304,9 +305,15 @@ static void new_rig_default_chain_test(void) {
    assert(page1 == 1 && doc->rig_count == 1 && doc->page_count == 1);
    assert(doc->page_block_count == 0); /* Page 1 is the implicit default. */
    assert(doc->rigs[0].state.ptt_control_enabled);
-   assert(!doc->rigs[0].state.capture_to_rx && !doc->rigs[0].state.remote_rx);
-   assert(!doc->rigs[0].state.tx_playback && !doc->rigs[0].state.serial_rx);
-   assert(!doc->rigs[0].state.talkback_to_codec && !doc->rigs[0].state.aux_to_playback);
+   assert(!doc->rigs[0].state.capture_to_rx && doc->rigs[0].state.remote_rx);
+   assert(doc->rigs[0].state.tx_playback && !doc->rigs[0].state.serial_rx);
+   assert(doc->rigs[0].state.talkback_to_codec && !doc->rigs[0].state.aux_to_playback);
+   rr_audio_route_matrix_t provisioned = {0};
+   assert(rr_audio_route_compile_matrix(&doc->rigs[0].state, &provisioned));
+   assert(rr_audio_route_matrix_connected(&provisioned,
+      RR_AUDIO_ROUTE_SOURCE_TRANSPORT, RR_AUDIO_ROUTE_SINK_TRANSPORT));
+   assert(rr_audio_route_matrix_connected(&provisioned,
+      RR_AUDIO_ROUTE_SOURCE_CAPTURE, RR_AUDIO_ROUTE_SINK_TRANSPORT));
    assert(!doc->rigs[0].state.modem_input_enabled);
    /* PTT authorization must not depend on PCM connectivity. */
    assert(doc->rigs[0].state.ptt_control_enabled);
@@ -340,7 +347,10 @@ static void new_rig_default_chain_test(void) {
    assert(rr_audio_route_page_of(parsed, "rig2.backend") == page2);
    rr_audio_graph_t *combined = rr_audio_route_document_pcm_graph(parsed, 48000);
    assert(combined && rr_audio_graph_node_count(combined) == 20);
-   assert(rr_audio_graph_link_count(combined) == 0);
+   /* Two provisioned rigs, each with stereo talkback (2), TX playback
+    * (2) and playback SRC/sink connections (1+2). Their logical PCM
+    * graphs must preserve all fourteen explicitly connected edges. */
+   assert(rr_audio_graph_link_count(combined) == 14);
    rr_audio_graph_free(combined);
    rr_audio_route_modem_t *unwired_modem = rr_audio_route_document_modem(doc, a, "new-decoder", true);
    assert(unwired_modem && !unwired_modem->network && !unwired_modem->playback && !unwired_modem->hq_input);
@@ -370,15 +380,22 @@ static void new_rig_selected_page_test(void) {
    assert(chosen == target && doc->rig_count == 1);
    assert(rr_audio_route_page_of(doc, "rig1.backend") == target);
    assert(rr_audio_route_page_of(doc, "rig1.mix.rx.hq") == target);
+   /* New rigs visibly return TX PCM to the RX encoder by default.
+    * Disabling the single saved cable is still an explicit choice. */
+   assert(doc->rigs[0].state.talkback_to_codec);
    assert(rr_audio_route_document_provision_rig_on_page(doc, b, "rig2", 1, &chosen));
    assert(chosen == 1 && rr_audio_route_page_of(doc, "rig2.backend") == 1);
    assert(rr_audio_route_page_of(doc, "rig1.backend") == target);
+   assert(doc->rigs[1].state.talkback_to_codec);
+   doc->rigs[0].state.talkback_to_codec = false; /* deliberate opt-out */
    char *snapshot = rr_audio_route_document_format(doc);
    assert(snapshot);
    rr_audio_route_document_t *loaded = g_new0(rr_audio_route_document_t, 1);
    assert(loaded && rr_audio_route_document_parse(snapshot, loaded, NULL, 0));
    assert(rr_audio_route_page_of(loaded, "rig1.backend") == target);
    assert(rr_audio_route_page_of(loaded, "rig2.backend") == 1);
+   assert(!loaded->rigs[0].state.talkback_to_codec);
+   assert(loaded->rigs[1].state.talkback_to_codec);
    g_free(snapshot);
    g_free(loaded);
    g_free(doc);
@@ -520,7 +537,8 @@ static void live_per_rig_routes(void) {
    assert(!rr_audio_route_document_sdr_edge(sdr_restored, "sdr0.slice1", 2));
    g_free(sdr_restored);
    g_free(sdr_snapshot);
-   /* Pre-release schemas are rejected; no layout migration survives. */
+   /* Version 6 has an explicit migration to 7. Earlier layouts remain
+    * unsupported and must be rejected without mutating the live document. */
    char schema_error[256] = {0};
    rr_audio_route_document_t *defaults = g_new0(rr_audio_route_document_t, 1);
    assert(rr_audio_route_document_parse(rrserver_audio_routing_default(), defaults, schema_error, sizeof(schema_error)));
@@ -529,8 +547,13 @@ static void live_per_rig_routes(void) {
    char *version = strstr(prior, "version=7");
    assert(version);
    memcpy(version + 8, "6", 1);
+   assert(rr_audio_route_document_parse(prior, defaults, schema_error, sizeof(schema_error)));
+   char *migrated = rr_audio_route_document_format(defaults);
+   assert(migrated && strstr(migrated, "version=7"));
+   g_free(migrated);
+   memcpy(version + 8, "5", 1);
    assert(!rr_audio_route_document_parse(prior, defaults, schema_error, sizeof(schema_error)));
-   assert(strstr(schema_error, "version 6"));
+   assert(strstr(schema_error, "version 5"));
    g_free(prior);
    g_free(defaults);
    rr_audio_route_rig_t *rig = rr_audio_route_document_ensure(doc, first);
@@ -842,9 +865,9 @@ static void live_per_rig_routes(void) {
    assert(rr_audio_route_matrix_connected(&playback_routes, RR_AUDIO_ROUTE_SOURCE_AUX_PCM, RR_AUDIO_ROUTE_SINK_PLAYBACK));
    assert(rrserver_audio_routing_plan_modem(first, "other-worker", &playback_routes));
    actual = rrserver_audio_routing_current_rig(second);
-   /* This rig has no microphone cable: inherited capture defaults are
-    * not allowed to open an implicit audio path. */
-   assert(!actual.capture_to_rx && actual.remote_rx && actual.tx_playback);
+   /* A rig with no committed routes must remain disconnected. Neither
+    * hardware nor network RX/TX legs may be inherited implicitly. */
+   assert(!actual.capture_to_rx && !actual.remote_rx && !actual.tx_playback);
    assert(!actual.playback_to_device);
    assert(!actual.aux_to_playback);
    char *snapshot = rrserver_audio_routing_snapshot();
@@ -1055,11 +1078,14 @@ static void rig_delete_graph_test(void) {
              sizeof(doc->trunks[trunk].channel[1].source));
    doc->trunks[trunk].channel[1].source_pin = 1;
    assert(rr_audio_route_document_remove_rig(doc, a, "rig0"));
-   assert(doc->trunk_count == 1 && doc->trunks[trunk].circuits == 2);
+   /* Deleted rigs must leave no ghost circuit; the surviving circuit
+    * is compacted into the first slot without changing its pin identity. */
+   assert(doc->trunk_count == 1 && doc->trunks[trunk].circuits == 1);
    assert(doc->trunks[trunk].channel[0].type == 3);
    assert(doc->trunks[trunk].channel[0].direction == 1);
-   assert(!doc->trunks[trunk].channel[0].source[0]);
-   assert(!strcmp(doc->trunks[trunk].channel[1].source, "rig1.src.rx"));
+   assert(!strcmp(doc->trunks[trunk].channel[0].source, "rig1.src.rx"));
+   assert(doc->trunks[trunk].channel[0].source_pin == 1);
+   assert(!doc->trunks[trunk].channel[1].source[0]);
    assert(doc->rig_count == 1 && !strcmp(doc->rigs[0].uuid, b));
    assert(!doc->rigs[0].frequency_source_rig[0]);
    assert(doc->capture_count == 1 && doc->capture_edge_count == 1);
@@ -1184,8 +1210,8 @@ int main(void) {
     * disconnected: a worker's output must never implicitly bypass a PTT
     * gate or feed itself. The graph supports normal tee/fan-out. */
    unsigned initial_links = rr_audio_graph_link_count(fabric);
-   assert(rr_audio_graph_add_link(fabric, "aux.pcm.out", "transport.pcm.in", RR_AG_NORMAL));
-   assert(rr_audio_graph_add_link(fabric, "aux.pcm.out", "playback.mix.lq", RR_AG_NORMAL));
+   assert(rr_audio_graph_add_channel_link(fabric, "aux.pcm.out", "transport.pcm.in", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
+   assert(rr_audio_graph_add_channel_link(fabric, "aux.pcm.out", "playback.mix.lq", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
    assert(rr_audio_graph_link_count(fabric) == initial_links + 2);
    assert(!rr_audio_graph_add_link(fabric, "playback.mix.lq", "aux.pcm.out", RR_AG_NORMAL));
    rr_audio_graph_free(fabric);

@@ -24,6 +24,7 @@
 #include <rrserver/globalstate.h>
 #include <rrserver/rig.registry.h>
 #include <rrserver/rig.rooms.h>
+#include <rrserver/backend.h>
 #include <rrserver/database.h>
 #include <rrserver/discovery.h>
 extern struct GlobalState rig;
@@ -602,22 +603,6 @@ void rr_relay_media_catalog(const char *event, const void *data, size_t length, 
    }
 }
 
-/* Forward producer state through the same signed session reply path as
- * subscriptions. Never broadcast it to an unrelated room or subscriber. */
-void rr_relay_media_pause(const char *event, const void *data, size_t length,
-                          rrconn_t *client, void *user) {
-   (void)event;
-   (void)client;
-   (void)user;
-   if (length != sizeof(rrserver_media_pause_event_t)) {
-      return;
-   }
-   const rrserver_media_pause_event_t *state = data;
-   for (struct remote_session *r = rr_relay_remotes; r; r = r->next) {
-      rrserver_media_send_rx_pause(&r->client, state->channel, state->paused);
-   }
-}
-
 /* Report whether relay subscriptions require a local media channel. */
 void rr_relay_media_demand(const char *event, const void *data, size_t length, rrconn_t *client, void *user) {
    if (length != sizeof(rr_media_demand_t)) {
@@ -693,6 +678,15 @@ bool rr_relay_proxy_tx_subscribed(struct remote_session *r, const char *room) {
    return false;
 }
 
+/* Room-owned watchdog duration. The backend block's flrig.ptt-max-ms
+ * governs flrig rigs, with a five-minute default; other backends use
+ * ptt.watchdog-ms. Never infer a live TX grant from this timeout. */
+uint64_t rr_relay_proxy_tx_timeout_us(const char *room) {
+   rr_server_rig_t *radio = room ? rrserver_rig_for_room(room) : NULL;
+   rr_backend_t *backend = radio ? rr_server_rig_backend(radio) : NULL;
+   return (uint64_t)rr_backend_ptt_watchdog_ms(backend) * 1000;
+}
+
 /* Check accepted-audio liveness and remaining proxy TX authority. */
 bool rrserver_relay_proxy_tx_active(rrconn_t *client, const char *room, uint64_t at) {
    struct remote_session *r = rr_relay_remote_for(client);
@@ -703,7 +697,7 @@ bool rrserver_relay_proxy_tx_active(rrconn_t *client, const char *room, uint64_t
    }
    uint64_t heard = r->proxy_frame > r->proxy_started ? r->proxy_frame : r->proxy_started;
 
-   return heard && at >= heard && at - heard < UINT64_C(3000000);
+   return heard && at >= heard && at - heard < rr_relay_proxy_tx_timeout_us(room);
 }
 
 /* Only frames accepted by the authoritative codec, room, permission and PTT checks keep proxy TX live. Neither control traffic nor incomplete fragments count.

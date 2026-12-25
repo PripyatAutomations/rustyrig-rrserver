@@ -104,6 +104,8 @@ extern const char *rr_backend_config_get(const rr_backend_t *backend, const char
 extern char *rr_backend_config_get_exp(const rr_backend_t *backend, const char *key);
 extern int rr_backend_config_get_int(const rr_backend_t *backend, const char *key, int default_value);
 extern bool rr_backend_config_get_bool(const rr_backend_t *backend, const char *key, bool default_value);
+/* Single per-rig TX duration, shared by TOT, relay and backend watchdogs. */
+extern unsigned rr_backend_ptt_watchdog_ms(const rr_backend_t *backend);
 extern void rr_backend_register_builtin_types(void);
 extern void rr_backend_yaesu_register(void);
 extern void rr_backend_flrig_register(void);

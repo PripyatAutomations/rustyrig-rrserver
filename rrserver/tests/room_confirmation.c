@@ -12,6 +12,28 @@ static int errors, notices;
 static char browser_action[32], browser_token[32];
 /* Isolated server session boundary. Room deletion stays on the real
  * events.rooms + SQLite path; no network peers are attached. */
+#include <rrserver/relay.internal.h>
+#include <rrserver/link.h>
+/* This is a local room fixture; remote identities must never acquire
+ * rights via a mock relay or resource grant. */
+struct remote_session *rr_relay_remote_for(rrconn_t *client) {
+   (void)client;
+   return NULL;
+}
+const char *rrserver_relay_client_server(const rrconn_t *client) {
+   (void)client;
+   return "testsite";
+}
+const char *rrserver_links_node(void) {
+   return "00000000-0000-4000-8000-000000000001";
+}
+rr_resource_access_t db_resource_access_named(sqlite3 *db, const char *subject_user,
+   const char *subject_host, const char *resource_kind, const char *resource_uuid,
+   const char *privilege, time_t now, const char *symbolic_name) {
+   (void)db; (void)subject_user; (void)subject_host; (void)resource_kind;
+   (void)resource_uuid; (void)privilege; (void)now; (void)symbolic_name;
+   return RR_RESOURCE_DENY;
+}
 http_user_t http_users[HTTP_MAX_USERS];
 rrconn_t *http_client_list;
 const char *ws_site_room(void) {

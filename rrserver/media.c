@@ -30,6 +30,26 @@
 #include "audio.routing.h"
 #include "ic.worker-id.h"
 #include <librustyrig/audio.engine.h>
+#include <librustyrig/audio.graph.h>
+/* UUID plus the same public block suffix used by Remote Routing. */
+static void server_pcm_account_rig(const char *uuid, const char *suffix, bool output, size_t frames) {
+   if (!uuid || !suffix) {
+      return;
+   }
+   char key[64];
+   if (g_snprintf(key, sizeof(key), "%s.%s", uuid, suffix) < (int)sizeof(key)) {
+      rr_audio_graph_pcm_account(key, output, frames);
+   }
+}
+static void server_pcm_account_named(const char *name, const char *suffix, bool output, size_t frames) {
+   if (!name || !suffix) {
+      return;
+   }
+   char key[64];
+   if (g_snprintf(key, sizeof(key), "%s%s", name, suffix) < (int)sizeof(key)) {
+      rr_audio_graph_pcm_account(key, output, frames);
+   }
+}
 #include <librustyrig/audio.pulse-profiles.h>
 #include <libfwdspmgr/pipeline.recipe.h>
 #include <libfwdspmgr/compound.recipe.h>
@@ -193,8 +213,9 @@ static server_ic_pcm_route_t server_ic_routes[RR_AUDIO_ROUTE_MAX_IC_LINKS];
 static unsigned server_ic_route_count;
 static GMutex server_ic_route_lock;
 static volatile gint server_ic_queued; /* Bound main-context PCM input queue. */
-static void server_codec_tx_pcm(rr_server_rig_t *radio, const void *pcm,
-                                size_t bytes, bool talkback);
+static void server_rx_channel_pcm(rr_server_rig_t *radio, const void *pcm,
+                                  size_t bytes, unsigned rate,
+                                  unsigned channels, bool decoded_tx);
 static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
                                  size_t len, bool talkback,
                                  unsigned rate, unsigned channels);
@@ -252,6 +273,8 @@ static gboolean server_ic_feed_idle(gpointer data) {
                 work->worker,(int)ready,work->bytes);
             last_rejected_us=at;
          }
+      } else {
+         server_pcm_account_named("proc.", work->worker, false, work->bytes / sizeof(int16_t));
       }
    }
    g_atomic_int_add(&server_ic_queued,-1);
@@ -316,6 +339,7 @@ static void server_ic_output_forward(const char *name,const void *pcm,
       server_pcm_output_end();
       return;
    }
+   rr_audio_graph_pcm_account(source, TRUE, bytes / sizeof(int16_t));
    server_ic_pcm_route_t targets[RR_AUDIO_ROUTE_MAX_IC_LINKS];
    unsigned count=0;
    g_mutex_lock(&server_ic_route_lock);
@@ -336,7 +360,9 @@ static void server_ic_output_forward(const char *name,const void *pcm,
                media_feed_rx_format(radio,pcm,bytes,false,targets[i].rate,1);
          }
       } else {
-         if(!fwdsp_processor_write(targets[i].target,pcm,bytes)) {
+         if(fwdsp_processor_write(targets[i].target,pcm,bytes)) {
+            server_pcm_account_named("proc.", targets[i].target, false, bytes / sizeof(int16_t));
+         } else {
             static gint64 last_ic_write_warn_us;
             const gint64 now_us=g_get_monotonic_time();
             if(!last_ic_write_warn_us ||
@@ -601,53 +627,18 @@ static bool media_rx_has_talker(rr_server_rig_t *radio, const struct rr_mediacha
    return radio && rig.ptt_rig == radio && talker && (channel->vfo == RR_BINFRAME_VFO_NA || talker->ptt_vfo == 'A' + channel->vfo);
 }
 
-/* Apply the same producer selection as media_feed_rx_format. Physical
- * RX is deliberately gated during this rig/VFO's talker interval. A
- * graph-selected talkback path is still expected to deliver PCM; do not
- * suppress diagnostics for that path if it fails. */
-void rrserver_media_rx_pause_reconcile(void) {
-   if (!rig.rigs) {
-      return;
-   }
-   for (unsigned i = 0; i < MAX_MEDIA_CHANNELS; i++) {
-      struct rr_mediachan *channel = &media_channels[i];
-      if (!channel->uuid[0] || channel->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
-          channel->direction != RR_BINFRAME_DIR_RX || !channel->codec[0] ||
-          !channel->rig_uuid[0] || channel->rig == RR_BINFRAME_RIG_NA ||
-          channel->codec[3] == 'T' || channel->codec[3] == 'P') {
-         continue;
-      }
-      rr_server_rig_t *radio = rr_rig_registry_find_uuid(rig.rigs, channel->rig_uuid);
-      if (!radio || !rr_server_rig_backend(radio) ||
-          !strcmp(rr_server_rig_backend(radio)->type->name, "bridge")) {
-         continue;
-      }
-      bool paused = media_rx_has_talker(radio, channel);
-      if (paused) {
-         rr_audio_route_matrix_t plan;
-         /* Unknown graph state is not evidence of intentional silence. */
-         if (!rrserver_audio_routing_plan_rig(channel->rig_uuid, &plan)) {
-            paused = false;
-         } else {
-            rr_audio_codec_format_t format = {0};
-            const bool known = rr_audio_codec_format(channel->codec, &format);
-            const bool talkback_pcm = !known ||
-               (format.pcm_rate_hz == 16000 && format.pcm_channels == 1);
-            if (talkback_pcm &&
-                rr_audio_route_matrix_connected(&plan, RR_AUDIO_ROUTE_SOURCE_TRANSPORT,
-                                                  RR_AUDIO_ROUTE_SINK_TRANSPORT)) {
-               paused = false;
-            }
-         }
-      }
-      rrserver_media_set_rx_paused(channel, paused);
-   }
-}
-
 static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
                                  size_t len, bool talkback,
                                  unsigned rate, unsigned channels) {
-   uint8_t index = rr_rig_registry_media_index(rig.rigs, radio);
+   const uint8_t index = rr_rig_registry_media_index(rig.rigs, radio);
+   /* One PTT snapshot selects exactly one source for the existing RX
+    * channel. We never create another talkback subscription or pause the
+    * receiver's decoders. */
+   rrconn_t *talker = whos_talking();
+   const bool keyed = talker && rig.ptt_rig == radio;
+   const unsigned tx_vfo = keyed && talker->ptt_vfo >= 'A' &&
+      talker->ptt_vfo <= 'Z' ? (unsigned)(talker->ptt_vfo - 'A') :
+      RR_BINFRAME_VFO_NA;
 
    for (int i = 0; i < MAX_MEDIA_CHANNELS; i++) {
       struct rr_mediachan *channel = &media_channels[i];
@@ -666,8 +657,11 @@ static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
          continue;
       }
 
-      /* Keep capture draining; graph-owned network sink selects its own PCM. */
-      if (media_rx_has_talker(radio, channel) != talkback) {
+      /* A keyed half-duplex rig produces no physical RX audio, even
+       * on its other VFO. Talkback uses the same channel UUID, encoder,
+       * subscription and decoder/recorder fanout as ordinary radio RX. */
+      if (!rrserver_media_halfduplex_rx_select(
+             keyed, tx_vfo, channel->vfo, talkback)) {
          continue;
       }
 
@@ -734,18 +728,28 @@ static void media_feed_rx_format(rr_server_rig_t *radio, const void *samples,
    }
 }
 
-/* Runtime adapter for the rig's tx.codec block. Existing fwdsp
- * subscriber fan-out remains the single encoder implementation. */
-static void server_codec_tx_pcm(rr_server_rig_t *radio, const void *pcm, size_t bytes, bool talkback) {
-   if (!radio || !pcm || !bytes || (bytes & 1u)) {
+/* Every RF RX and decoded talker buffer targets this same RX-channel
+ * encoder, subject to the committed graph cable and PTT source selector.
+ * Preserve the producer's native PCM contract; mismatched RX codecs are
+ * not silently resampled or converted. */
+static void server_rx_channel_pcm(rr_server_rig_t *radio, const void *pcm,
+                                  size_t bytes, unsigned rate,
+                                  unsigned channels, bool decoded_tx) {
+   if (!radio || !pcm || !bytes || !channels ||
+       bytes % (sizeof(int16_t) * channels)) {
       return;
    }
    char id[128];
    rr_audio_route_port_descriptor_t port;
    if (!rr_audio_route_transport_id(rr_server_rig_id(radio), id, sizeof(id)) ||
-       !rr_audio_route_transport_port_format_at(id, false, 16000, 1, 0, &port) ||
-       port.output || port.rate_hz != 16000) return;
-   media_feed_rx_format(radio, pcm, bytes, talkback, 16000, 1);
+       !rr_audio_route_transport_port_format_at(
+          id, false, rate, channels, 0, &port) ||
+       port.output || port.rate_hz != rate) {
+      return;
+   }
+   server_pcm_account_rig(rr_server_rig_id(radio), "transport.rx", false,
+                          bytes / (sizeof(int16_t) * channels));
+   media_feed_rx_format(radio, pcm, bytes, decoded_tx, rate, channels);
 }
 
 /* Same headless 16 kHz PCM mixer used in rrclient. Each rig has its own
@@ -785,7 +789,7 @@ typedef struct {
    const char *reported_rejection;
 } rr_graph_capture_lane_t;
 typedef struct {
-   char name[256];
+   char name[256], pcm_key[64];
    unsigned rate, channels;
    GPtrArray *lanes; /* rr_graph_capture_lane_t */
    rr_audio_host_endpoint_t *native;
@@ -935,6 +939,7 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
    /* Diagnostic counters distinguish rendered/nonzero source PCM from
     * actual mixer admission, without dumping PCM or adding hidden edges. */
    capture->pcm_buffers++;
+   rr_audio_graph_pcm_account(capture->pcm_key, TRUE, frames);
    gboolean nonzero = FALSE;
    for (size_t i = 0; i < frames * capture->channels; i++)
       if (pcm[i]) {
@@ -972,6 +977,8 @@ static void graph_capture_pcm(const int16_t *pcm, size_t frames, void *userdata)
       if (rr_audio_engine_push_pcm(host->rx_hq, lane->stream_id, mono, frames)) {
          capture->admitted_frames += frames;
          lane->accepted_frames += frames;
+         /* Mixer input totals count accepted frames per explicitly wired lane. */
+
       } else {
          capture->rejected_frames += frames;
          lane->rejected_frames += frames;
@@ -1220,6 +1227,7 @@ static bool graph_capture_start(void) {
       }
       rr_graph_capture_t *card = g_new0(rr_graph_capture_t, 1);
       g_strlcpy(card->name, node->name, sizeof(card->name));
+      rr_audio_graph_pcm_device_key(card->name, card->pcm_key);
       card->rate = node->sample_rate_hz;
       card->channels = node->channels;
       rr_testgen_kind_t generator_kind;
@@ -1338,7 +1346,52 @@ static void graph_capture_poll_locked(void) {
    }
 }
 /* Compatibility entry point: the dedicated worker owns all draining. */
+/* Only report the actual queue belonging to each named execution boundary.
+ * Inactive or multi-input stages without a unique observation remain unknown. */
+static void server_pcm_queue(const char *uuid, const char *suffix,
+                             rr_audio_engine_t *engine, const char *stream) {
+   rr_audio_stream_status_t st = {0};
+   if (!engine || !rr_audio_engine_stream_status(engine, stream, &st) ||
+       st.route == 'M') {
+      return;
+   }
+   char id[64];
+   if (g_snprintf(id, sizeof(id), "%s.%s", uuid, suffix) >= (int)sizeof(id)) return;
+   rr_audio_graph_pcm_queue_account(id, st.mixer_rate_hz, st.queued_frames,
+      st.queue_range_valid, st.queue_min_frames, st.queue_max_frames,
+      st.dropped_frames, st.starvation_events);
+}
+static void server_pcm_mixer(const char *uuid, const char *suffix, rr_audio_engine_t *engine) {
+   rr_audio_mixer_observation_t st = {0};
+   char id[64];
+   if (!rr_audio_engine_mixer_observation(engine, &st) ||
+       g_snprintf(id, sizeof(id), "%s.%s", uuid, suffix) >= (int)sizeof(id)) return;
+   rr_audio_graph_pcm_account_set(id, st.input_frames, st.output_frames);
+   if (st.queue_known) {
+      rr_audio_graph_pcm_queue_account(id, st.rate_hz, st.queued_frames,
+         st.queue_range_valid, st.queue_min_frames, st.queue_max_frames,
+         st.dropped_frames, st.starvation_events);
+   }
+}
 void rrserver_media_host_audio_poll(void) {
+   g_mutex_lock(&server_audio_lock);
+   if (server_audio_hosts) {
+      GHashTableIter iter;
+      gpointer value;
+      g_hash_table_iter_init(&iter, server_audio_hosts);
+      while (g_hash_table_iter_next(&iter, NULL, &value)) {
+         rr_server_audio_host_t *host = value;
+         if (!host->execution_bound) continue;
+         const char *id = rr_server_rig_id(host->radio);
+         server_pcm_mixer(id, "mix.rx.hq", host->rx_hq);
+         server_pcm_mixer(id, "mix.rx.lq", host->engine);
+         server_pcm_mixer(id, "mix.tx.hq", host->tx_hq);
+         server_pcm_queue(id, "resample.rx.lq", host->engine, "rig.rx.hq");
+         server_pcm_queue(id, "gain.codec", host->transport_mix, "capture.16");
+         server_pcm_queue(id, "gain.modem", host->aux_mix, "capture.16");
+      }
+   }
+   g_mutex_unlock(&server_audio_lock);
 }
 
 typedef struct {
@@ -1355,6 +1408,7 @@ typedef struct {
     rr_audio_host_endpoint_t *native;
    char worker[80];
    char device[256]; /* Exact graph-owned physical endpoint identity. */
+   char pcm_key[64];
    rr_graph_sink_lane_t *lanes;
    bool observed_ready;
 } rr_graph_sink_t;
@@ -1434,7 +1488,10 @@ static gpointer graph_sink_clock(gpointer data) {
       ready_lane_periods += ready_lanes;
       if (nonzero_output) audible_periods++;
       if (device_ready) device_ready_periods++;
-      if (submitted) submitted_periods++;
+      if (submitted) {
+         submitted_periods++;
+         rr_audio_graph_pcm_account(sink->pcm_key, FALSE, sink->frames);
+      }
       /* The TX mixer queue is not the physical soundcard. Report the
        * final sink stage so a silent transmitter can be diagnosed as
        * no incoming PCM, all-zero output, unopened hardware or queueing. */
@@ -1688,6 +1745,7 @@ static bool graph_sinks_start(void) {
       }
       rr_graph_sink_t *sink = g_new0(rr_graph_sink_t, 1);
       g_strlcpy(sink->device, node->name, sizeof(sink->device));
+      rr_audio_graph_pcm_device_key(sink->device, sink->pcm_key);
       sink->rate = node->sample_rate_hz;
       sink->channels = node->channels;
       sink->frames = sink->rate / 50u;
@@ -1827,19 +1885,33 @@ static unsigned server_audio_rate(rr_server_rig_t *radio) {
  * the one physical sound-card worker; there is no second device opener. */
 static void server_audio_feed_hq_codec(rr_server_audio_host_t *host,
                                       const int16_t *stereo, size_t frames) {
-   if (!host || !host->radio || !stereo || host->hq_rate != 48000 ||
-       frames != 960 || !host->execution_bound ||
-       !host->execution_route.capture_to_rx) return;
-   const unsigned mask = (unsigned)g_atomic_int_get(&host->graph_capture_mask);
-   if (!(mask & RR_AG_CHANNEL_STEREO)) return;
-   if (mask == RR_AG_CHANNEL_STEREO)
-      media_feed_rx_format(host->radio, stereo, frames * 2 * sizeof(int16_t),
-                           false, 48000, 2);
+   if (!host || !host->radio || !stereo || !host->execution_bound ||
+       (host->hq_rate != 44100 && host->hq_rate != 48000) ||
+       frames != host->hq_rate / 50u ||
+       !host->execution_route.capture_to_rx ||
+       !rr_audio_route_matrix_connected(
+          &host->execution_matrix, RR_AUDIO_ROUTE_SOURCE_CAPTURE,
+          RR_AUDIO_ROUTE_SINK_TRANSPORT)) {
+      return;
+   }
+   const unsigned mask =
+      (unsigned)g_atomic_int_get(&host->graph_capture_mask);
+   if (!(mask & RR_AG_CHANNEL_STEREO)) {
+      return;
+   }
+   /* Native 44.1/48 kHz PCM is an ordinary source on the one RX
+    * transport. No hardcoded clock, hidden conversion or second stream. */
+   if (mask == RR_AG_CHANNEL_STEREO) {
+      server_rx_channel_pcm(host->radio, stereo,
+         frames * 2 * sizeof(int16_t), host->hq_rate, 2, false);
+   }
    int16_t mono[960];
    const unsigned lane = mask == RR_AG_CHANNEL_RIGHT ?
       RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
-   if (rr_pcm_pack_transport_s16(mono, stereo, frames, lane))
-      media_feed_rx_format(host->radio, mono, sizeof(mono), false, 48000, 1);
+   if (rr_pcm_pack_transport_s16(mono, stereo, frames, lane)) {
+      server_rx_channel_pcm(host->radio, mono,
+         frames * sizeof(int16_t), host->hq_rate, 1, false);
+   }
 }
 /* Network encoders consume one explicitly selected mono lane. The
  * mixer uses interleaved L/R storage internally; codec transport must not
@@ -1852,11 +1924,12 @@ static void server_audio_transport_output_epoch(const int16_t *stereo, size_t fr
    int16_t mono[320];
    if (!rr_pcm_pack_transport_s16(mono, stereo, frames, RR_AG_CHANNEL_LEFT))
       return;
+   server_pcm_account_rig(rr_server_rig_id(host->radio), "gain.codec", true, frames);
    /* This is the existing fwdsp subscriber-aware encoder entry point.
     * A source mixed here never keys TX or owns PTT. */
    rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(host->radio), RR_AUDIO_TONE_NETWORK_16,
       16000, mono, frames, 1, g_get_monotonic_time());
-   server_codec_tx_pcm(host->radio, mono, sizeof(mono), false);
+   server_rx_channel_pcm(host->radio, mono, sizeof(mono), 16000, 1, false);
 }
 /* A worker observes exactly one routing revision per output buffer. */
 static void server_audio_transport_output(const int16_t *stereo, size_t frames, void *userdata) {
@@ -1880,6 +1953,8 @@ static void server_audio_aux_output_epoch(const int16_t *stereo, size_t frames, 
       return;
    rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(host->radio), RR_AUDIO_TONE_AUX_16,
       16000, mono, frames, 1, g_get_monotonic_time());
+   server_pcm_account_rig(rr_server_rig_id(host->radio), "gain.modem", true, frames);
+   server_pcm_account_rig(rr_server_rig_id(host->radio), "modem.audio", false, frames);
    rrserver_serial_rx_pcm(host->radio, mono, sizeof(mono));
 }
 /* A worker observes exactly one routing revision per output buffer. */
@@ -1943,10 +2018,14 @@ static void server_audio_render_epoch(const int16_t *stereo, size_t frames, void
     * The auxiliary PCM consumer has a proper mix input; the virtual
     * modem worker is just one backend adapter for that typed endpoint. */
    if (to_transport && host->transport_mix) {
-      rr_audio_engine_push(host->transport_mix, "capture.16", remote, frames);
+      if (rr_audio_engine_push(host->transport_mix, "capture.16", remote, frames)) {
+         server_pcm_account_rig(rr_server_rig_id(host->radio), "gain.codec", false, frames);
+      }
    }
    if (to_serial && host->aux_mix) {
-      rr_audio_engine_push(host->aux_mix, "capture.16", serial, frames);
+      if (rr_audio_engine_push(host->aux_mix, "capture.16", serial, frames)) {
+         server_pcm_account_rig(rr_server_rig_id(host->radio), "gain.modem", false, frames);
+      }
    }
 }
 /* A worker observes exactly one routing revision per output buffer. */
@@ -1964,6 +2043,7 @@ static void server_audio_rx_hq_output_epoch(const int16_t *stereo, size_t frames
       return;
    }
    if (!host->execution_bound || !host->execution_route.capture_to_rx) return;
+
    /* Narrowband codec and serial RX are mono consumers. Select one
     * explicitly routed physical lane at native clock before the single
     * 16 kHz SRC. Never fold down stereo by averaging independent signals.
@@ -1986,7 +2066,9 @@ static void server_audio_rx_hq_output_epoch(const int16_t *stereo, size_t frames
          host->hq_rate, mono, frames, 1, g_get_monotonic_time());
    }
    server_ic_rx_pcm(rr_server_rig_id(host->radio),mono,frames,host->hq_rate);
-   rr_audio_engine_push_pcm(host->engine, "rig.rx.hq", mono, frames);
+   if (rr_audio_engine_push_pcm(host->engine, "rig.rx.hq", mono, frames)) {
+      server_pcm_account_rig(rr_server_rig_id(host->radio), "resample.rx.lq", false, frames);
+   }
    /* High-rate modem inputs (APRS9600 or multimon-ng) consume genuine
     * hardware-rate samples before the 16k decimator, never invented HQ. */
    const rrserver_audio_route_t modem_route = host->execution_route;
@@ -2017,6 +2099,7 @@ static void server_audio_tx_hq_output_epoch(const int16_t *stereo, size_t frames
       host->hq_rate, stereo, frames, 2, g_get_monotonic_time());
    if (!host->execution_bound || !host->execution_route.playback_to_device)
       return;
+
    graph_sinks_submit(rr_server_rig_id(host->radio), host->hq_rate, stereo, frames);
 }
 /* A worker observes exactly one routing revision per output buffer. */
@@ -2254,6 +2337,7 @@ void rrserver_media_audio_script_source(const char *id, const char *rig_alias, c
    if (whos_talking() && rig.ptt_rig == radio) {
       return;
    }
+   rr_audio_graph_pcm_account(id, TRUE, frames);
    const rr_pcm_stream_format_t format = {rate, 1, RR_PCM_S16LE};
    g_mutex_lock(&server_audio_lock);
    rr_server_audio_host_t *host = server_audio_host_get_locked(radio);
@@ -2467,6 +2551,8 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
       server_talker_graph_drop(radio,channel,"decoded PCM length or channel count does not match codec");
       return;
    }
+   const size_t pcm_frames = len / (sizeof(int16_t) * pcm_format.pcm_channels);
+   server_pcm_account_rig(rr_server_rig_id(radio), "transport.tx", true, pcm_frames);
    size_t slot = channel - media_channels;
    const time_t now = time(NULL);
    if (strcmp(rig_tx_report_uuid[slot], channel->uuid)) {
@@ -2540,7 +2626,12 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
       }
       g_mutex_unlock(&server_audio_lock);
    }
-   if (sent) rig_tx_pcm_mixer_buffers[slot]++;
+   if (sent) {
+      rig_tx_pcm_mixer_buffers[slot]++;
+      if (!hq_codec) {
+         server_pcm_account_rig(rr_server_rig_id(radio), "resample.tx.hq", false, pcm_frames);
+      }
+   }
    if (report) {
       rig_tx_pcm_seen[slot] = now;
       const guint64 active = rig_tx_pcm_nonzero_buffers[slot];
@@ -2606,10 +2697,14 @@ static void server_codec_rx_pcm(rr_server_rig_t *radio, struct rr_mediachan *cha
        * mixer may deliver the transport's PCM to serial/modem consumers. */
       (void)mixed;
    }
-   /* A single transport block exposes the same encoder/decoder workers.
-    * The existing subscribed/recorded channel fan-out is authoritative. */
-   if (codec && !hq_codec) {
-      server_codec_tx_pcm(radio, samples, len, true);
+   /* Feed the existing RX channel from decoded TX while keyed, including
+    * configured HQ formats. No second talkback stream or subscription:
+    * only a rate/channel-compatible RX codec can accept these samples.
+    * Other explicit PCM sinks (modem, recorder, waterfall) remain wired. */
+   if (codec) {
+      server_rx_channel_pcm(radio, samples, len,
+                            pcm_format.pcm_rate_hz,
+                            pcm_format.pcm_channels, true);
    }
 }
 
@@ -2930,7 +3025,6 @@ static void media_record_channel(struct rr_mediachan *channel, rrconn_t *talker,
 // after a client disconnects, so the periodic server tick also stops an RX
 // recorder that no longer has a listener and starts one when a client returns.
 void rrserver_media_recording_tick(void) {
-   rrserver_media_rx_pause_reconcile();
    bool clients = http_count_clients() > 0;
 
    for (int i = 0; i < MAX_MEDIA_CHANNELS; i++) {
@@ -3156,6 +3250,7 @@ static void sdr_media_output(const int16_t *stereo, size_t frames, void *userdat
        !rrserver_audio_routing_sdr_edge(slot->name, 2)) {
       return;
    }
+   server_pcm_account_named(slot->name, ".mix.rx.lq", true, frames);
    struct rr_mediachan *channel = media_chan_find_uuid(slot->uuid);
    if (!channel || channel->subsystem != RR_BINFRAME_SUBSYS_AUDIO || channel->direction != RR_BINFRAME_DIR_RX || !channel->codec[0] ||
        !ws_media_channel_has_subscribers(channel)) {
@@ -3176,6 +3271,7 @@ static void sdr_media_output(const int16_t *stereo, size_t frames, void *userdat
        * cannot feed another slice's PCM transport or rig mixer. */
       return;
    }
+   server_pcm_account_named(slot->name, ".codec.rx.lq", false, frames);
 }
 bool rrserver_media_sdr_room(const char *slice_name, char *room, size_t capacity) {
    if (!slice_name || !*slice_name || !room || capacity < 14) {
@@ -3292,7 +3388,13 @@ bool rrserver_media_sdr_push(const char *slice_name, const void *pcm, size_t byt
          if (!rrserver_audio_routing_sdr_edge(slice_name, 0)) {
             return true;
          }
-         return rr_audio_engine_push(slot->mix, "rx.pcm", pcm, bytes / sizeof(int16_t));
+         const size_t frames = bytes / sizeof(int16_t);
+         rr_audio_graph_pcm_account(slice_name, TRUE, frames);
+         const bool accepted = rr_audio_engine_push(slot->mix, "rx.pcm", pcm, frames);
+         if (accepted) {
+            server_pcm_account_named(slice_name, ".mix.rx.lq", false, frames);
+         }
+         return accepted;
       }
    }
    return false;
