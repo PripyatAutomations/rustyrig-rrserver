@@ -146,7 +146,9 @@ enabled=false
                     owner = WebSocket(port, tls)
                     clients.append(owner)
                     break
-                except ConnectionRefusedError:
+                except (ConnectionRefusedError, TimeoutError):
+                    # A TCP listener can exist before the startup loop
+                    # begins processing TLS handshakes.
                     time.sleep(0.05)
             login(owner, "OWNER")
             # A server-owned, read-only audio catalog must be queryable
