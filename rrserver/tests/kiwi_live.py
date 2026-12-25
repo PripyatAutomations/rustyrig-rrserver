@@ -41,7 +41,9 @@ tls = ssl.create_default_context(cafile=str(cert))
 config = work / 'server.cfg'
 if len(sys.argv) != 2:
     sys.exit("Kiwi integration tests are loopback-only: external receiver hosts are forbidden")
-fixture = KiwiFixture(reject_auth=1)
+# Initial authentication refusal is intentionally terminal; this fixture
+# exercises successful reception and established-session reconnects.
+fixture = KiwiFixture()
 kiwi_host = "127.0.0.1"
 kiwi_port = fixture.port
 config.write_text(f"""[general]
@@ -230,10 +232,12 @@ with (work / 'console.log').open('w') as console:
             assert any('freq=7100.000' in command for command in fixture.commands)
             assert any('mod=am low_cut=-4900 high_cut=4900' in command for command in fixture.commands)
             assert 'SET compression=0' in fixture.commands
-            assert sum(command.startswith('SET auth ') for command in fixture.commands) >= 2
+            initial_auth = sum(command.startswith('SET auth ') for command in fixture.commands)
+            assert initial_auth >= 1
             fixture.drop()
             state(radio, 'online', False)
             state(radio, 'online', True)
+            assert sum(command.startswith('SET auth ') for command in fixture.commands) > initial_auth
             assert states[a, 'frequency']['value'] == 7100000
             assert states[a, 'mode']['value'] == 'AM'
             _, frame = client.until_frame(lambda opcode,data: opcode == 2 and data[:8] == b'RR\x02\x01pc16')
