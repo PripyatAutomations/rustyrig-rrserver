@@ -46,16 +46,23 @@ if [[ ${1:-} == --help ]]; then
   exit 0
 fi
 
-# Temporary preview release exception (2026-12-25). This is deliberately
-# an exact path list, not a wildcard or a blanket ignored exit status.
-# Normal make test and direct execution of each test remain strict.
+# Temporary preview exception, exact path list. Strict by default.
 QUARANTINE_FILE="$ROOT/tests/release-quarantine.tsv"
 QUARANTINE_PASSED=0
 QUARANTINE_FAILED=0
 quarantine_reason() {
   [[ ${RR_RELEASE_QUARANTINE:-0} == 1 && -r "$QUARANTINE_FILE" ]] || return 1
   local path reason
-  while IFS= so a signal to the runner itself can interrupt wait and
+  while IFS=$'\t' read -r path reason; do
+    if [[ "$path" == "$1" && -n "$reason" ]]; then
+      printf '%s\n' "$reason"
+      return 0
+    fi
+  done < "$QUARANTINE_FILE"
+  return 1
+}
+
+# Wait asynchronously so a signal to the runner itself can interrupt wait and
 # cancel the active supervisor, rather than waiting for the test to finish.
 ACTIVE_TEST=
 stop_tests() {
@@ -159,104 +166,6 @@ if [ "$TOTAL_FAIL" -eq 0 ]; then
   else
     echo "ALL SUITES PASSED"
   fi
-else
-  echo "$TOTAL_FAIL SUITE(S) FAILED"
-  exit 1
-fi
-\t' read -r path reason; do
-    if [[ "$path" == "$1" && -n "$reason" ]]; then
-      printf '%s\n' "$reason"
-      return 0
-    fi
-  done < "$QUARANTINE_FILE"
-  return 1
-}
-
-# Wait asynchronously so a signal to the runner itself can interrupt wait and
-# cancel the active supervisor, rather than waiting for the test to finish.
-ACTIVE_TEST=
-stop_tests() {
-  local code="$1"
-  trap '' INT TERM HUP
-  if [[ -n "$ACTIVE_TEST" ]]; then
-    kill -TERM "$ACTIVE_TEST" 2>/dev/null || true
-    wait "$ACTIVE_TEST" 2>/dev/null || true
-  fi
-  exit "$code"
-}
-trap 'stop_tests 130' INT
-trap 'stop_tests 143' TERM
-trap 'stop_tests 129' HUP
-run_test() {
-  local result
-  python3 "$ROOT/tests/run-command.py" --timeout "${RR_TEST_TIMEOUT:-180}" -- "$@" &
-  ACTIVE_TEST=$!
-  if wait "$ACTIVE_TEST"; then result=0; else result=$?; fi
-  ACTIVE_TEST=
-  case "$result" in
-    129|130|143) exit "$result" ;;
-  esac
-  if [[ "$result" != 0 ]]; then
-    echo "FAIL ($result): $*" >&2
-  fi
-  return "$result"
-}
-
-run_dir() {
-  local label="$1" dir="$2" total=0 t found=0
-  echo "=== suite: $label ($dir) ==="
-  [[ -d "$dir" ]] || { echo "FAIL: missing suite directory $dir" >&2; return 1; }
-  if [ -f "$dir/GNUmakefile" ] || [ -f "$dir/Makefile" ]; then
-    found=1
-    run_test make -C "$dir" test || total=$((total+1))
-  fi
-  for t in "$dir"/test_*.sh; do
-    [ -e "$t" ] || continue
-    found=1
-    if [[ $SKIP_CODECS == 1 ]]; then
-      case "$t" in
-        */test_codec*.sh|*/test_gtk_codec_picker.sh)
-          echo "SKIP (--skip-codecs): $t"; continue ;;
-      esac
-    fi
-    echo "--- test: $t ---"
-    if run_test bash "$t"; then :; else total=$((total+1)); fi
-  done
-  [[ "$found" == 1 ]] || { echo "FAIL: empty suite $dir" >&2; return 1; }
-  [[ "$total" == 0 ]]
-}
-
-run_suite() {
-  local suite="$1"
-  case "$suite" in
-    libfwdspmgr) echo 'DSP manager tests belong to librustyrig' >&2; return 1 ;;
-    rrbridge)    echo 'Run bridge tests in rustyrig-rrbridge' >&2; return 1 ;;
-    fwdsp)       echo 'Run make test-worker in the librustyrig checkout' >&2; return 1 ;;
-    librrprotocol) echo 'Run protocol tests in librrprotocol' >&2; return 1 ;;
-    rrclient)    echo 'Run client tests in rustyrig-client' >&2; return 1 ;;
-    rrserver)    run_dir "$suite" rrserver/tests ;;
-    selftest)    run_dir "$suite" tests/selftest ;;
-    packaging)   run_dir "$suite" packaging/tests ;;
-    librustyirc) echo 'Run IRC tests in librustyaxe/librustyirc' >&2; return 1 ;;
-    librustyaxe) echo 'Run library tests in librustyaxe' >&2; return 1 ;;
-    www) echo 'Web UI tests belong to the separate web UI repository' >&2; return 1 ;;
-    *) echo "Unknown test suite: $suite" >&2; return 1 ;;
-  esac
-}
-
-if [ "$#" -eq 0 ]; then
-  SUITES="selftest packaging rrserver"
-else
-  SUITES="$*"
-fi
-
-TOTAL_FAIL=0
-for suite in $SUITES; do
-  if run_suite "$suite"; then :; else TOTAL_FAIL=$((TOTAL_FAIL+1)); fi
-done
-
-if [ "$TOTAL_FAIL" -eq 0 ]; then
-  echo "ALL SUITES PASSED"
 else
   echo "$TOTAL_FAIL SUITE(S) FAILED"
   exit 1
