@@ -1717,9 +1717,22 @@ void rr_relay_collect_local(void) {
    collect_midi_devices();
    collect_gstreamer_elements();
    collect_audio_graph_audit();
+   /* Optional hardware discovery is retried on every refresh. Do not
+    * flood connected clients with the same missing-helper warning. */
+   static gint64 sdr_warning_at;
+   static char sdr_previous_error[256];
    char sdr_error[256] = {0};
    if (!rrserver_sdr_local_devices_foreach(collect_sdr_hardware, (void *)rrserver_links_node(), sdr_error, sizeof(sdr_error))) {
-      Log(LOG_WARN, "relay.catalog", "SDR hardware discovery: %s", sdr_error);
+      const gint64 now = g_get_monotonic_time();
+      if (!sdr_warning_at || strcmp(sdr_previous_error, sdr_error) ||
+          now - sdr_warning_at >= 30 * 60 * G_USEC_PER_SEC) {
+         Log(LOG_WARN, "relay.catalog", "SDR hardware discovery: %s", sdr_error);
+         sdr_warning_at = now;
+         g_strlcpy(sdr_previous_error, sdr_error, sizeof(sdr_previous_error));
+      }
+   } else {
+      sdr_warning_at = 0;
+      sdr_previous_error[0] = '\0';
    }
    rrserver_hardware_audio_foreach(collect_pulse_hardware, (void *)rrserver_links_node());
    collect_process_metrics();
