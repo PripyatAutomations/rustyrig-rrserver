@@ -111,11 +111,18 @@ audio.playback-devices=speaker.alpha;speaker.beta;speaker.gamma
 audio.playback-device=speaker.alpha
 atu.max=0
 chat.replay-lines=0
+codecs.allowed=pc16
 [rig:rig0]
 backend=internal
 vfos=A
 audio.source=none
 audio.sink=none
+[fwdsp]
+path={os.environ.get("RR_FWDSP_TEST_PATH", "/usr/libexec/rustyrig/fwdsp")}
+subproc.max=8
+[pipelines]
+pc16.rx=appsrc name=rx-src is-live=true format=time ! audio/x-raw,format=S16LE,rate=16000,channels=1 ! appsink name=hub-sink sync=false
+pc16.tx=appsrc name=tx-src is-live=true format=time ! audio/x-raw,format=S16LE,rate=16000,channels=1 ! appsink name=tx-sink sync=false
 [callsign-lookup]
 enabled=false
 """ + TEST_ACLS)
