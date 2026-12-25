@@ -10,6 +10,9 @@ import time
 from ws_helpers import TEST_ACLS, WebSocket, test_password_hash
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+# fwdsp is now installed by librustyrig, not built in the server tree.
+fwdsp = pathlib.Path(os.environ.get('RR_TEST_FWDSP', '/usr/libexec/rustyrig/fwdsp'))
+assert fwdsp.is_file() and os.access(fwdsp, os.X_OK), f'Build/install librustyrig fwdsp first: {fwdsp}'
 
 def login(client):
     client.send({'msg': {'type': 'auth'}, 'auth': {'cmd': 'login', 'user': 'TEST'}})
@@ -64,7 +67,7 @@ vfos=A
 audio.source=none
 audio.sink=none
 [fwdsp]
-path={ROOT}/bin/fwdsp
+path={fwdsp}
 pcm-hub=false
 subproc.max=8
 [callsign-lookup]

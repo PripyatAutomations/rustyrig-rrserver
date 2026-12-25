@@ -1995,6 +1995,7 @@ static void websdr_request(const char *event, const void *data, size_t length, r
          error = "Unable to save server configuration";
       }
    }
+   char reused_room[sizeof(((struct bridge_child *)0)->attached_room)] = "";
    /* An auto-room is an allocation request, not an instruction to move a
     * previously attached receiver. Reuse the operator's existing temporary
     * room, and never transfer that attachment to another account. */
@@ -2003,7 +2004,10 @@ static void websdr_request(const char *event, const void *data, size_t length, r
          error = "Temporary receiver belongs to another operator";
          b = NULL;
       } else {
-         requested_room = b->attached_room;
+         /* Do not borrow attached_room: the attachment update below writes
+          * to that buffer. snprintf with overlapping input/output is UB. */
+         g_strlcpy(reused_room, b->attached_room, sizeof(reused_room));
+         requested_room = reused_room;
       }
    }
    const char *selected_room = requested_room;

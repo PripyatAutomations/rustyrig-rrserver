@@ -316,6 +316,7 @@ def run():
             joined = client.until(lambda m: m.get('talk', {}).get('cmd') == 'join'
                                   and m.get('talk', {}).get('room') == '#beta')
             assert joined['talk']['room'] == '#beta'
+            streams = {}
             for sock in (listener, client):
                 sock.send({'msg': {'type': 'roomvoice'}, 'roomvoice': {
                     'cmd': 'join', 'room': '#beta', 'codecs': 'opus',
@@ -323,11 +324,10 @@ def run():
                 joined_voice = sock.until(lambda m:
                     m.get('roomvoice', {}).get('cmd') == 'joined')
                 assert joined_voice['roomvoice']['codec'] == 'opus'
-                if sock is listener:
-                    stream = joined_voice['roomvoice']['stream']
-                else:
-                    assert joined_voice['roomvoice']['stream'] == stream
-            def voice_packet(seq, contents):
+                # Stream numbers are scoped to each authenticated connection.
+                streams[sock] = joined_voice['roomvoice']['stream']
+                assert 128 <= streams[sock] < 160
+            def voice_packet(stream, seq, contents):
                 return struct.pack('!2sBB4sBBBBIIQ', b'RR', 2, 1,
                                    b'opus', 1, 255, 255, stream, seq,
                                    len(contents), 0) + contents
@@ -336,21 +336,21 @@ def run():
             client.until(lambda m: m.get('roomvoice', {}).get('cmd') == 'status'
                          and m['roomvoice'].get('talk') is True)
             encoded = b'\\xf8\\x01\\x99'
-            client.send_payload(voice_packet(1, encoded))
+            client.send_payload(voice_packet(streams[client], 1, encoded))
             op, packet = listener.until_frame(lambda op, p:
                 op == 2 and len(p) >= 32 and p[:2] == b'RR' and
-                p[11] == stream and p[8] == 0)
+                p[11] == streams[listener] and p[8] == 0)
             assert packet[29:] == encoded and 1 <= packet[28] <= 128
             listener.send({'msg': {'type': 'roomvoice'}, 'roomvoice':
                 {'cmd': 'talk', 'room': '#beta', 'talk': True}})
             listener.until(lambda m: m.get('roomvoice', {}).get('cmd') == 'status'
                            and m['roomvoice'].get('talk') is True)
             encoded_reply = b'\\xf8\\x02\\x88'
-            listener.send_payload(voice_packet(2, encoded_reply))
+            listener.send_payload(voice_packet(streams[listener], 2, encoded_reply))
             returned = client.until(lambda m: m.get('roomvoice', {}).get('cmd') == 'frame')
             returned_frame = base64.b64decode(returned['roomvoice']['data'])
             assert returned_frame[:2] == b'RR' and returned_frame[8] == 0
-            assert returned_frame[11] == stream and returned_frame[29:] == encoded_reply
+            assert returned_frame[11] == streams[client] and returned_frame[29:] == encoded_reply
             assert packet[28] != returned_frame[28]
             client.send({'msg': {'type': 'roomvoice'}, 'roomvoice':
                 {'cmd': 'leave', 'room': '#beta'}})
