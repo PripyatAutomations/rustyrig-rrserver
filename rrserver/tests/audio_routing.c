@@ -1072,11 +1072,14 @@ static void rig_delete_graph_test(void) {
              sizeof(doc->trunks[trunk].channel[1].source));
    doc->trunks[trunk].channel[1].source_pin = 1;
    assert(rr_audio_route_document_remove_rig(doc, a, "rig0"));
-   assert(doc->trunk_count == 1 && doc->trunks[trunk].circuits == 2);
+   /* Deleted rigs must leave no ghost circuit; the surviving circuit
+    * is compacted into the first slot without changing its pin identity. */
+   assert(doc->trunk_count == 1 && doc->trunks[trunk].circuits == 1);
    assert(doc->trunks[trunk].channel[0].type == 3);
    assert(doc->trunks[trunk].channel[0].direction == 1);
-   assert(!doc->trunks[trunk].channel[0].source[0]);
-   assert(!strcmp(doc->trunks[trunk].channel[1].source, "rig1.src.rx"));
+   assert(!strcmp(doc->trunks[trunk].channel[0].source, "rig1.src.rx"));
+   assert(doc->trunks[trunk].channel[0].source_pin == 1);
+   assert(!doc->trunks[trunk].channel[1].source[0]);
    assert(doc->rig_count == 1 && !strcmp(doc->rigs[0].uuid, b));
    assert(!doc->rigs[0].frequency_source_rig[0]);
    assert(doc->capture_count == 1 && doc->capture_edge_count == 1);
