@@ -1210,8 +1210,8 @@ int main(void) {
     * disconnected: a worker's output must never implicitly bypass a PTT
     * gate or feed itself. The graph supports normal tee/fan-out. */
    unsigned initial_links = rr_audio_graph_link_count(fabric);
-   assert(rr_audio_graph_add_link(fabric, "aux.pcm.out", "transport.pcm.in", RR_AG_NORMAL));
-   assert(rr_audio_graph_add_link(fabric, "aux.pcm.out", "playback.mix.lq", RR_AG_NORMAL));
+   assert(rr_audio_graph_add_channel_link(fabric, "aux.pcm.out", "transport.pcm.in", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
+   assert(rr_audio_graph_add_channel_link(fabric, "aux.pcm.out", "playback.mix.lq", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
    assert(rr_audio_graph_link_count(fabric) == initial_links + 2);
    assert(!rr_audio_graph_add_link(fabric, "playback.mix.lq", "aux.pcm.out", RR_AG_NORMAL));
    rr_audio_graph_free(fabric);
