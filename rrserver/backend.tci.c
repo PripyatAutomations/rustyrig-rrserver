@@ -103,12 +103,11 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
             /* Mono float or int16 is converted by the existing graph
              * engine, never by a second bespoke TCI mixer. Other stream
              * formats are counted but not silently interpreted as PCM. */
-            if(t->owner && stream.channels==1u &&
-               (stream.format==RR_TCI_INT16 ||
-                stream.format==RR_TCI_FLOAT32) &&
+            if(t->owner && (stream.channels==1u || stream.channels==2u) &&
                stream.payload_samples)
                rrserver_media_rx_pcm_tci(t->owner,stream.payload,
-                  stream.payload_size,stream.sample_rate,stream.format);
+                  stream.payload_size,stream.sample_rate,stream.format,
+                  stream.channels);
          }
       }
       return;
