@@ -356,3 +356,58 @@ Deleting or unwiring either end immediately makes that direction unable
 to deliver to the corresponding local sink. Pair activity indicators
 require a future explicit subscription/transport acknowledgment; a saved
 descriptor by itself is not a live connection.
+
+### Operator-facing Remote Trunk Pair stabilization
+
+Remote Routing now presents **Remote Trunk Pair** under Routing. The
+one-way IN/OUT blocks and MESSAGE Source/Sink are grouped under
+**Messages (Advanced)**. The pairing Properties dialog exposes the
+exact selected site's UUID so the operator can copy it to the opposite
+host. Both hosts must independently obtain the existing graph-edit
+lock and Apply their own document; no mesh message grants remote
+administrator permissions.
+
+For a two-way MESSAGE link between A and B:
+
+1. On A, add Remote Trunk Pair, enter peer UUID B and endpoint `repeater`.
+   Wire local Source → Pair MESSAGE IN and Pair MESSAGE OUT → local Sink.
+   Apply A's revisioned graph.
+2. On B, repeat with peer UUID A and the identical endpoint.
+   Apply B's graph under separately authorized graph-edit permission.
+3. Enable `mesh.node-messages.enabled=true` and
+   `mesh.message-trunks.enabled=true` on the receiving sites.
+4. Publish `routing.server.message.emit("message.source.1","ping")`
+   through site A's saved Source. Site B's configured Sink emits
+   `routing.server.message`; handlers must subscribe explicitly.
+
+The read-only `cluster.trunk.pair` RPC now returns a versioned on-demand
+JSON snapshot with `rx_wired`, `tx_wired`, `observed_utc_ms`, and
+`live:null`. The receiving server requires a matching authenticated
+origin and saved local wiring to answer. **This is not a connection
+acknowledgment or an enduring grant.** The editor reports local TX/RX
+wiring independently and explicitly says remote status is unverified
+until a live status subscription is implemented.
+
+For performance, the server caches its compiled MESSAGE graph by the
+authoritative route generation. Graph Apply builds a new generation
+lazily; active event dispatches hold an immutable reference and reject
+deliveries from a stale generation. An invalid graph fails validation
+before replacing the currently applied routing document. The cache
+is released on relay teardown. Wrong-origin and disconnect/reconnect
+behavior is exercised by deterministic two-node pair unit tests,
+added to the manual shared-library CI workflow.
+
+**Current capability boundary:** Remote Trunk Pair currently transports
+bounded MESSAGE events over the existing authenticated node-message mesh.
+It does **not** yet transport PCM audio, I/Q sample streams, CV, serial
+bytes or hardware PTT over graph wires. Those must use explicit typed
+transport adapters and negotiated/authenticated media paths, with
+server-local hardware grants; do not advertise this as a complete
+general-purpose media trunk. For WAN sites, keep SDR IQ local and use
+compressed audio/spectrum summaries by default.
+
+Remaining operational prerequisites: successful compile and package
+tests, signed live two-rrserver connection/reconnect test, an
+authenticated live pair-status subscription/lease, and signal-specific
+network adapters for PCM/CV/serial as required. No CI pass or
+live mesh test is asserted by these source commits.
