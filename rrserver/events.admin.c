@@ -3496,6 +3496,24 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    }
    dict_add(item, "backend_device", backend_device ? backend_device : "");
    dict_add(item, "backend_model", backend_model ? backend_model : "");
+   dict_add(item,"tci_listen_url",
+            rr_rig_config_get(alias,"tci.listen.url")?
+            rr_rig_config_get(alias,"tci.listen.url"):"");
+   dict_add(item,"tci_listen_cert",
+            rr_rig_config_get(alias,"tci.listen.cert-file")?
+            rr_rig_config_get(alias,"tci.listen.cert-file"):"");
+   dict_add(item,"tci_listen_key",
+            rr_rig_config_get(alias,"tci.listen.key-file")?
+            rr_rig_config_get(alias,"tci.listen.key-file"):"");
+   dict_add(item,"tci_ca_file",
+            rr_rig_config_get(alias,"tci.ca-file")?
+            rr_rig_config_get(alias,"tci.ca-file"):"");
+   dict_add(item,"tci_pin_sha256",
+            rr_rig_config_get(alias,"tci.pin-sha256")?
+            rr_rig_config_get(alias,"tci.pin-sha256"):"");
+   dict_add(item,"tci_insecure_remote",
+            rr_rig_config_get_bool(alias,"tci.allow-insecure-remote",false)?
+            "true":"false");
    char backend_baud[24];
    g_snprintf(backend_baud, sizeof(backend_baud), "%d", backend_tci ?
               rr_rig_config_get_int(alias, "tci.receiver", 0) :
