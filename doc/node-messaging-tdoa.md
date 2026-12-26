@@ -411,3 +411,51 @@ tests, signed live two-rrserver connection/reconnect test, an
 authenticated live pair-status subscription/lease, and signal-specific
 network adapters for PCM/CV/serial as required. No CI pass or
 live mesh test is asserted by these source commits.
+
+### Authenticated live status and codec profile preflight
+
+A subscribed Remote Routing viewer now triggers bounded, round-robin
+`user.trunk.probe.<endpoint>` node events (at most two probes per UI tick).
+The receiving owner verifies the signed link identity before any dispatch,
+requires the corresponding committed incoming MESSAGE graph cable, and
+responds only to the authenticated origin with the same one-time nonce.
+The sender validates the expected node UUID, endpoint, nonce, generation
+and expiry. The existing `status-media` subscription carries compact
+`trunk_status` entries. Indicators: green for a recent authenticated
+MESSAGE acknowledgment, amber while connecting, red if there is no mesh
+route, grey if unwired. The 13-second freshness bound prevents stale
+acknowledgments from surviving a partition. Edits clear readiness by
+graph generation; tab close stops probes.
+
+The audio profile is independent of these MESSAGE acknowledgments.
+If a Remote Trunk Pair has a non-OFF audio profile, its block remains
+amber even if MESSAGE is green, labelled *audio pending negotiation*.
+There must be a separate verified media-ready event before painting it
+green. A successful control-plane ACK never means a PCM/codec stream,
+physical audio sink, or PTT capability is active.
+
+The routing Properties dialog saves codec preference and actual PCM
+format without starting workers. Built-in fwdsp codec IDs are chosen
+according to the exact profile: `opus` (16k mono), `op48` (48k mono),
+`ops2` (48k stereo), `g722` (16k mono) and `flac` (16k mono).
+Raw PCM LQ/HQ bypasses the *codec* worker. Media negotiations must
+require identical codec, clock and channel count on both separately
+authorized hosts; never guess a fallback or silently convert 44.1/48k.
+The fwdsp codec subprocesses belong to the media lifecycle on each host,
+not to the MESSAGE mesh or renderer.
+
+PCM warning: S16LE bitrate = sample_rate × channels × 16 bits/sec
+(excluding framing/IP/TLS/WebSocket headers). This is **per active
+direction**: 16k mono = 256 kbit/s, 44.1k mono = 705.6 kbit/s,
+44.1k stereo = 1411.2 kbit/s, 48k mono = 768 kbit/s, 48k stereo =
+1536 kbit/s. Bidirectional traffic doubles these figures.
+A user can continue with PCM or return to the same dialog to select a
+compressed codec.
+
+**Important remaining implementation:** Although the audio preference,
+validation, worker ID mapping and bandwidth warning are committed,
+the pair currently has MESSAGE pins, not executable PCM/audio pins.
+The implicit fwdsp worker pair, authenticated media stream, graph PCM
+connection, codec negotiation/ACK, and codec stop/cleanup on disconnect
+are NOT yet wired end-to-end. Do not claim a functioning audio stream
+or that the top-left LED confirms one.
