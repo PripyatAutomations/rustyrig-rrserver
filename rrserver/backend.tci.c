@@ -5,6 +5,7 @@
  * an explicit graph source is bound (see doc/tci.md). */
 #include <rrserver/backend.h>
 #include <rrserver/rig.properties.h>
+#include <rrserver/media.h>
 #include <librustyaxe/transport.wss.h>
 #include <librustyrig/tci.session.h>
 #include <librustyaxe/core.h>
@@ -17,8 +18,10 @@ typedef struct {
    rr_transport_t *socket;
    char *url,*pin,*ca_file;
    guint receiver;
+   rr_server_rig_t *owner; /* only borrowed for existing backend RX graph gate */
    gint64 retry_at;
    bool open,closing,ptt,ptt_known;
+   guint64 ptt_echo_count;
    rr_vfo_data_t state[MAX_VFOS];
    bool known[MAX_VFOS];
    guint64 rx_audio_frames,iq_samples;
@@ -56,6 +59,12 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
    tci_backend_t *t=context;
    if(ev==RR_TRANSPORT_EVENT_OPEN) {
       t->open=true;t->closing=false;
+      /* Only 16k mono S16 is admitted by the legacy backend RX PCM
+       * endpoint. No silent conversion from IQ, float or stereo. */
+      const char *rate="audio_samplerate:16000;";
+      const char *start="audio_start:0;";
+      rr_transport_send_message(socket,rate,strlen(rate));
+      rr_transport_send_message(socket,start,strlen(start));
       return;
    }
    if(ev==RR_TRANSPORT_EVENT_ERROR) {
@@ -77,9 +86,15 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
          stream.receiver==t->receiver) {
          if(stream.type==RR_TCI_IQ_STREAM)
             t->iq_samples+=stream.payload_samples;
-         else if(stream.type==RR_TCI_RX_AUDIO_STREAM)
+         else if(stream.type==RR_TCI_RX_AUDIO_STREAM) {
             t->rx_audio_frames+=stream.channels?
                stream.payload_samples/stream.channels:0u;
+            if(t->owner && stream.format==RR_TCI_INT16 &&
+               stream.channels==1u && stream.sample_rate==16000u &&
+               stream.payload_samples && stream.payload_samples<=960u)
+               rrserver_media_rx_pcm(t->owner,stream.payload,
+                                     stream.payload_size);
+         }
       }
       return;
    }
@@ -107,6 +122,7 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
                }
             } else if(op==RR_TCI_REQUEST_TRX) {
                t->ptt=req.transmit;t->ptt_known=true;
+               ++t->ptt_echo_count;
             }
          }
       }
@@ -144,6 +160,7 @@ static bool create(rr_backend_t *b) {
    t->pin=g_strdup(pin?pin:"");
    t->ca_file=g_strdup(ca?ca:"");
    t->receiver=(guint)receiver;
+   t->owner=b->owner;
    if(!t->url || !t->pin || !t->ca_file) {
       g_free(t->url);g_free(t->pin);g_free(t->ca_file);g_free(t);
       return true;
@@ -235,13 +252,15 @@ static bool ptt_set(rr_backend_t *b,rr_server_vfo_t *v,bool on) {
     * ordinary PTT manager must authorize before invoking this callback. */
    g_snprintf(msg,sizeof(msg),on?"trx:%u,true,tci;":"trx:%u,false;",
               t->receiver);
+   const guint64 before=t->ptt_echo_count;
    if(!send_text(b,msg))return true;
    /* The remote echo is authoritative; don't report a successful keying
     * request merely because the WebSocket accepted a write. */
    const gint64 until=g_get_monotonic_time()+1000000;
    while(g_get_monotonic_time()<until && t->open) {
       (void)rr_transport_poll(t->socket,10);
-      if(t->ptt_known && t->ptt==on)return false;
+      if(t->ptt_known && t->ptt_echo_count!=before &&
+         t->ptt==on)return false;
    }
    return true;
 }
