@@ -51,9 +51,11 @@ never directly to the WAN.
 
 - Frequency and modulation are handled through the normal per-rig
   control worker. Incoming TCI VFO and PTT observations are cached.
-- RX 16-kHz mono S16 TCI audio enters the existing authorized backend
-  RX graph path, only if that path is connected. No implicit PCM route.
-  Peers that do not support this format are not silently resampled.
+- The backend requests 48-kHz mono S16 TCI audio. Mono S16/F32 frames
+  (8/12/16/24/48 kHz) enter the existing graph-gated backend RX route.
+  The shared engine performs FIR sample-rate conversion to the 16-kHz RX
+  bus. Unconnected backend RX pins admit no audio. Stereo and other formats
+  are not silently downmixed.
 - Incoming IQ streams are validated/counted but not yet exported to a
   graph IQ node or waterfall FFT. TX audio and TX_CHRONO are not yet
   connected to the RustyRig graph.
