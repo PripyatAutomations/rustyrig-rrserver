@@ -182,8 +182,18 @@ void rrserver_message_routes_probe_poll(void) {
    message_snapshot_t *snap=message_snapshot_acquire();
    if(!snap)return;
    const gint64 now=g_get_monotonic_time();
+   /* Multiple admins may subscribe simultaneously. Throttle globally
+    * before the per-endpoint checks, otherwise each viewer would multiply
+    * pair-probe traffic and exhaust the existing node-event quota. */
+   static gint64 last_global_probe_us;
+   if(last_global_probe_us>0 && now>=last_global_probe_us &&
+      now-last_global_probe_us<250000) {
+      message_snapshot_release(snap);
+      return;
+   }
+   last_global_probe_us=now;
    /* Round-robin across endpoints, max two probes per viewer tick.
-    * At the editor's 5 Hz upper limit this uses <=10 probes/s, leaving
+    * At 250 ms minimum interval this uses <=8 probes/s, leaving
     * space under the existing 20 node-events/sec peer quota for traffic. */
    static unsigned next_probe_index;
    const unsigned count=snap->doc->addon_count;
