@@ -205,8 +205,7 @@ void rrserver_message_routes_probe_poll(void) {
       rr_message_trunk_t trunk={0};bool output=false;
       if(!rr_audio_route_message_trunk_config(node,&trunk,&output) ||
          (output && !trunk.paired) ||
-         !rr_audio_route_message_peer_ready(snap->doc,trunk.remote_node,
-                                                  trunk.endpoint,false))
+         !rr_audio_route_message_block_ready(snap->doc,node->id,false))
          continue;
       rr_remote_audio_profile_t local_audio={0};
       if(!trunk_saved_audio(node,&local_audio))continue;
@@ -289,7 +288,9 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
          if(!rr_audio_route_message_trunk_config(node,&t,&output) ||
             (!output && !t.paired) ||
             g_ascii_strcasecmp(t.remote_node,origin) ||
-            strcmp(t.endpoint,endpoint))continue;
+            strcmp(t.endpoint,endpoint) ||
+            !rr_audio_route_message_block_ready(snap->doc,node->id,true))
+            continue;
          rr_remote_audio_profile_t receiver_audio={0};
          if(!trunk_saved_audio(node,&receiver_audio))continue;
          if(!found) {
@@ -326,11 +327,9 @@ char *rrserver_message_routes_status_batch(void) {
       rr_message_trunk_t trunk={0};bool output=false;
       if(!rr_audio_route_message_trunk_config(node,&trunk,&output))continue;
       const bool tx=(trunk.paired || !output) &&
-         rr_audio_route_message_peer_ready(snap->doc,trunk.remote_node,
-                                                trunk.endpoint,false);
+         rr_audio_route_message_block_ready(snap->doc,node->id,false);
       const bool rx=(trunk.paired || output) &&
-         rr_audio_route_message_peer_ready(snap->doc,trunk.remote_node,
-                                                trunk.endpoint,true);
+         rr_audio_route_message_block_ready(snap->doc,node->id,true);
       rr_remote_audio_profile_t configured_audio={0};
       if(trunk.paired &&
          !rr_remote_audio_profile_from_trunk(node,&configured_audio))
@@ -415,8 +414,7 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
    if(!rr_audio_route_message_trunk_config(node,&binding,&output) ||
       (output && !binding.paired) ||
       !cfg_get_bool("mesh.message-trunks.enabled",false) ||
-      !rr_audio_route_message_peer_ready(ctx->doc,binding.remote_node,
-                                          binding.endpoint,false))
+      !rr_audio_route_message_block_ready(ctx->doc,node->id,false))
       return FALSE;
    rr_message_trunk_set_active(&binding,true);
    bool ok=rr_message_trunk_forward(&binding,target,pin,signal,data,length,
@@ -465,7 +463,8 @@ unsigned rrserver_message_routes_ingest(const char *origin,
       bool output=false;
       if(!rr_audio_route_message_trunk_config(node,&binding,&output) ||
          (!output && !binding.paired) ||
-         !rr_audio_route_message_peer_ready(doc,origin,binding.endpoint,true))
+         g_ascii_strcasecmp(binding.remote_node,origin) ||
+         !rr_audio_route_message_block_ready(doc,node->id,true))
          continue;
       rr_message_trunk_set_active(&binding,true); /* local authorization */
       (void)rr_message_trunk_ingest(&binding,origin,topic,body,strlen(body),
