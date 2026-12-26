@@ -1393,15 +1393,21 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
                "Dropped unsolicited, mismatched, duplicate or expired RPC reply from %s",origin);
             goto done;
          }
-         dict *reply=dict_new();
+         rr_rpc_message_t *parsed=g_new0(rr_rpc_message_t,1);
+         bool parsed_ok=parsed &&
+            rr_rpc_message_decode(body,body_len,parsed);
+         dict *reply=parsed_ok?dict_new():NULL;
          if(reply) {
             dict_add(reply,"origin",origin);
             dict_add(reply,"destination",dest);
-            dict_add(reply,"body",body);
+            dict_add(reply,"correlation",parsed->correlation);
+            dict_add(reply,"status",parsed->method);
+            dict_add(reply,"body",parsed->body);
             dict_add(reply,"authenticated","true");
             event_emit_dict("cluster.rpc.response",NULL,reply);
             dict_free(reply);
          }
+         g_free(parsed);
          goto done;
       }
       /* Invalid/expired RPC requests do not reach script dispatch.
