@@ -49,6 +49,7 @@ rrserver_objs += flrig.xml.glib.o
 rrserver_objs += flrig.transport.o
 rrserver_objs += backend.flrig.o
 rrserver_objs += backend.tci.o
+rrserver_objs += tci.listener.o
 ifeq ($(FLRIG_XML),libxml2)
 ifeq ($(shell pkg-config --exists libxml-2.0 && echo yes),)
 $(error FLRIG_XML=libxml2 requires libxml2 development files)
