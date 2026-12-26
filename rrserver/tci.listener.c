@@ -65,6 +65,50 @@ static bool frame(GOutputStream *out,unsigned opcode,const char *payload) {
    }
    return write_exact(out,h,head) && write_exact(out,payload,size);
 }
+/* Header names and Upgrade/Connection tokens are case-insensitive in HTTP.
+ * Match a real header field rather than an arbitrary substring. */
+static bool ws_header_value(const char *request,const char *name,
+                            const char **value,size_t *length) {
+   const char *line=strstr(request,"\r\n");
+   if(!line)return false;
+   line+=2;
+   const size_t name_len=strlen(name);
+   while(*line && strncmp(line,"\r\n",2)) {
+      const char *end=strstr(line,"\r\n");
+      if(!end)return false;
+      const char *colon=memchr(line,':',(size_t)(end-line));
+      if(colon && (size_t)(colon-line)==name_len &&
+         !g_ascii_strncasecmp(line,name,name_len)) {
+         const char *start=colon+1;
+         while(start<end && (*start==' ' || *start=='\t'))start++;
+         while(end>start && (end[-1]==' ' || end[-1]=='\t'))end--;
+         *value=start;*length=(size_t)(end-start);
+         return true;
+      }
+      line=end+2;
+   }
+   return false;
+}
+static bool ws_header_token(const char *request,const char *header,
+                            const char *token) {
+   const char *value=NULL;
+   size_t len=0;
+   if(!ws_header_value(request,header,&value,&len))return false;
+   const size_t toklen=strlen(token);
+   const char *end=value+len;
+   while(value<end) {
+      while(value<end && (*value==',' || *value==' ' || *value=='\t'))
+         value++;
+      const char *next=memchr(value,',',(size_t)(end-value));
+      if(!next)next=end;
+      const char *last=next;
+      while(last>value && (last[-1]==' ' || last[-1]=='\t'))last--;
+      if((size_t)(last-value)==toklen &&
+         !g_ascii_strncasecmp(value,token,toklen))return true;
+      value=next<end?next+1:end;
+   }
+   return false;
+}
 static bool handshake(GInputStream *in,GOutputStream *out) {
    char request[4097]={0};
    size_t i=0;
@@ -73,13 +117,13 @@ static bool handshake(GInputStream *in,GOutputStream *out) {
       if(i>=3u && !memcmp(request+i-3,"\r\n\r\n",4))break;
    }
    if(i==4096u || strncmp(request,"GET /",5) ||
-      !strstr(request,"Upgrade: websocket"))return false;
-   const char *key=strstr(request,"Sec-WebSocket-Key:");
-   if(!key)return false;
-   key+=strlen("Sec-WebSocket-Key:");
-   while(*key==' ')key++;
-   const char *end=strstr(key,"\r\n");
-   if(!end || end-key!=24)return false;
+      !ws_header_token(request,"Upgrade","websocket") ||
+      !ws_header_token(request,"Connection","Upgrade"))return false;
+   const char *key=NULL;
+   size_t key_len=0;
+   if(!ws_header_value(request,"Sec-WebSocket-Key",&key,&key_len) ||
+      key_len!=24u)return false;
+   const char *end=key+key_len;
    char input[96];
    g_snprintf(input,sizeof(input),"%.*s258EAFA5-E914-47DA-95CA-C5AB0DC85B11",
               (int)(end-key),key);
