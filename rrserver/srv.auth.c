@@ -9,6 +9,7 @@
 // Licensed under MIT license, if built without mongoose or GPL if built with.
 #include <stdio.h>
 #include <string.h>
+#include <openssl/crypto.h>
 #include <stddef.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -498,7 +499,7 @@ bool ws_handle_auth_msg(rrconn_t *cptr, dict *d) {
       bool changed = encoded && masterdb && db_user_update_password(masterdb, cptr->user->name, encoded, false, 0);
 
       if (encoded) {
-         explicit_bzero(encoded, strlen(encoded));
+         OPENSSL_cleanse(encoded, strlen(encoded));
          free(encoded);
       }
 
