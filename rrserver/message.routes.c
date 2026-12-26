@@ -321,7 +321,13 @@ char *rrserver_message_routes_status_batch(void) {
       const bool rx=(trunk.paired || output) &&
          rr_audio_route_message_peer_ready(snap->doc,trunk.remote_node,
                                                 trunk.endpoint,true);
+      rr_remote_audio_profile_t configured_audio={0};
+      if(trunk.paired &&
+         !rr_remote_audio_profile_from_trunk(node,&configured_audio))
+         continue;
       const char *state="unwired";
+      const char *audio_state=configured_audio.codec==RR_REMOTE_AUDIO_OFF?
+                                     "off":"pending";
       if(tx || rx) {
          state="disconnected";
          if(rrserver_links_route(trunk.remote_node)) {
@@ -331,13 +337,17 @@ char *rrserver_message_routes_status_batch(void) {
                          trunk.endpoint,snap->generation,false);
             if(slot && slot->last_ack_us &&
                now>=slot->last_ack_us &&
-               now-slot->last_ack_us<RR_TRUNK_PROBE_EXPIRY_US)
+               now-slot->last_ack_us<RR_TRUNK_PROBE_EXPIRY_US) {
                state="connected";
+               if(configured_audio.codec!=RR_REMOTE_AUDIO_OFF &&
+                  slot->remote_audio_known)
+                  audio_state=slot->audio_compatible?"compatible":"mismatch";
+            }
             g_mutex_unlock(&probe_lock);
          }
       }
       /* Native add-on identifiers are constrained to [A-Za-z0-9_.-]. */
-      g_string_append_printf(row,"%s=%s;",node->id,state);
+      g_string_append_printf(row,"%s=%s,%s;",node->id,state,audio_state);
    }
    message_snapshot_release(snap);
    return g_string_free(row,FALSE);
