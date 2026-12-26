@@ -156,7 +156,7 @@ static bool tci_endpoint_valid(const char *url,bool allow_remote_ws) {
       port>0 && port<=65535 &&
       !g_uri_get_userinfo(uri) && !g_uri_get_query(uri) &&
       !g_uri_get_fragment(uri) &&
-      (!path || !strchr(path,'\\r')) &&
+      (!path || (!strchr(path,'\r') && !strchr(path,'\n'))) &&
       (!plaintext || local || allow_remote_ws);
    g_uri_unref(uri);
    return valid;
