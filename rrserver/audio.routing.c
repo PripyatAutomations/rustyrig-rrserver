@@ -1105,6 +1105,35 @@ bool rrserver_audio_routing_backend_rx_connected(const char *uuid) {
    g_mutex_unlock(&route_lock);
    return connected;
 }
+/* Resolve the SAME saved terminal names as Remote Routing, without
+ * allocating or rebuilding the audio graph on a PCM callback. A/B selectors
+ * filter existing physical edges; ordinary trunk pairs remain transparent.
+ * The routing lock is held by each caller. */
+static bool server_trunk_pcm_live_locked(const char *uuid,
+    const char *device, bool capture, unsigned source_channel,
+    unsigned target_channel, unsigned capture_pin_base) {
+   if (!route_doc) return false;
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+   rr_server_rig_t *radio=rig.rigs?
+      rr_rig_registry_find_uuid(rig.rigs,uuid):NULL;
+   const char *alias=radio?rr_rig_registry_public_alias(rig.rigs,radio):NULL;
+#else
+   const char *alias=NULL;
+#endif
+   /* No guessed alias: do not block a legitimate route when the rig is
+    * not registered yet. The executor validates hardware separately. */
+   if (!alias || !*alias) return true;
+   char card[320],rig_block[160];
+   g_snprintf(card,sizeof(card),"soundcard:%s",device);
+   g_snprintf(rig_block,sizeof(rig_block),"%s.%s",alias,
+      capture?"mix.rx.hq":"mix.tx.hq");
+   return capture ?
+      rr_audio_route_trunk_pcm_link_active(route_doc,card,
+           capture_pin_base+source_channel,rig_block,
+           target_channel?2u:0u) :
+      rr_audio_route_trunk_pcm_link_active(route_doc,rig_block,
+           source_channel+1u,card,target_channel);
+}
 bool rrserver_audio_routing_capture_edge_live(const char *uuid, const char *device,
                                                unsigned rate_hz, unsigned channels, unsigned source_channel, unsigned target_channel,
                                                unsigned gain_percent) {
@@ -1121,7 +1150,11 @@ bool rrserver_audio_routing_capture_edge_live(const char *uuid, const char *devi
           !strcmp(card->name, device) && card->sample_rate_hz == rate_hz &&
           card->channels == channels && edge->source_channel == source_channel &&
           edge->target_channel == target_channel && edge->gain_percent == gain_percent) {
-         found = true;
+         unsigned base=0;
+         if (card->sink_ref && card->sink_ref<=route_doc->sink_count)
+            base=route_doc->sinks[card->sink_ref-1u].channels;
+         found=server_trunk_pcm_live_locked(uuid,device,true,
+                     source_channel,target_channel,base);
          break;
       }
    }
@@ -1144,7 +1177,8 @@ bool rrserver_audio_routing_sink_edge_live(const char *uuid, const char *device,
           !strcmp(card->name, device) && card->sample_rate_hz == rate_hz &&
           card->channels == channels && edge->source_channel == source_channel &&
           edge->sink_channel == sink_channel && edge->gain_percent == gain_percent) {
-         found = true;
+         found=server_trunk_pcm_live_locked(uuid,device,false,
+                     source_channel,sink_channel,0u);
          break;
       }
    }
