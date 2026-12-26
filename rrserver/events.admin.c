@@ -35,6 +35,7 @@
 #include <rrserver/database.h>
 #include <rrserver/serial.h>
 #include <rrserver/backend.h>
+#include <rrserver/tci.listener.h>
 #include <rrserver/backend.worker.h>
 #include <rrserver/rig.properties.h>
 #include <rrserver/rig.rooms.h>
