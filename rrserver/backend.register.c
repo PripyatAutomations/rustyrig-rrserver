@@ -11,6 +11,7 @@ void rr_backend_register_builtin_types(void) {
    rr_backend_internal_register();
    rr_backend_yaesu_register();
    rr_backend_flrig_register();
+   rr_backend_tci_register();
 #ifdef RRSERVER_HAMLIB_PROXY_LINKED
    rr_backend_hamlib_subprocess_register();
 #endif
