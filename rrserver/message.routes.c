@@ -176,6 +176,11 @@ static bool probe_topic_parse(const char *topic,const char *prefix,
    *endpoint=topic+len;
    return true;
 }
+static bool trunk_lane_configured(const rr_audio_route_document_t *doc,
+                                   const char *id,bool incoming) {
+   return rr_audio_route_message_block_ready(doc,id,incoming) ||
+          rr_audio_route_remote_pcm_block_ready(doc,id,incoming);
+}
 void rrserver_message_routes_probe_poll(void) {
    if(!cfg_get_bool("mesh.node-messages.enabled",false) ||
       !cfg_get_bool("mesh.message-trunks.enabled",false))return;
@@ -205,7 +210,7 @@ void rrserver_message_routes_probe_poll(void) {
       rr_message_trunk_t trunk={0};bool output=false;
       if(!rr_audio_route_message_trunk_config(node,&trunk,&output) ||
          (output && !trunk.paired) ||
-         !rr_audio_route_message_block_ready(snap->doc,node->id,false))
+         !trunk_lane_configured(snap->doc,node->id,false))
          continue;
       rr_remote_audio_profile_t local_audio={0};
       if(!trunk_saved_audio(node,&local_audio))continue;
@@ -273,7 +278,7 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
          }
       }
       g_mutex_unlock(&probe_lock);
-   } else if(rr_audio_route_message_peer_ready(snap->doc,origin,
+   } else if(rr_audio_route_trunk_peer_ready(snap->doc,origin,
                                                endpoint,true)) {
       /* Return the actual receiver-side profile for this endpoint.
        * Message connectivity is still valid when audio disagrees; a
@@ -289,7 +294,7 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
             (!output && !t.paired) ||
             g_ascii_strcasecmp(t.remote_node,origin) ||
             strcmp(t.endpoint,endpoint) ||
-            !rr_audio_route_message_block_ready(snap->doc,node->id,true))
+            !trunk_lane_configured(snap->doc,node->id,true))
             continue;
          rr_remote_audio_profile_t receiver_audio={0};
          if(!trunk_saved_audio(node,&receiver_audio))continue;
@@ -327,9 +332,9 @@ char *rrserver_message_routes_status_batch(void) {
       rr_message_trunk_t trunk={0};bool output=false;
       if(!rr_audio_route_message_trunk_config(node,&trunk,&output))continue;
       const bool tx=(trunk.paired || !output) &&
-         rr_audio_route_message_block_ready(snap->doc,node->id,false);
+         trunk_lane_configured(snap->doc,node->id,false);
       const bool rx=(trunk.paired || output) &&
-         rr_audio_route_message_block_ready(snap->doc,node->id,true);
+         trunk_lane_configured(snap->doc,node->id,true);
       rr_remote_audio_profile_t configured_audio={0};
       if(trunk.paired &&
          !rr_remote_audio_profile_from_trunk(node,&configured_audio))
