@@ -3515,7 +3515,7 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
             rr_rig_config_get(alias,"tci.pin-sha256")?
             rr_rig_config_get(alias,"tci.pin-sha256"):"");
    dict_add(item,"tci_insecure_remote",
-            rr_rig_config_get_bool(alias,"tci.allow-insecure-remote",false)?
+            rr_rig_config_get_bool(alias,"tci.allow-insecure-remote",true)?
             "true":"false");
    char backend_baud[24];
    g_snprintf(backend_baud, sizeof(backend_baud), "%d", backend_tci ?
