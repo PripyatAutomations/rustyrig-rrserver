@@ -644,6 +644,12 @@ bool rrserver_links_send(const char *node, dict *d) {
 
    for (struct link_session *s = links.sessions; s; s = s->next) {
       if (s->established && !strcmp(s->node, next)) {
+         /* An old next-hop decoder rejects unknown application kinds
+          * by closing its entire link. Mixed-version deployments must
+          * fail a node-event send locally rather than disrupt the mesh. */
+         if (!strcmp(dict_get(d,"kind",""),"node-event") &&
+             !(s->capabilities & 16u))
+            return false;
          return send_message(s, d);
       }
    }
@@ -1096,7 +1102,7 @@ static void establish(struct link_session *session) {
 
       if (caps) {
          dict_add(caps, "version", "2.1");
-         dict_add(caps, "features", "rig.menu,object.model,relay.files,hostlog.stream,identity.spki-binding-v1");
+         dict_add(caps, "features", "rig.menu,object.model,relay.files,hostlog.stream,node.event-v1,identity.spki-binding-v1");
          send_message(session, caps);
          dict_free(caps);
       }
@@ -1369,7 +1375,8 @@ void handle_frame(struct link_session *session, const char *data, size_t length)
             session->capabilities = (rr_wire_feature_has(features, "rig.menu") ? 1u : 0u) |
                                     (rr_wire_feature_has(features, "object.model") ? 2u : 0u) |
                                     (rr_wire_feature_has(features, "relay.files") ? 4u : 0u) |
-                                    (rr_wire_feature_has(features, "hostlog.stream") ? 8u : 0u);
+                                    (rr_wire_feature_has(features, "hostlog.stream") ? 8u : 0u) |
+                                    (rr_wire_feature_has(features, "node.event-v1") ? 16u : 0u);
          }
       }
    } else if (session->established && !strcmp(op, "link.introduce")) {
