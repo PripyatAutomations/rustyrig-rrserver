@@ -27,9 +27,11 @@ typedef struct {
    guint64 submitted_at_us;
    unsigned rate,lane_mask;
    size_t frames,offset;
+   gint graph_epoch;
    int16_t stereo[TCI_TX_MAX_FRAMES*2u];
 } tci_tx_item_t;
 static GMutex tci_tx_lock;
+static gint tci_tx_epoch; /* Incremented at every committed graph Apply. */
 static GHashTable *tci_tx_peers; /* UUID -> tci_backend_t*, under tci_tx_lock */
 typedef struct {
    rr_transport_t *socket;
@@ -65,6 +67,7 @@ bool rr_backend_tci_tx_submit(const char *uuid,const int16_t *stereo,
       if(item) {
          item->submitted_at_us=(guint64)g_get_monotonic_time();
          item->rate=rate;item->lane_mask=lane_mask;item->frames=frames;
+         item->graph_epoch=g_atomic_int_get(&tci_tx_epoch);
          memcpy(item->stereo,stereo,frames*2u*sizeof(stereo[0]));
          g_queue_push_tail(&peer->tx_queue,item);
          accepted=true;
@@ -72,6 +75,21 @@ bool rr_backend_tci_tx_submit(const char *uuid,const int16_t *stereo,
    }
    g_mutex_unlock(&tci_tx_lock);
    return accepted;
+}
+void rr_backend_tci_tx_route_epoch_changed(void) {
+   g_mutex_lock(&tci_tx_lock);
+   g_atomic_int_inc(&tci_tx_epoch);
+   if(tci_tx_peers) {
+      GHashTableIter iter;
+      gpointer key,value;
+      g_hash_table_iter_init(&iter,tci_tx_peers);
+      while(g_hash_table_iter_next(&iter,&key,&value)) {
+         tci_backend_t *t=value;
+         while(!g_queue_is_empty(&t->tx_queue))
+            g_free(g_queue_pop_head(&t->tx_queue));
+      }
+   }
+   g_mutex_unlock(&tci_tx_lock);
 }
 static void tci_tx_clear(tci_backend_t *t) {
    g_mutex_lock(&tci_tx_lock);
@@ -103,12 +121,14 @@ static void tci_tx_on_chrono(tci_backend_t *t,
       if(now-item->submitted_at_us<=200000u)break;
       g_free(g_queue_pop_head(&t->tx_queue));
    }
+   const gint assembled_epoch=g_atomic_int_get(&tci_tx_epoch);
    size_t available=0;
    unsigned expected_mask=0;
    for(GList *p=t->tx_queue.head;p;p=p->next) {
       const tci_tx_item_t *item=p->data;
       const unsigned channels=(item->lane_mask&3u)==3u?2u:1u;
-      if(item->rate!=48000u || channels!=chrono->channels ||
+      if(item->graph_epoch!=assembled_epoch ||
+         item->rate!=48000u || channels!=chrono->channels ||
          (expected_mask && expected_mask!=item->lane_mask) ||
          now-item->submitted_at_us>200000u)break;
       expected_mask=item->lane_mask;
@@ -136,7 +156,8 @@ static void tci_tx_on_chrono(tci_backend_t *t,
       complete=true;
    }
    g_mutex_unlock(&tci_tx_lock);
-   if(!complete)return; /* Protocol permits missing response if not ready. */
+   if(!complete || assembled_epoch!=g_atomic_int_get(&tci_tx_epoch))
+      return; /* A graph Apply revoked these input samples. */
    uint8_t packet[RR_TCI_HEADER_SIZE+RR_TCI_MAX_SAMPLES*2u];
    const size_t bytes=rr_tci_tx_audio_packet(t->receiver,48000u,
                               chrono->channels,pcm,frames,
