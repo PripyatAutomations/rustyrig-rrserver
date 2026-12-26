@@ -56,6 +56,17 @@ char *rrserver_audio_routing_snapshot(void);
 bool rrserver_audio_routing_sink_snapshot(rr_audio_route_document_t *out);
 /* Lightweight check for graph-owned physical cards, safe on PCM paths. */
 bool rrserver_audio_routing_has_physical_cards(void);
+/* Live selection changes affect PCM delivery at its next callback.
+ * These operate on one authoritative saved trunk identity, with no
+ * topology rebuild, worker restart, PTT action or allocation. Scripting
+ * may select only when no external SELECT CV owns the pair. */
+bool rrserver_audio_routing_selector_set(const char *trunk_id,unsigned selected);
+bool rrserver_audio_routing_selector_get(const char *trunk_id,
+                                        unsigned *selected);
+unsigned rrserver_audio_routing_selector_cv_emit(const char *source,
+                                                 unsigned source_pin,
+                                                 double volts);
+
 /* A saved per-rig backend PCM input cable, NOT a physical card capture
  * edge. Bridge RX and any direct backend producer must pass this gate. */
 bool rrserver_audio_routing_rtp_enabled(const char *rig_uuid);
