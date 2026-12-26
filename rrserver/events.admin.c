@@ -1595,8 +1595,9 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
    const bool is_hamlib = type && (!strcmp(type, "hamlib") || !strcmp(type, "hamlib-legacy"));
    const bool is_yaesu = type && !strcmp(type, "yaesu");
    const bool is_flrig = type && !strcmp(type, "flrig");
+   const bool is_tci = type && !strcmp(type, "tci");
    ok = ok && backend_stage_string(alias, 64) && rr_rig_config_alias_valid(alias) &&
-        (is_internal || is_hamlib || is_yaesu || is_flrig) && backend_stage_string(vfos, 64) &&
+        (is_internal || is_hamlib || is_yaesu || is_flrig || is_tci) && backend_stage_string(vfos, 64) &&
         rr_backend_vfo_spec_valid(vfos);
    if (ok) {
       for (const char *p = vfos; *p; p++) {
@@ -1614,7 +1615,15 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
            backend_stage_number(baud, 1, 65535) &&
            (!model || strlen(model) <= 32);
    }
-   if (ok && !is_internal && !is_flrig) {
+   if (ok && is_tci) {
+      /* Reuse endpoint for the URL, numeric field for the receiver index. */
+      ok=backend_stage_string(device,200) && *device &&
+         (g_str_has_prefix(device,"wss://") ||
+          g_str_has_prefix(device,"ws://127.0.0.1:") ||
+          g_str_has_prefix(device,"ws://localhost:")) &&
+         backend_stage_number(baud,0,7);
+   }
+   if (ok && !is_internal && !is_flrig && !is_tci) {
       ok = backend_stage_string(device, 200) && backend_stage_string(model, 32) && backend_stage_number(baud, 4800, 115200);
       if (ok) {
          long speed = strtol(baud, NULL, 10);
@@ -1711,8 +1720,9 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       goto backend_done;
    }
    const char *fields[] = {"backend", "vfos", "hamlib.device", "hamlib.model", "hamlib.baud",
-                           "yaesu.device", "yaesu.model", "flrig.host", "flrig.port"};
-   const char *values[] = {type, vfos, device, model, baud, device, model, device, baud};
+                           "yaesu.device", "yaesu.model", "flrig.host", "flrig.port",
+                           "tci.url", "tci.receiver"};
+   const char *values[] = {type, vfos, device, model, baud, device, model, device, baud, device, baud};
    gboolean saved = TRUE;
    sqlite3_stmt *stmt = NULL;
    /* Replace only fields owned by the SrvRouting backend editor.
@@ -1723,7 +1733,8 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
          "DELETE FROM server_rig_backend_settings WHERE alias=?1 AND key IN ("
          "'backend','vfos','hamlib.device','hamlib.model','hamlib.baud',"
          "'hamlib.tx-enabled','yaesu.device','yaesu.model','yaesu.baud',"
-         "'flrig.host','flrig.port','flrig.tx-enabled','deleted')",
+         "'flrig.host','flrig.port','flrig.tx-enabled',"
+         "'tci.url','tci.receiver','tci.tx-enabled','deleted')",
          -1, &stmt, NULL) == SQLITE_OK) {
       sqlite3_bind_text(stmt, 1, alias, -1, SQLITE_TRANSIENT);
       saved = sqlite3_step(stmt) == SQLITE_DONE;
@@ -1735,7 +1746,8 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       if (i >= 2 && is_internal) {
          continue;
       }
-      if (i >= 7 && !is_flrig) continue;
+      if (i >= 9 && !is_tci) continue;
+      if (i >= 7 && i <= 8 && !is_flrig) continue;
       if (i >= 5 && i <= 6 && !is_yaesu) {
          continue;
       }
@@ -1772,7 +1784,8 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
    }
    if (saved && !is_internal) {
       const char *key = is_yaesu ? "yaesu.baud" :
-                        is_flrig ? "flrig.tx-enabled" : "hamlib.tx-enabled";
+                        is_flrig ? "flrig.tx-enabled" :
+                        is_tci ? "tci.tx-enabled" : "hamlib.tx-enabled";
       const char *value = is_yaesu ? baud : (tx ? tx : "false");
       stmt = NULL;
       saved = sqlite3_prepare_v2(configdb,
