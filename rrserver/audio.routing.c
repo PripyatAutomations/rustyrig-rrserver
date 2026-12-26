@@ -8,6 +8,7 @@
 #endif
 #include "audio.routing.h"
 #include <librustyrig/audio.processors.h>
+#include <librustyrig/tci.graph.h>
 #include <librustyrig/compound.graph.h>
 #include <librustyaxe/core.h>
 #include <glib.h>
@@ -1350,6 +1351,22 @@ bool rrserver_audio_routing_sink_snapshot(rr_audio_route_document_t *out) {
  * build and walk the snapshot without holding the lock. No live DSP objects
  * or PTT state are exposed. The caller must validate a rig UUID first. */
 #ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+/* Expose TCI graph pins for an existing radio endpoint only when its
+ * admin configuration enables the outgoing backend or incoming listener.
+ * This is a visible dormant inventory, never a second TX/PTT authority. */
+static bool graph_snapshot_add_tci(rr_server_rig_t *radio,void *user) {
+   rr_audio_graph_t *graph=user;
+   const char *alias=rr_rig_registry_alias(rig.rigs,radio);
+   const char *uuid=rr_server_rig_id(radio);
+   if(!alias || !uuid)return false;
+   const char *listener=rr_rig_config_get(alias,"tci.listen.url");
+   const char *backend=rr_rig_config_get(alias,"backend");
+   if((!listener || !*listener) &&
+      (!backend || strcmp(backend,"tci")))return false;
+   /* Connection status is not inferred from configuration. */
+   (void)rr_tci_graph_add_blocks(graph,uuid,false,false,0,0);
+   return false;
+}
 static bool graph_snapshot_add_rig(rr_server_rig_t *radio, void *user) {
    rr_audio_route_document_t *document = user;
    const char *uuid = rr_server_rig_id(radio);
@@ -1376,6 +1393,10 @@ bool rrserver_audio_routing_graph_snapshot_all(rr_audio_graph_snapshot_t *out) {
       ok = !rr_rig_registry_foreach(rig.rigs, graph_snapshot_add_rig, document);
 #endif
    rr_audio_graph_t *graph = ok ? rr_audio_route_document_pcm_graph(document, 48000) : NULL;
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+   if(graph && rig.rigs)
+      rr_rig_registry_foreach(rig.rigs,graph_snapshot_add_tci,graph);
+#endif
    ok = graph && rr_audio_graph_snapshot(graph, out);
    rr_audio_graph_free(graph);
    g_free(document);
@@ -1390,6 +1411,12 @@ bool rrserver_audio_routing_graph_snapshot_rig(const char *rig_uuid, rr_audio_gr
    if (!graph) {
       return false;
    }
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+   if(rig.rigs) {
+      rr_server_rig_t *radio=rr_rig_registry_find_uuid(rig.rigs,rig_uuid);
+      if(radio)graph_snapshot_add_tci(radio,graph);
+   }
+#endif
    bool ok = rr_audio_graph_snapshot(graph, out);
    rr_audio_graph_free(graph);
    return ok;
