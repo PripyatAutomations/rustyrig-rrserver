@@ -110,6 +110,10 @@ extern void rr_backend_register_builtin_types(void);
 extern void rr_backend_yaesu_register(void);
 extern void rr_backend_flrig_register(void);
 extern void rr_backend_tci_register(void);
+/* Thread-safe bounded handoff from the graph's 48k TX HQ output callback
+ * to the TCI CAT worker. Never asserts PTT or creates a graph route. */
+bool rr_backend_tci_tx_submit(const char *rig_uuid,const int16_t *stereo,
+                              size_t frames,unsigned rate,unsigned lane_mask);
 /* True if flrig's independent TX safety latch is asserted. */
 extern bool rr_backend_flrig_tx_inhibited(const rr_backend_t *backend);
 typedef struct rr_flrig_diagnostics {
