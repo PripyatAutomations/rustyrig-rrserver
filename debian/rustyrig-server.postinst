@@ -263,6 +263,10 @@ if command -v db_get >/dev/null 2>&1 && db_get rustyrig/serial-users; then
         adduser "$user" rruser
     done
 fi
+# Only a fully initialized database with a real identity is eligible for
+# service startup. A failed postinst leaves no authorization marker.
+/usr/lib/rustyrig/rrserver-bootstrap-gate mark
+
 # Service mode is selected explicitly on first installation or via
 # dpkg-reconfigure. Never silently switch owners on a package upgrade.
 # The helper stops the old owner BEFORE changing private database/key ownership.
