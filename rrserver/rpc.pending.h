@@ -1,0 +1,23 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef RRSERVER_RPC_PENDING_H
+#define RRSERVER_RPC_PENDING_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+/* Main-loop owned RPC request registry. Enqueue success is never an ACK.
+ * Successful replies require BOTH matching correlation and trusted origin. */
+#define RR_SERVER_RPC_MAX_PENDING 256u
+bool rrserver_rpc_pending_add(const char *correlation,const char *peer,
+                              uint64_t expires_utc_ms);
+bool rrserver_rpc_pending_remove(const char *correlation);
+bool rrserver_rpc_pending_accept(const char *origin,const char *wire,
+                                 size_t length,uint64_t now_utc_ms);
+/* Sweep expired entries on the server event loop (NOT DSP). Invokes the
+ * callback before removing each matching entry. */
+typedef void (*rrserver_rpc_expired_fn)(const char *correlation,
+                                        const char *peer,void *user);
+size_t rrserver_rpc_pending_expire(uint64_t now_utc_ms,
+                  rrserver_rpc_expired_fn on_expire,void *user);
+size_t rrserver_rpc_pending_count(void);
+void rrserver_rpc_pending_clear(void);
+#endif
