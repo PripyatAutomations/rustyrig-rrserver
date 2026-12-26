@@ -155,6 +155,31 @@ static rrs_value_t *rrserver_script_graph(rrs_vm_t *vm,int argc,
    g_free(g);
    return out;
 }
+/* Server-local selector scripting. This controls only an existing,
+ * administrator-wired trunk and cannot add cables, claim PTT or activate
+ * a physical endpoint. SELECT CV takes precedence while connected. */
+static rrs_value_t *rrserver_script_selector(rrs_vm_t *vm,int argc,
+   const rrs_value_t *const args[],void *userdata) {
+   const gboolean set=GPOINTER_TO_INT(userdata)!=0;
+   if(argc!=(set?2:1) || rrs_value_type(args[0])!=RRS_STRING ||
+      !rrs_value_string(args[0]) || !*rrs_value_string(args[0]) ||
+      strlen(rrs_value_string(args[0]))>=64 ||
+      (set && (rrs_value_type(args[1])!=RRS_INT ||
+        rrs_value_int(args[1])<0 ||
+        rrs_value_int(args[1])>RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS))) {
+      rrs_vm_raise(vm,set?
+         "routing.server.selector.set(trunk_id, circuit): circuit 0=Off":
+         "routing.server.selector.get(trunk_id)");
+      return NULL;
+   }
+   const char *id=rrs_value_string(args[0]);
+   if(set)
+      return rrs_boolean(rrserver_audio_routing_selector_set(
+         id,(unsigned)rrs_value_int(args[1])));
+   unsigned selected=0u;
+   return rrserver_audio_routing_selector_get(id,&selected)?
+      rrs_integer(selected):rrs_null();
+}
 bool rrserver_script_register_graph(rrs_vm_t *vm) {
    return rrs_vm_register_native(vm,"routing.server.graph.nodes",
       rrserver_script_graph,GINT_TO_POINTER(1)) &&
@@ -165,5 +190,9 @@ bool rrserver_script_register_graph(rrs_vm_t *vm) {
       rrs_vm_register_native(vm,"routing.server.graph.upstream",
       rrserver_script_graph,GINT_TO_POINTER(4)) &&
       rrs_vm_register_native(vm,"routing.server.graph.downstream",
-      rrserver_script_graph,GINT_TO_POINTER(5));
+      rrserver_script_graph,GINT_TO_POINTER(5)) &&
+      rrs_vm_register_native(vm,"routing.server.selector.get",
+      rrserver_script_selector,GINT_TO_POINTER(0)) &&
+      rrs_vm_register_native(vm,"routing.server.selector.set",
+      rrserver_script_selector,GINT_TO_POINTER(1));
 }
