@@ -9,6 +9,7 @@
 #include "audio.routing.h"
 #include <librustyrig/audio.processors.h>
 #include <librustyrig/tci.graph.h>
+#include <librustyrig/message.route.h>
 #include <librustyrig/compound.graph.h>
 #include <librustyaxe/core.h>
 #include <glib.h>
@@ -688,6 +689,18 @@ bool rrserver_audio_routing_document_validate(const char *text, char *error, siz
       if (!valid && error && error_size) {
          g_strlcpy(error, "Unsupported PCM direction, feedback or clock path", error_size);
       }
+   }
+   if(valid) {
+      /* MESSAGE routes are independently executable, not a side effect of
+       * the PCM graph. Reject an Apply atomically when a remote trunk
+       * cannot be represented by the headless typed-wire engine. */
+      rr_audio_graph_t *messages=rr_audio_route_document_message_graph(doc);
+      valid=messages!=NULL;
+      rr_audio_graph_free(messages);
+      if(!valid && error && error_size)
+         g_strlcpy(error,
+           "MESSAGE Remote Trunk pins, capacity or wiring are invalid",
+           error_size);
    }
    g_free(doc);
    return valid;
