@@ -4,6 +4,7 @@
 #if !defined(__RRSERVER_GLOBALSTATE_H)
 #define __RRSERVER_GLOBALSTATE_H
 #include "build_config.h"
+#include <librustyaxe/logger.h>
 #include <rrserver/amp.h>
 #include <rrserver/atu.h>
 #include <rrserver/filters.h>
