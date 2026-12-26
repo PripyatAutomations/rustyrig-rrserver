@@ -141,3 +141,47 @@ time or link RTT with sample capture time.
   delay and sample-rate drift; verify recovered lag and uncertainty.
 
 Implementation builds and live tests are not claimed to have run.
+
+## Implementation progress (December 26, 2026)
+
+The shared `librustyrig` graph now registers `RR_AG_SIGNAL_MESSAGE`
+(4096-byte limit), plus declarative Node Message TX/RX, RPC Client/Service,
+and Remote Trunk IN/OUT blocks. These inherit existing typed wire IDs,
+connection, disconnection and fan-out. MESSAGE permits bidirectional
+request/reply pins without loosening PCM feedback prevention.
+
+`rpc.message.h` defines a bounded UTF-8 `RRPC1` request/reply envelope:
+kind (Q/R), UUID correlation, UTC expiry in milliseconds,
+method (or `ok`/`error` reply status), and body. It is data-only.
+`message.trunk.h` defines a named endpoint adapter with a configured
+remote node UUID, exact incoming origin/topic match, and explicit active
+state. The host's enqueue callback performs network scheduling; its ingress
+callback emits to graph wires after mesh signature/identity verification.
+Those host bindings and UI properties are not yet installed, so graph
+descriptors alone do not create live network trunks.
+
+Server RustyScript exposes:
+
+- `cluster.rpc.request(node_uuid, method, body, timeout_ms)`: returns
+  the correlation UUID if queued to the existing authenticated mesh.
+- `cluster.rpc.reply(origin_uuid, request_wire, "ok"/"error", body)`:
+  replies to a non-expired request body.
+- `cluster.rpc.parse(wire_body)`: returns a dictionary with
+  `reply`, `correlation`, `method`, `body`, `expires_utc_ms`,
+  and `expired`, or null for invalid data.
+
+Wire topics are `user.rpc.request`, `user.rpc.reply`, and
+`user.trunk.<endpoint>`. Scripts still consume `cluster.node.message`
+only after explicitly subscribing; handlers must check the trusted event
+origin and authenticated flag, reject expired requests, authorize the
+requested method against local policy, and deduplicate correlation IDs.
+The packet's method string is NEVER executable authority. A reply must
+be accepted only from the node to which its original request was sent.
+Request enqueue success is not remote acceptance or completion.
+
+Outstanding: bind graph block properties and persistent remote trunk
+identities to rrserver/rrclient runtime adapters, method registry/ACL
+and reply correlation table, response timeout processing,
+resource snapshot/subscription integration, observable counters,
+and authenticated multi-node integration tests. CI/build not run for
+this slice.
