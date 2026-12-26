@@ -24,6 +24,14 @@ size_t rrserver_rpc_pending_expire(uint64_t now_utc_ms,
  * network reconnect even when each packet uses a fresh transport nonce. */
 bool rrserver_rpc_request_admit(const char *origin,const char *correlation,
                                 uint64_t expires_utc_ms,uint64_t now_utc_ms);
+typedef struct {
+   uint64_t outbound_registered, outbound_completed;
+   uint64_t outbound_rejected, outbound_expired;
+   uint64_t inbound_accepted, inbound_rejected;
+   size_t pending;
+} rrserver_rpc_stats_t;
+/* Snapshot only; no periodic broadcast or implicit live subscription. */
+void rrserver_rpc_stats_snapshot(rrserver_rpc_stats_t *out);
 size_t rrserver_rpc_pending_count(void);
 void rrserver_rpc_pending_clear(void);
 #endif
