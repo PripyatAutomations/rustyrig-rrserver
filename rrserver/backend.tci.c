@@ -18,7 +18,7 @@
 typedef struct {
    rr_transport_t *socket;
    char *url,*pin,*ca_file;
-   guint receiver;
+   guint receiver,audio_channels;
    rr_server_rig_t *owner; /* only borrowed for existing backend RX graph gate */
    gint64 retry_at;
    bool open,closing,ptt,ptt_known;
@@ -65,7 +65,9 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
        * the peer retains its default audio format. The graph's own FIR
        * converts to the 16 kHz RX bus without a hidden media route. */
       const char *rate="audio_samplerate:48000;";
-      const char *channels="audio_stream_channels:1;";
+      char channels[48];
+      g_snprintf(channels,sizeof(channels),"audio_stream_channels:%u;",
+                 t->audio_channels);
       const char *format="audio_stream_sample_type:int16;";
       char start[40];
       g_snprintf(start,sizeof(start),"audio_start:%u;",t->receiver);
@@ -181,7 +183,9 @@ static bool create(rr_backend_t *b) {
    const char *pin=rr_backend_config_get(b,"tci.pin-sha256");
    const char *ca=rr_backend_config_get(b,"tci.ca-file");
    int receiver=rr_backend_config_get_int(b,"tci.receiver",0);
+   int audio_channels=rr_backend_config_get_int(b,"tci.audio-channels",1);
    if(receiver<0 || receiver>7 ||
+      (audio_channels!=1 && audio_channels!=2) ||
       !tci_endpoint_valid(url,rr_backend_config_get_bool(
          b,"tci.allow-insecure-remote",true))) {
       rr_backend_log(b,LOG_WARN,"backend.tci",
@@ -193,6 +197,7 @@ static bool create(rr_backend_t *b) {
    t->pin=g_strdup(pin?pin:"");
    t->ca_file=g_strdup(ca?ca:"");
    t->receiver=(guint)receiver;
+   t->audio_channels=(guint)audio_channels;
    t->owner=b->owner;
    if(!t->url || !t->pin || !t->ca_file) {
       g_free(t->url);g_free(t->pin);g_free(t->ca_file);g_free(t);
