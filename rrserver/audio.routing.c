@@ -752,7 +752,6 @@ static bool server_graph_selection_only(const rr_audio_route_document_t *old,
       return false;
    rr_audio_route_document_t *comparison=g_memdup2(next,sizeof(*next));
    if(!comparison)return false;
-   bool changed=false;
    for(unsigned i=0;i<old->trunk_count;i++) {
       const rr_audio_route_trunk_t *prev=&old->trunks[i];
       rr_audio_route_trunk_t *now=&comparison->trunks[i];
@@ -762,11 +761,9 @@ static bool server_graph_selection_only(const rr_audio_route_document_t *old,
          g_free(comparison);
          return false;
       }
-      if(prev->switch_selected!=now->switch_selected)changed=true;
       now->switch_selected=prev->switch_selected;
    }
-   const bool only=changed &&
-      memcmp(old,comparison,sizeof(*old))==0;
+   const bool only=memcmp(old,comparison,sizeof(*old))==0;
    g_free(comparison);
    return only;
 }
@@ -783,6 +780,23 @@ bool rrserver_audio_routing_apply(const char *text) {
     * rate/IC/tone prepare-publish cycle, retaining worker generations.
     * PCM callbacks read the selected circuit under route_lock. */
    g_mutex_lock(&route_lock);
+   /* A CV-owned SELECT is live execution state. A stale editor snapshot
+    * may update topology but must not overwrite the current CV position. */
+   for(unsigned i=0;route_doc && i<next->trunk_count;i++) {
+      rr_audio_route_trunk_t *incoming=&next->trunks[i];
+      for(unsigned j=0;j<route_doc->trunk_count;j++) {
+         const rr_audio_route_trunk_t *live=&route_doc->trunks[j];
+         if(strcmp(incoming->id,live->id))continue;
+         if(incoming->switch_mode==live->switch_mode &&
+            incoming->switch_cv_source[0] &&
+            !strcmp(incoming->switch_cv_source,live->switch_cv_source) &&
+            incoming->switch_cv_pin==live->switch_cv_pin &&
+            incoming->switch_cv_face==live->switch_cv_face)
+            incoming->switch_selected=
+               MIN(live->switch_selected,incoming->circuits);
+         break;
+      }
+   }
    if(server_graph_selection_only(route_doc,next)) {
       rr_audio_route_document_t *old=route_doc;
       route_doc=next;
