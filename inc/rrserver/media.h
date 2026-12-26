@@ -30,6 +30,12 @@ extern void rrserver_media_audio_shutdown(void);
 extern void rrserver_media_audio_attach_rig(struct rr_server_rig *radio);
 extern void rrserver_media_audio_detach_rig(struct rr_server_rig *radio);
 extern void rrserver_media_rx_pcm(struct rr_server_rig *radio, const void *samples, size_t len);
+/* TCI RX PCM enters the same explicitly patched backend capture route.
+ * Distinct producer format keeps its FIR independent of physical capture.
+ * Only mono S16LE/F32LE and supported source rates are admitted. */
+extern void rrserver_media_rx_pcm_tci(struct rr_server_rig *radio,
+                                     const void *samples, size_t len,
+                                     unsigned rate, unsigned sample_format);
 /* Cumulative actual encoded AUDIO frames (not PCM sample frames).
  * RX sent counts successful subscriber deliveries; TX received counts
  * decoder-ingress acceptance. Both are per rig UUID since server start. */
