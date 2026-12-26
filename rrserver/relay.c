@@ -1408,14 +1408,15 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
        * A valid request remains data: no default method execution. */
       if(!strcmp(topic,"user.rpc.request")) {
          rr_rpc_message_t *request=g_new0(rr_rpc_message_t,1);
+         const uint64_t now_ms=(uint64_t)(g_get_real_time()/1000);
          bool valid=request &&
             rr_rpc_message_decode(body,body_len,request) &&
             !request->reply &&
-            !rr_rpc_message_expired(request,
-                                   (uint64_t)(g_get_real_time()/1000));
+            rrserver_rpc_request_admit(origin,request->correlation,
+                                      request->expires_utc_ms,now_ms);
          g_free(request);
          if(!valid) {
-            Log(LOG_WARN,"mesh.rpc","Rejected malformed or expired RPC request from %s",origin);
+            Log(LOG_WARN,"mesh.rpc","Rejected malformed, duplicate or expired RPC request from %s",origin);
             goto done;
          }
       }
