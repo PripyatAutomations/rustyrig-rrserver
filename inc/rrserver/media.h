@@ -37,6 +37,11 @@ extern void rrserver_media_rx_pcm_tci(struct rr_server_rig *radio,
                                      const void *samples, size_t len,
                                      unsigned rate, unsigned sample_format,
                                      unsigned channels);
+/* Bounded TCI IQ ingress: manager-context FFT and RF media subscription,
+ * gated by an explicitly connected IQ OUT -> Waterfall IQ IN cable. */
+extern void rrserver_media_tci_iq_frame(const char *rig_uuid,
+                                       uint64_t center_hz,
+                                       const uint8_t *packet,size_t length);
 /* Cumulative actual encoded AUDIO frames (not PCM sample frames).
  * RX sent counts successful subscriber deliveries; TX received counts
  * decoder-ingress acceptance. Both are per rig UUID since server start. */
