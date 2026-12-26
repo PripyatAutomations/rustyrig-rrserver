@@ -3445,7 +3445,7 @@ void rrserver_media_tci_iq_frame(const char *uuid,uint64_t center_hz,
    g_strlcpy(job->uuid,uuid,sizeof(job->uuid));
    job->center_hz=center_hz;job->length=length;
    memcpy(job->data,packet,length);
-   g_main_context_invoke_full(NULL,G_PRIORITY_LOW,
+   g_main_context_invoke_full(g_main_context_default(),G_PRIORITY_LOW,
              tci_iq_on_manager,job,g_free);
 }
 bool rrserver_media_sdr_waterfall_register(const char *base, const char *room) {
