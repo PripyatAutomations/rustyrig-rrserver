@@ -229,6 +229,29 @@ static rrs_value_t *rrserver_script_rpc_parse(rrs_vm_t *vm,int argc,
    if(!ok) {rrs_value_free(v);return NULL;}
    return v;
 }
+/* On-demand observation only. Never stream RPC health to every mesh
+ * peer; consumers subscribe to higher-level metrics explicitly. */
+static rrs_value_t *rrserver_script_rpc_stats(rrs_vm_t *vm,int argc,
+       const rrs_value_t *const args[],void *unused) {
+   (void)args;(void)unused;
+   if(argc!=0) {
+      rrs_vm_raise(vm,"cluster.rpc.stats()");
+      return NULL;
+   }
+   rrserver_rpc_stats_t stats={0};
+   rrserver_rpc_stats_snapshot(&stats);
+   rrs_value_t *v=rrs_dictionary();
+   if(!v)return NULL;
+   bool ok=site_put(v,"pending",rrs_integer((int64_t)stats.pending)) &&
+      site_put(v,"outbound_registered",rrs_integer((int64_t)stats.outbound_registered)) &&
+      site_put(v,"outbound_completed",rrs_integer((int64_t)stats.outbound_completed)) &&
+      site_put(v,"outbound_rejected",rrs_integer((int64_t)stats.outbound_rejected)) &&
+      site_put(v,"outbound_expired",rrs_integer((int64_t)stats.outbound_expired)) &&
+      site_put(v,"inbound_accepted",rrs_integer((int64_t)stats.inbound_accepted)) &&
+      site_put(v,"inbound_rejected",rrs_integer((int64_t)stats.inbound_rejected));
+   if(!ok) {rrs_value_free(v);return NULL;}
+   return v;
+}
 /* Local-only lifecycle operations: cancel removes the pending reply
  * expectation; it does not send a remote cancellation request. */
 static rrs_value_t *rrserver_script_rpc_pending(rrs_vm_t *vm,int argc,
@@ -254,7 +277,8 @@ static bool rrserver_script_register_all(rrs_vm_t *vm) {
           rrs_vm_register_native(vm,"cluster.rpc.reply",rrserver_script_rpc_reply,NULL) &&
           rrs_vm_register_native(vm,"cluster.rpc.parse",rrserver_script_rpc_parse,NULL) &&
           rrs_vm_register_native(vm,"cluster.rpc.pending",rrserver_script_rpc_pending,GINT_TO_POINTER(0)) &&
-          rrs_vm_register_native(vm,"cluster.rpc.cancel",rrserver_script_rpc_pending,GINT_TO_POINTER(1));
+          rrs_vm_register_native(vm,"cluster.rpc.cancel",rrserver_script_rpc_pending,GINT_TO_POINTER(1)) &&
+          rrs_vm_register_native(vm,"cluster.rpc.stats",rrserver_script_rpc_stats,NULL);
 }
 
 /* Timeout is a terminal outcome. Expired calls are removed even if
