@@ -1385,6 +1385,11 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
              "Rejected addressed node-event from %s: disabled or invalid payload",origin);
          goto done;
       }
+      /* Authenticated, one-time pair readiness probes are control-plane
+       * messages. Consume them before ordinary MESSAGE dispatch, and never
+       * expose probe nonces to scripts. */
+      if(rrserver_message_routes_probe_ingest(origin,topic,body))
+         goto done;
       /* The typed trunk receiver is sourced from the ACTIVE saved routing
        * graph, not from topic names alone. No default script execution. */
       if(g_str_has_prefix(topic,"user.trunk.")) {
