@@ -38,6 +38,8 @@ static void message_snapshot_release(message_snapshot_t *entry) {
    if(dead)message_snapshot_free(entry);
 }
 void rrserver_message_routes_reset(void) {
+   /* The probe mutex/table are reset below by explicit graph generation.
+    * Never keep an acknowledged lease across a server relay shutdown. */
    g_mutex_lock(&message_cache_lock);
    message_snapshot_t *old=message_cache;
    message_cache=NULL;
@@ -87,6 +89,168 @@ static message_snapshot_t *message_snapshot_acquire(void) {
       return prepared;
    }
    return NULL;
+}
+/* Small control-plane handshake table. A positive status requires a
+ * fresh authenticated echo from the exact peer AND a currently committed
+ * local outbound wire. It is not a media stream or PTT authorization. */
+#define RR_TRUNK_PROBE_MAX 128u
+#define RR_TRUNK_PROBE_INTERVAL_US (5 * G_USEC_PER_SEC)
+#define RR_TRUNK_PROBE_EXPIRY_US (13 * G_USEC_PER_SEC)
+typedef struct {
+   char id[64],peer[37],endpoint[65],nonce[37];
+   gint64 last_sent_us,last_ack_us;
+   uint64_t generation;
+} trunk_probe_t;
+static GMutex probe_lock;
+static trunk_probe_t probes[RR_TRUNK_PROBE_MAX];
+static unsigned probe_count;
+static uint64_t probe_generation=UINT64_MAX;
+static trunk_probe_t *probe_get_locked(const char *id,const char *peer,
+                                      const char *endpoint,uint64_t gen,
+                                      bool allocate) {
+   if(probe_generation!=gen) {
+      memset(probes,0,sizeof(probes));probe_count=0;
+      probe_generation=gen;
+   }
+   for(unsigned i=0;i<probe_count;i++) {
+      trunk_probe_t *t=&probes[i];
+      if(!strcmp(t->id,id) && !g_ascii_strcasecmp(t->peer,peer) &&
+         !strcmp(t->endpoint,endpoint))return t;
+   }
+   if(!allocate || probe_count>=RR_TRUNK_PROBE_MAX)return NULL;
+   trunk_probe_t *t=&probes[probe_count++];
+   g_strlcpy(t->id,id,sizeof(t->id));
+   g_strlcpy(t->peer,peer,sizeof(t->peer));
+   g_strlcpy(t->endpoint,endpoint,sizeof(t->endpoint));
+   t->generation=gen;
+   return t;
+}
+static bool probe_topic_parse(const char *topic,const char *prefix,
+                              const char **endpoint) {
+   const size_t len=strlen(prefix);
+   if(!topic || !g_str_has_prefix(topic,prefix) || !topic[len] ||
+      strlen(topic+len)>64u)return false;
+   for(const char *p=topic+len;*p;p++)
+      if(!g_ascii_isalnum(*p) && *p!='.' && *p!='_' && *p!='-')
+         return false;
+   *endpoint=topic+len;
+   return true;
+}
+void rrserver_message_routes_probe_poll(void) {
+   if(!cfg_get_bool("mesh.node-messages.enabled",false) ||
+      !cfg_get_bool("mesh.message-trunks.enabled",false))return;
+   message_snapshot_t *snap=message_snapshot_acquire();
+   if(!snap)return;
+   const gint64 now=g_get_monotonic_time();
+   unsigned emitted=0;
+   for(unsigned i=0;i<snap->doc->addon_count && emitted<8u;i++) {
+      const rr_audio_route_addon_t *node=&snap->doc->addons[i];
+      rr_message_trunk_t trunk={0};bool output=false;
+      if(!rr_audio_route_message_trunk_config(node,&trunk,&output) ||
+         (output && !trunk.paired) ||
+         !rr_audio_route_message_peer_ready(snap->doc,trunk.remote_node,
+                                                  trunk.endpoint,false))
+         continue;
+      char nonce[37]={0};
+      g_mutex_lock(&probe_lock);
+      trunk_probe_t *slot=probe_get_locked(node->id,trunk.remote_node,
+                                  trunk.endpoint,snap->generation,true);
+      if(slot && (!slot->last_sent_us ||
+                  now-slot->last_sent_us>=RR_TRUNK_PROBE_INTERVAL_US)) {
+         gchar *random=g_uuid_string_random();
+         if(random) {
+            g_strlcpy(slot->nonce,random,sizeof(slot->nonce));
+            g_strlcpy(nonce,random,sizeof(nonce));
+            g_free(random);
+            slot->last_sent_us=now;
+         }
+      }
+      g_mutex_unlock(&probe_lock);
+      if(!*nonce)continue;
+      char topic[96];
+      g_snprintf(topic,sizeof(topic),"user.trunk.probe.%s",trunk.endpoint);
+      if(rrserver_relay_node_message(trunk.remote_node,topic,nonce))
+         emitted++;
+   }
+   message_snapshot_release(snap);
+}
+bool rrserver_message_routes_probe_ingest(const char *origin,
+                                          const char *topic,const char *body) {
+   const char *endpoint=NULL;
+   bool ack=probe_topic_parse(topic,"user.trunk.probe.ack.",&endpoint);
+   if(!ack && !probe_topic_parse(topic,"user.trunk.probe.",&endpoint))
+      return false;
+   /* Return true for all parsed probe topics, including rejected payloads,
+    * so probes can never escape to ordinary script MESSAGE dispatch. */
+   if(!cfg_get_bool("mesh.node-messages.enabled",false) ||
+      !cfg_get_bool("mesh.message-trunks.enabled",false) ||
+      !origin || !g_uuid_string_is_valid(origin) ||
+      !body || !g_uuid_string_is_valid(body))return true;
+   message_snapshot_t *snap=message_snapshot_acquire();
+   if(!snap)return true;
+   if(ack) {
+      const gint64 now=g_get_monotonic_time();
+      g_mutex_lock(&probe_lock);
+      for(unsigned i=0;i<probe_count;i++) {
+         trunk_probe_t *slot=&probes[i];
+         if(probe_generation==snap->generation &&
+            slot->generation==snap->generation &&
+            !g_ascii_strcasecmp(slot->peer,origin) &&
+            !strcmp(slot->endpoint,endpoint) &&
+            !g_ascii_strcasecmp(slot->nonce,body) &&
+            slot->last_sent_us>0 &&
+            now-slot->last_sent_us<RR_TRUNK_PROBE_EXPIRY_US) {
+            slot->last_ack_us=now;
+            slot->nonce[0]=0; /* one-time acknowledgement */
+         }
+      }
+      g_mutex_unlock(&probe_lock);
+   } else if(rr_audio_route_message_peer_ready(snap->doc,origin,
+                                               endpoint,true)) {
+      char reply_topic[96];
+      g_snprintf(reply_topic,sizeof(reply_topic),
+                 "user.trunk.probe.ack.%s",endpoint);
+      (void)rrserver_relay_node_message(origin,reply_topic,body);
+   }
+   message_snapshot_release(snap);
+   return true;
+}
+char *rrserver_message_routes_status_batch(void) {
+   message_snapshot_t *snap=message_snapshot_acquire();
+   if(!snap)return g_strdup("");
+   GString *row=g_string_sized_new(256);
+   if(!row) {message_snapshot_release(snap);return NULL;}
+   const gint64 now=g_get_monotonic_time();
+   for(unsigned i=0;i<snap->doc->addon_count;i++) {
+      const rr_audio_route_addon_t *node=&snap->doc->addons[i];
+      rr_message_trunk_t trunk={0};bool output=false;
+      if(!rr_audio_route_message_trunk_config(node,&trunk,&output))continue;
+      const bool tx=(trunk.paired || !output) &&
+         rr_audio_route_message_peer_ready(snap->doc,trunk.remote_node,
+                                                trunk.endpoint,false);
+      const bool rx=(trunk.paired || output) &&
+         rr_audio_route_message_peer_ready(snap->doc,trunk.remote_node,
+                                                trunk.endpoint,true);
+      const char *state="unwired";
+      if(tx || rx) {
+         state="disconnected";
+         if(rrserver_links_route(trunk.remote_node)) {
+            state="connecting";
+            g_mutex_lock(&probe_lock);
+            trunk_probe_t *slot=probe_get_locked(node->id,trunk.remote_node,
+                         trunk.endpoint,snap->generation,false);
+            if(slot && slot->last_ack_us &&
+               now>=slot->last_ack_us &&
+               now-slot->last_ack_us<RR_TRUNK_PROBE_EXPIRY_US)
+               state="connected";
+            g_mutex_unlock(&probe_lock);
+         }
+      }
+      /* Native add-on identifiers are constrained to [A-Za-z0-9_.-]. */
+      g_string_append_printf(row,"%s=%s;",node->id,state);
+   }
+   message_snapshot_release(snap);
+   return g_string_free(row,FALSE);
 }
 typedef struct {
    const rr_audio_route_document_t *doc;
