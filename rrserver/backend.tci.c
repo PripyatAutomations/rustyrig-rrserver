@@ -52,7 +52,8 @@ typedef struct {
    guint64 ptt_echo_count;
    rr_vfo_data_t state[MAX_VFOS];
    bool known[MAX_VFOS];
-   guint64 rx_audio_frames,iq_samples;
+   guint64 rx_audio_frames,iq_samples,iq_center_hz;
+   gint64 iq_last_spectrum_us;
    char last_error[160];
 } tci_backend_t;
 static tci_backend_t *tci(rr_backend_t *b) {
@@ -262,6 +263,7 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
    tci_backend_t *t=context;
    if(ev==RR_TRANSPORT_EVENT_OPEN) {
       t->open=true;t->closing=false;t->tx_granted=false;
+      t->iq_center_hz=0;t->iq_last_spectrum_us=0;
       g_atomic_int_set(&t->tx_ready,0);
       tci_tx_clear(t);
       /* The reference TCI implementations support 48 kHz, not 16 kHz.
@@ -308,8 +310,20 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
          } else if(stream.type==RR_TCI_IQ_STREAM) {
             /* TCI length is a count of scalar I and Q samples.
              * Counters show complex frames, never double the rate. */
-            if(stream.channels==2u && !(stream.payload_samples&1u))
+            if(stream.channels==2u && !(stream.payload_samples&1u)) {
                t->iq_samples+=stream.payload_samples/2u;
+               const gint64 now=g_get_monotonic_time();
+               /* The core context owns the actual FFT and network event.
+                * A 10 Hz ceiling keeps all downstream allocations bounded
+                * independently of the source IQ sample clock. */
+               if(t->iq_center_hz &&
+                  (!t->iq_last_spectrum_us ||
+                   now-t->iq_last_spectrum_us>=100000)) {
+                  t->iq_last_spectrum_us=now;
+                  rrserver_media_tci_iq_frame(t->rig_uuid,
+                       t->iq_center_hz,data,length);
+               }
+            }
          } else if(stream.type==RR_TCI_RX_AUDIO_STREAM) {
             t->rx_audio_frames+=stream.channels?
                stream.payload_samples/stream.channels:0u;
@@ -337,6 +351,8 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
       if(rr_tci_command_parse((const char*)data+start,n,&cmd)) {
          rr_tci_operation_t op=rr_tci_request_decode(&cmd,&req);
          if(req.receiver==t->receiver) {
+            if(op==RR_TCI_SET_DDS && req.frequency_hz)
+               t->iq_center_hz=req.frequency_hz;
             if(op==RR_TCI_SET_VFO && req.channel<MAX_VFOS) {
                t->state[req.channel].freq=(long)req.frequency_hz;
                t->state[req.channel].id=(rr_vfo_t)req.channel;
