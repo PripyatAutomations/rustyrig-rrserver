@@ -969,6 +969,32 @@ bool rrserver_audio_routing_plan_rig(const char *uuid, rr_audio_route_matrix_t *
    rrserver_audio_route_t state = rrserver_audio_routing_current_rig(uuid);
    return rr_audio_route_compile_matrix(&state, out);
 }
+/* Modem PCM uses the same saved trunk terminal identities as Remote
+ * Routing. The per-buffer modem planner checks the active selector before
+ * passing PCM to a network or HQ playback mixer. */
+static bool server_modem_selector_live_locked(const char *uuid,
+                                              const char *name,
+                                              bool network) {
+   if(!route_doc || !uuid || !name) return false;
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+   rr_server_rig_t *radio=rig.rigs?
+      rr_rig_registry_find_uuid(rig.rigs,uuid):NULL;
+   const char *alias=radio?rr_rig_registry_public_alias(rig.rigs,radio):NULL;
+#else
+   const char *alias=NULL;
+#endif
+   if(!alias || !*alias)return true;
+   char source[192],destination[160];
+   const bool script=g_str_has_prefix(name,"rrs.");
+   if(script)
+      g_strlcpy(source,name,sizeof(source));
+   else
+      g_snprintf(source,sizeof(source),"%s.modem.%s",alias,name);
+   g_snprintf(destination,sizeof(destination),"%s.%s",alias,
+              network?"gain.codec":"mix.tx.lq");
+   return rr_audio_route_trunk_pcm_link_active(route_doc,source,
+      script?0u:1u,destination,0u);
+}
 bool rrserver_audio_routing_plan_modem(const char *uuid, const char *name, rr_audio_route_matrix_t *out) {
    if (!out || !uuid || !name) {
       return false;
@@ -979,6 +1005,10 @@ bool rrserver_audio_routing_plan_modem(const char *uuid, const char *name, rr_au
    g_mutex_lock(&route_lock);
    if (route_doc) {
       rr_audio_route_document_modem_state(route_doc, uuid, name, &state.aux_to_transport, &state.aux_to_playback);
+      state.aux_to_transport=state.aux_to_transport &&
+         server_modem_selector_live_locked(uuid,name,true);
+      state.aux_to_playback=state.aux_to_playback &&
+         server_modem_selector_live_locked(uuid,name,false);
    }
    g_mutex_unlock(&route_lock);
    return rr_audio_route_compile_matrix(&state, out);
@@ -1077,10 +1107,12 @@ void rrserver_audio_routing_script_status(const char *rig_uuid, const char *sour
       const rr_audio_route_modem_t *m = &route_doc->modems[i];
       if (!g_ascii_strcasecmp(m->rig_uuid, rig_uuid) && !strcmp(m->name, source) && !m->inherit_routing) {
          if (network) {
-            *network = m->network;
+            *network = m->network &&
+               server_modem_selector_live_locked(rig_uuid,source,true);
          }
          if (playback) {
-            *playback = m->playback;
+            *playback = m->playback &&
+               server_modem_selector_live_locked(rig_uuid,source,false);
          }
          break;
       }
@@ -1099,7 +1131,9 @@ void rrserver_audio_routing_script_routes(const char *source, rrserver_script_pc
    g_mutex_lock(&route_lock);
    for (unsigned i = 0; route_doc && i < route_doc->modem_count; i++) {
       const rr_audio_route_modem_t *m = &route_doc->modems[i];
-      if (strcmp(m->name, source) || m->inherit_routing || (!m->network && !m->playback)) {
+      if (strcmp(m->name, source) || m->inherit_routing ||
+          !( (m->network && server_modem_selector_live_locked(m->rig_uuid,source,true)) ||
+             (m->playback && server_modem_selector_live_locked(m->rig_uuid,source,false)) )) {
          continue;
       }
       if (count < RR_AUDIO_ROUTE_MAX_MODEMS) {
