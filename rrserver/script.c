@@ -3,6 +3,7 @@
 #include <rrscript/host.h>
 #include <librustyaxe/core.h>
 #include <rrserver/rig.registry.h>
+#include <rrserver/relay.h>
 #include <rrserver/globalstate.h>
 #include <rrserver/gpio.blocks.h>
 #include <errno.h>
@@ -103,11 +104,27 @@ static rrs_value_t *rrserver_script_site(rrs_vm_t *vm,int argc,
    }
    return out;
 }
+/* Delivers a data-only event to an explicitly opted-in destination.
+ * No automatic remote script execution, method dispatch or PTT authority. */
+static rrs_value_t *rrserver_script_node_send(rrs_vm_t *vm,int argc,
+       const rrs_value_t *const args[],void *unused) {
+   (void)unused;
+   if(argc!=3 || rrs_value_type(args[0])!=RRS_STRING ||
+      rrs_value_type(args[1])!=RRS_STRING ||
+      rrs_value_type(args[2])!=RRS_STRING) {
+      rrs_vm_raise(vm,"cluster.node.send(node_uuid, user.topic, body)");
+      return NULL;
+   }
+   return rrs_boolean(rrserver_relay_node_message(
+      rrs_value_string(args[0]),rrs_value_string(args[1]),
+      rrs_value_string(args[2])));
+}
 static bool rrserver_script_register_all(rrs_vm_t *vm) {
    return rrserver_script_register_graph(vm) && rrserver_script_register_gpio(vm) &&
           rrs_vm_register_native(vm, "routing.server.tone.detect", rrserver_script_tone_detect, NULL) &&
           rrs_vm_register_native(vm,"cluster.site.info",rrserver_script_site,GINT_TO_POINTER(0)) &&
-          rrs_vm_register_native(vm,"cluster.site.rigs",rrserver_script_site,GINT_TO_POINTER(1));
+          rrs_vm_register_native(vm,"cluster.site.rigs",rrserver_script_site,GINT_TO_POINTER(1)) &&
+          rrs_vm_register_native(vm,"cluster.node.send",rrserver_script_node_send,NULL);
 }
 
 rrscript_host_t *rrserver_script_host;
