@@ -58,6 +58,7 @@ void rrserver_script_shutdown(void);
 #endif
 #include <rrserver/files.h>
 #include <rrserver/backend.h>
+#include <rrserver/tci.listener.h>
 #include <rrserver/cfg.rig.h>
 #include <librrprotocol/bridge.config.h>
 #include <rrserver/bridge.manager.h>
@@ -1206,6 +1207,10 @@ int main(int argc, char **argv) {
       exit(EXIT_FAILURE);
    }
 
+   /* TCI listeners attach to specific registered rigs and never replace
+    * the conventional rrserver TLS/mesh service. */
+   if(!rrserver_tci_listeners_init())
+      Log(LOG_WARN,"tci.listener","One or more TCI listener endpoints failed validation");
    Log(LOG_INFO, "core", "Rig backends initialized; configuring rig rooms");
    if (rrserver_rig_rooms_init()) {
       Log(LOG_CRIT, "core", "Unable to configure rig rooms");
@@ -1493,6 +1498,7 @@ int main(int argc, char **argv) {
    webcam_shutdown();
    rrserver_objects_fini();
 
+   rrserver_tci_listeners_shutdown();
    rr_backend_fini();
    rr_gpio_blocks_shutdown(); /* Drain GPIO worker before releasing line leases. */
    rr_hardware_free(rig.hardware);
