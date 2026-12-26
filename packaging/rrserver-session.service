@@ -9,6 +9,7 @@ StartLimitBurst=10
 Type=simple
 WorkingDirectory=/var/lib/rustyrig
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
+ExecStartPre=/usr/lib/rustyrig/rrserver-bootstrap-gate check desktop
 ExecStart=/usr/bin/rrserver -f /etc/rustyrig/rrserver.cfg
 Restart=on-failure
 RestartSec=5s
