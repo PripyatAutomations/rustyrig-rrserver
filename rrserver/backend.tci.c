@@ -60,11 +60,18 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
    tci_backend_t *t=context;
    if(ev==RR_TRANSPORT_EVENT_OPEN) {
       t->open=true;t->closing=false;
-      /* Only 16k mono S16 is admitted by the legacy backend RX PCM
-       * endpoint. No silent conversion from IQ, float or stereo. */
-      const char *rate="audio_samplerate:16000;";
-      const char *start="audio_start:0;";
+      /* The reference TCI implementations support 48 kHz, not 16 kHz.
+       * Request mono S16 explicitly; float32 mono is also accepted if
+       * the peer retains its default audio format. The graph's own FIR
+       * converts to the 16 kHz RX bus without a hidden media route. */
+      const char *rate="audio_samplerate:48000;";
+      const char *channels="audio_stream_channels:1;";
+      const char *format="audio_stream_sample_type:0;";
+      char start[40];
+      g_snprintf(start,sizeof(start),"audio_start:%u;",t->receiver);
       rr_transport_send_message(socket,rate,strlen(rate));
+      rr_transport_send_message(socket,channels,strlen(channels));
+      rr_transport_send_message(socket,format,strlen(format));
       rr_transport_send_message(socket,start,strlen(start));
       return;
    }
@@ -90,11 +97,15 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
          else if(stream.type==RR_TCI_RX_AUDIO_STREAM) {
             t->rx_audio_frames+=stream.channels?
                stream.payload_samples/stream.channels:0u;
-            if(t->owner && stream.format==RR_TCI_INT16 &&
-               stream.channels==1u && stream.sample_rate==16000u &&
-               stream.payload_samples && stream.payload_samples<=960u)
-               rrserver_media_rx_pcm(t->owner,stream.payload,
-                                     stream.payload_size);
+            /* Mono float or int16 is converted by the existing graph
+             * engine, never by a second bespoke TCI mixer. Other stream
+             * formats are counted but not silently interpreted as PCM. */
+            if(t->owner && stream.channels==1u &&
+               (stream.format==RR_TCI_INT16 ||
+                stream.format==RR_TCI_FLOAT32) &&
+               stream.payload_samples)
+               rrserver_media_rx_pcm_tci(t->owner,stream.payload,
+                  stream.payload_size,stream.sample_rate,stream.format);
          }
       }
       return;
