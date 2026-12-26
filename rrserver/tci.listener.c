@@ -23,6 +23,7 @@ typedef struct {
    char alias[64], greeting[512];
    unsigned port;
    bool tls,stopping;
+   unsigned sessions;
 } tci_listener_t;
 static tci_listener_t *listeners[TCI_MAX_LISTENERS];
 static unsigned count;
@@ -41,6 +42,8 @@ static gboolean session_ended(gpointer data) {
    }
    g_object_unref(session->conn);
    g_free(session);
+   if(owner->sessions)owner->sessions--;
+   if(owner->stopping && !owner->sessions)g_free(owner);
    return G_SOURCE_REMOVE;
 }
 static bool read_exact(GInputStream *stream,void *out,size_t len) {
@@ -190,6 +193,7 @@ static gboolean accept(GSocketService *svc,GSocketConnection *conn,
       g_object_ref(owner->certificate):NULL;
    g_strlcpy(session->greeting,owner->greeting,sizeof(session->greeting));
    owner->client=g_object_ref(conn);
+   owner->sessions++;
    GThread *worker=g_thread_new("rr-tci-listener",serve,session);
    g_thread_unref(worker);
    return TRUE;
@@ -291,7 +295,14 @@ void rrserver_tci_listeners_shutdown(void) {
          g_object_unref(owner->certificate);
          owner->certificate=NULL;
       }
-      /* Wait-free teardown: workers post final GLib cleanup and refer to
-       * owner only until the process' final main-context drain. */
+      listeners[i]=NULL;
+      if(!owner->sessions)g_free(owner);
+      /* Remaining owner is freed by the last WebSocket worker's
+       * completion on the GLib main context. */
    }
+   count=0;
+}
+bool rrserver_tci_listeners_reload(void) {
+   rrserver_tci_listeners_shutdown();
+   return rrserver_tci_listeners_init();
 }
