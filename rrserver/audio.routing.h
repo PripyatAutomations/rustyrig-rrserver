@@ -71,6 +71,10 @@ unsigned rrserver_audio_routing_selector_cv_emit(const char *source,
  * edge. Bridge RX and any direct backend producer must pass this gate. */
 bool rrserver_audio_routing_rtp_enabled(const char *rig_uuid);
 bool rrserver_audio_routing_backend_rx_connected(const char *uuid);
+/* Saved L/R native TCI graph cable, not a configuration flag or a
+ * WebSocket connection. Either lane may be patched independently. */
+bool rrserver_audio_routing_tci_rx_channel(const char *uuid,unsigned channel);
+bool rrserver_audio_routing_tci_tx_channel(const char *uuid,unsigned channel);
 /* Revalidate the exact physical cable against the ACTIVE revision. Device
  * workers must never deliver PCM through a stale edge after Apply Routing. */
 bool rrserver_audio_routing_capture_edge_live(const char *uuid, const char *device,
