@@ -841,6 +841,7 @@ typedef struct {
     * holds server_pcm_output_gate as reader while consuming this state. */
    rr_audio_route_matrix_t execution_matrix;
    rrserver_audio_route_t execution_route;
+   unsigned execution_tci_rx_mask; /* Committed typed TCI RX L/R cables. */
    rr_ag_rate_transition_t *execution_graph; /* Retained prepared DSP epoch. */
    gint execution_generation;
    bool execution_bound;
@@ -950,6 +951,11 @@ static bool server_audio_bind_host_locked(rr_server_audio_host_t *host,
    rr_ag_rate_transition_t *old = host->execution_graph;
    host->execution_matrix = matrix;
    host->execution_route = route;
+   host->execution_tci_rx_mask=
+      (rrserver_audio_routing_tci_rx_channel(uuid,0)?
+       RR_AG_CHANNEL_LEFT:0u) |
+      (rrserver_audio_routing_tci_rx_channel(uuid,1)?
+       RR_AG_CHANNEL_RIGHT:0u);
    host->execution_graph = graph;
    host->execution_generation = generation;
    host->execution_bound = true;
@@ -2126,7 +2132,10 @@ static void server_audio_rx_hq_output_epoch(const int16_t *stereo, size_t frames
    if (frames > G_N_ELEMENTS(mono)) {
       return;
    }
-   const gint graph_mask = g_atomic_int_get(&host->graph_capture_mask);
+   /* Combine only declared HQ source lanes. An R-only TCI cable must
+    * reach the narrowband RX codec instead of selecting silent L. */
+   const gint graph_mask = g_atomic_int_get(&host->graph_capture_mask) |
+                            (gint)host->execution_tci_rx_mask;
    /* Native 48k Opus feeds the same per-rig encoder catalog, bypassing
     * only the 16k converter. Stereo is published only when L/R are wired. */
    server_audio_feed_hq_codec(host, stereo, frames);
