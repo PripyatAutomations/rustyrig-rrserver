@@ -1387,18 +1387,24 @@ bool rrserver_audio_routing_sink_edge_live(const char *uuid, const char *device,
    return found;
 }
 
-bool rrserver_audio_routing_sink_snapshot(rr_audio_route_document_t *out) {
-   if (!out) {
-      return false;
-   }
+uint64_t rrserver_audio_routing_generation(void) {
    g_mutex_lock(&route_lock);
-   if (route_doc) {
-      *out = *route_doc;
-   } else {
-      rr_audio_route_document_init(out);
-   }
+   uint64_t generation=key_graph_generation;
+   g_mutex_unlock(&route_lock);
+   return generation;
+}
+bool rrserver_audio_routing_sink_snapshot_versioned(
+                     rr_audio_route_document_t *out,uint64_t *generation) {
+   if(!out)return false;
+   g_mutex_lock(&route_lock);
+   if(route_doc)*out=*route_doc;
+   else rr_audio_route_document_init(out);
+   if(generation)*generation=key_graph_generation;
    g_mutex_unlock(&route_lock);
    return true;
+}
+bool rrserver_audio_routing_sink_snapshot(rr_audio_route_document_t *out) {
+   return rrserver_audio_routing_sink_snapshot_versioned(out,NULL);
 }
 /* Construct the same headless, executable PCM fabric used by the server
  * validator. Make a routing-policy copy under the short route lock, then
