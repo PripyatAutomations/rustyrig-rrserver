@@ -185,6 +185,9 @@ void rrserver_media_audio_route_epoch_begin(void) {
 }
 void rrserver_media_audio_route_epoch_end(bool committed) {
    if (committed) {
+      /* Revoke all TCI TX audio assembled under the previous graph's
+       * L/R cables while the publication writer gate is held. */
+      rr_backend_tci_tx_route_epoch_changed();
       const gint generation = g_atomic_int_add(&server_audio_route_epoch, 1) + 1;
       server_audio_rebind_hosts_locked(generation);
    }
