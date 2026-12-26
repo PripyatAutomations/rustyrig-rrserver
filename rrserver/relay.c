@@ -13,6 +13,7 @@
 #include <rrserver/relay.h>
 #include <librustyrig/rpc.message.h>
 #include "rpc.pending.h"
+#include "rpc.services.h"
 #include <rrserver/connection.state.h>
 #include <rrserver/media.direct.h>
 #include <rrserver/media.h>
@@ -1420,11 +1421,25 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
             !request->reply &&
             rrserver_rpc_request_admit(origin,request->correlation,
                                       request->expires_utc_ms,now_ms);
-         g_free(request);
          if(!valid) {
+            g_free(request);
             Log(LOG_WARN,"mesh.rpc","Rejected malformed, duplicate or expired RPC request from %s",origin);
             goto done;
          }
+         /* A registered method owns dispatch. Unregistered methods are
+          * left as data-only events for explicit site-local handlers.
+          * Either way, PTT/hardware authority stays at the destination. */
+         char response[RR_RPC_MAX_WIRE+1u];
+         bool handled=rrserver_rpc_services_dispatch(origin,request,now_ms,
+                                                      response);
+         if(handled) {
+            if(!rrserver_relay_node_message(origin,"user.rpc.reply",response))
+               Log(LOG_WARN,"mesh.rpc",
+                   "Unable to route registered RPC response to %s",origin);
+            g_free(request);
+            goto done;
+         }
+         g_free(request);
       }
       dict *notice=dict_new();
       if(notice) {
@@ -2343,6 +2358,7 @@ void rrserver_relay_poll(void) {
 
 /* Register relay listeners once on the server event loop. */
 void rrserver_relay_register_events(void) {
+   rrserver_rpc_services_init();
    rr_relay_users_register();
    event_on("room.add", rr_relay_dirty, NULL);
    event_on("room.delete", rr_relay_dirty, NULL);
@@ -2370,6 +2386,8 @@ void rrserver_relay_register_events(void) {
 
 /* Release relay-owned catalogs, subscriptions and sessions during shutdown. */
 void rrserver_relay_fini(void) {
+   rrserver_rpc_services_fini();
+   rrserver_rpc_pending_clear();
    if(node_event_quotas) {
       g_hash_table_destroy(node_event_quotas);
       node_event_quotas=NULL;
