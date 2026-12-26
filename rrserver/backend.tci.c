@@ -5,6 +5,7 @@
  * an explicit graph source is bound (see doc/tci.md). */
 #include <rrserver/backend.h>
 #include <rrserver/backend.worker.h>
+#include <rrserver/rig.registry.h>
 #include <rrserver/rig.properties.h>
 #include <rrserver/media.h>
 #include <librustyaxe/transport.wss.h>
@@ -37,6 +38,7 @@ typedef struct {
    rr_server_rig_t *owner; /* only borrowed for existing backend RX graph gate */
    gint64 retry_at;
    bool open,closing,ptt,ptt_known,tx_granted;
+   gint tx_ready; /* Atomic: published only after verified PTT ON echo. */
    char rig_uuid[64];
    GQueue tx_queue; /* tci_tx_item_t*, guarded by tci_tx_lock */
    guint64 ptt_echo_count;
@@ -57,7 +59,8 @@ bool rr_backend_tci_tx_submit(const char *uuid,const int16_t *stereo,
    g_mutex_lock(&tci_tx_lock);
    tci_backend_t *peer=tci_tx_peers?
                         g_hash_table_lookup(tci_tx_peers,uuid):NULL;
-   if(peer && g_queue_get_length(&peer->tx_queue)<TCI_TX_QUEUE_LIMIT) {
+   if(peer && g_atomic_int_get(&peer->tx_ready) &&
+      g_queue_get_length(&peer->tx_queue)<TCI_TX_QUEUE_LIMIT) {
       tci_tx_item_t *item=g_new(tci_tx_item_t,1);
       if(item) {
          item->submitted_at_us=(guint64)g_get_monotonic_time();
@@ -139,6 +142,7 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
    tci_backend_t *t=context;
    if(ev==RR_TRANSPORT_EVENT_OPEN) {
       t->open=true;t->closing=false;t->tx_granted=false;
+      g_atomic_int_set(&t->tx_ready,0);
       tci_tx_clear(t);
       /* The reference TCI implementations support 48 kHz, not 16 kHz.
        * Request mono S16 explicitly; float32 mono is also accepted if
@@ -163,6 +167,7 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
                  data?(const char*)data:"");
       t->open=false;t->ptt_known=false;t->ptt=false;
       t->tx_granted=false;
+      g_atomic_int_set(&t->tx_ready,0);
       tci_tx_clear(t);
       memset(t->known,0,sizeof(t->known));
       return;
@@ -394,6 +399,7 @@ static bool ptt_set(rr_backend_t *b,rr_server_vfo_t *v,bool on) {
    const guint64 before=t->ptt_echo_count;
    if(!on) {
       t->tx_granted=false;
+      g_atomic_int_set(&t->tx_ready,0);
       tci_tx_clear(t);
    }
    if(!send_text(b,msg))return true;
@@ -404,7 +410,10 @@ static bool ptt_set(rr_backend_t *b,rr_server_vfo_t *v,bool on) {
       (void)rr_transport_poll(t->socket,10);
       if(t->ptt_known && t->ptt_echo_count!=before &&
          t->ptt==on) {
-         if(on)t->tx_granted=true;
+         if(on) {
+            t->tx_granted=true;
+            g_atomic_int_set(&t->tx_ready,1);
+         }
          return false;
       }
    }
@@ -419,6 +428,7 @@ static void destroy(rr_backend_t *b) {
    tci_backend_t *t=tci(b);
    if(!t)return;
    t->tx_granted=false;
+   g_atomic_int_set(&t->tx_ready,0);
    g_mutex_lock(&tci_tx_lock);
    if(tci_tx_peers)g_hash_table_remove(tci_tx_peers,t->rig_uuid);
    while(!g_queue_is_empty(&t->tx_queue))
