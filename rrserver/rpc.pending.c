@@ -64,7 +64,35 @@ size_t rrserver_rpc_pending_expire(uint64_t now,
    }
    return expired;
 }
+typedef struct {
+   char origin[37],correlation[37];
+   uint64_t expires;
+} rpc_seen;
+static rpc_seen seen[RR_SERVER_RPC_MAX_REQUEST_SEEN];
+static size_t seen_used;
+bool rrserver_rpc_request_admit(const char *origin,const char *id,
+                                uint64_t expires,uint64_t now) {
+   if(!origin || !id || !g_uuid_string_is_valid(origin) ||
+      !g_uuid_string_is_valid(id) || expires<=now ||
+      expires-now>60000u)return false;
+   /* Always reap expired entries before enforcing capacity. */
+   for(size_t i=0;i<seen_used;) {
+      if(seen[i].expires>now) {i++;continue;}
+      seen[i]=seen[--seen_used];
+      memset(&seen[seen_used],0,sizeof(seen[seen_used]));
+   }
+   for(size_t i=0;i<seen_used;i++)
+      if(!g_ascii_strcasecmp(seen[i].origin,origin) &&
+         !g_ascii_strcasecmp(seen[i].correlation,id))return false;
+   if(seen_used>=RR_SERVER_RPC_MAX_REQUEST_SEEN)return false;
+   rpc_seen *entry=&seen[seen_used++];
+   g_strlcpy(entry->origin,origin,sizeof(entry->origin));
+   g_strlcpy(entry->correlation,id,sizeof(entry->correlation));
+   entry->expires=expires;
+   return true;
+}
 size_t rrserver_rpc_pending_count(void) {return used;}
 void rrserver_rpc_pending_clear(void) {
    memset(slots,0,sizeof(slots));used=0;
+   memset(seen,0,sizeof(seen));seen_used=0;
 }
