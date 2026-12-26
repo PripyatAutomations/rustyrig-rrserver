@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "rpc.services.h"
+#include "audio.routing.h"
+#include <librustyrig/message.route.h>
 #include <rrserver/globalstate.h>
 #include <rrserver/rig.registry.h>
 #include <librustyaxe/core.h>
@@ -9,8 +11,35 @@
 #include <string.h>
 extern struct GlobalState rig;
 static rr_rpc_service_registry_t *registry;
+/* The handshake is a READ-ONLY readiness probe. It NEVER edits another
+ * host's graph, confers a lock, or grants a new transport permission. The
+ * destination graph must already contain a committed, correctly wired IN
+ * block with this authenticated calling node's UUID. */
+static bool trunk_pair_ready(const char *origin,const char *endpoint) {
+   if(!cfg_get_bool("mesh.node-messages.enabled",false) ||
+      !cfg_get_bool("mesh.message-trunks.enabled",false) ||
+      !origin || !endpoint || !*endpoint || strlen(endpoint)>64u)
+      return false;
+   rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
+   if(!doc)return false;
+   bool ok=rrserver_audio_routing_sink_snapshot(doc) &&
+      rr_audio_route_message_peer_ready(doc,origin,endpoint,true);
+   g_free(doc);
+   return ok;
+}
+static bool trunk_pair_probe(const char *origin,const char *method,
+   const char *body,char *out,size_t capacity,void *unused) {
+   (void)method;(void)unused;
+   if(!trunk_pair_ready(origin,body))return false;
+   const char *reply="{\"paired\":true,\"role\":\"remote-in\"}";
+   if(capacity<=strlen(reply))return false;
+   strcpy(out,reply);
+   return true;
+}
 static bool allowed(const char *origin,const char *method,void *unused) {
    (void)unused;
+   if(!strcmp(method,"cluster.trunk.pair"))
+      return cfg_get_bool("mesh.message-trunks.enabled",false);
    const bool inventory=!strcmp(method,"cluster.site.rigs");
    if(!cfg_get_bool(inventory?"mesh.rpc.inventory.enabled":
                               "mesh.rpc.site-info.enabled",false))return false;
@@ -135,6 +164,8 @@ void rrserver_rpc_services_init(void) {
          allowed,site_info,NULL);
    (void)rr_rpc_service_register(registry,"cluster.site.rigs",
          allowed,inventory,NULL);
+   (void)rr_rpc_service_register(registry,"cluster.trunk.pair",
+         allowed,trunk_pair_probe,NULL);
 }
 void rrserver_rpc_services_fini(void) {
    rr_rpc_service_registry_free(registry);registry=NULL;
