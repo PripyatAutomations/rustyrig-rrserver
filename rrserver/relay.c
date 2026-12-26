@@ -14,6 +14,7 @@
 #include <librustyrig/rpc.message.h>
 #include "rpc.pending.h"
 #include "rpc.services.h"
+#include "message.routes.h"
 #include <rrserver/connection.state.h>
 #include <rrserver/media.direct.h>
 #include <rrserver/media.h>
@@ -1382,6 +1383,12 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
          !topic_ok || body_len>4096u || !node_event_admit(origin)) {
          Log(LOG_WARN,"mesh.node-event",
              "Rejected addressed node-event from %s: disabled or invalid payload",origin);
+         goto done;
+      }
+      /* The typed trunk receiver is sourced from the ACTIVE saved routing
+       * graph, not from topic names alone. No default script execution. */
+      if(g_str_has_prefix(topic,"user.trunk.")) {
+         (void)rrserver_message_routes_ingest(origin,topic,body);
          goto done;
       }
       /* RPC responses are only delivered if this server actually sent
