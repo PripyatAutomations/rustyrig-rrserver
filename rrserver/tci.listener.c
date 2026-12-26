@@ -211,6 +211,9 @@ static bool add_rig_listener(rr_server_rig_t *radio,void *unused) {
    const char *scheme=g_uri_get_scheme(uri),*hostname=g_uri_get_host(uri);
    const int port=g_uri_get_port(uri);
    GInetAddress *ip=hostname?g_inet_address_new_from_string(hostname):NULL;
+   /* localhost is the normal advertised form of a loopback TCI URL. */
+   if(!ip && hostname && !g_ascii_strcasecmp(hostname,"localhost"))
+      ip=g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
    bool tls=scheme && !g_ascii_strcasecmp(scheme,"wss");
    const bool valid=ip && g_inet_address_get_is_loopback(ip) &&
       scheme && (tls || !g_ascii_strcasecmp(scheme,"ws")) &&
