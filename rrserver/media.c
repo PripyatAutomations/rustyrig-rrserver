@@ -378,12 +378,84 @@ static void server_ic_output_forward(const char *name,const void *pcm,
    }
    server_pcm_output_end();
 }
+/* Collapse native graph switch nodes into the same executable IC PCM edges.
+ * All intermediate links are already typed/rate-checked by the shared
+ * document validator. Keep exact source/destination IDs and do not create
+ * additional PCM paths or authorize PTT. Only one chosen lane passes each
+ * switch; Off feeds no worker. */
+static const rr_audio_route_addon_t *server_ic_switch_find(
+   const rr_audio_route_document_t *doc, const char *id, unsigned *index) {
+   for(unsigned i=0;doc && id && i<doc->addon_count;i++) {
+      if(strcmp(doc->addons[i].id,id) ||
+         !rr_audio_route_switch_config(&doc->addons[i],NULL,NULL,NULL))
+         continue;
+      if(index) *index=i;
+      return &doc->addons[i];
+   }
+   return NULL;
+}
+static bool server_ic_switch_expand(const rr_audio_route_document_t *doc,
+   const rr_audio_route_ic_link_t *edge,
+   const rr_audio_route_ic_link_t *original,
+   bool *visited, unsigned depth, rr_audio_route_ic_link_t *out,
+   unsigned *count) {
+   unsigned index=0, selected=0, rate=0;
+   char direction=0;
+   const rr_audio_route_addon_t *sw=server_ic_switch_find(doc,edge->target,&index);
+   if(!sw) {
+      if(*count>=RR_AUDIO_ROUTE_MAX_IC_LINKS) return false;
+      rr_audio_route_ic_link_t *flat=&out[(*count)++];
+      *flat=*original;
+      g_strlcpy(flat->target,edge->target,sizeof(flat->target));
+      g_strlcpy(flat->target_pin,edge->target_pin,sizeof(flat->target_pin));
+      return true;
+   }
+   if(depth>=RR_AUDIO_ROUTE_MAX_ADDONS || visited[index] ||
+      !rr_audio_route_switch_config(sw,&direction,&rate,&selected))
+      return false; /* A graph cycle cannot become a PCM feedback loop. */
+   if(!selected) return true; /* Off is a disconnected path. */
+   char selected_input[16], selected_output[16];
+   if(direction=='O') {
+      g_strlcpy(selected_input,"IN",sizeof(selected_input));
+      g_snprintf(selected_output,sizeof(selected_output),"OUT%u",selected);
+   } else {
+      g_snprintf(selected_input,sizeof(selected_input),"IN%u",selected);
+      g_strlcpy(selected_output,"OUT",sizeof(selected_output));
+   }
+   if(strcmp(edge->target_pin,selected_input))
+      return true; /* Unselected input is never fed to an output. */
+   visited[index]=true;
+   bool ok=true;
+   for(unsigned i=0;i<doc->ic_link_count && ok;i++) {
+      const rr_audio_route_ic_link_t *next=&doc->ic_links[i];
+      if(strcmp(next->source,sw->id) ||
+         strcmp(next->source_pin,selected_output))
+         continue;
+      ok=server_ic_switch_expand(doc,next,original,visited,depth+1,out,count);
+   }
+   visited[index]=false;
+   return ok;
+}
 static void server_ic_routes_publish(const rr_audio_route_document_t *doc) {
    server_ic_pcm_route_t next[RR_AUDIO_ROUTE_MAX_IC_LINKS]={0};
-   unsigned count=0;
-   for(unsigned i=0;doc && i<doc->ic_link_count &&
-                   i<RR_AUDIO_ROUTE_MAX_IC_LINKS;i++) {
+   rr_audio_route_ic_link_t flat[RR_AUDIO_ROUTE_MAX_IC_LINKS]={0};
+   unsigned count=0, flat_count=0;
+   bool valid=doc!=NULL;
+   for(unsigned i=0;valid && i<doc->ic_link_count;i++) {
       const rr_audio_route_ic_link_t *edge=&doc->ic_links[i];
+      if(server_ic_switch_find(doc,edge->source,NULL))
+         continue; /* The switch is reached via its real upstream edge. */
+      bool visited[RR_AUDIO_ROUTE_MAX_ADDONS]={0};
+      valid=server_ic_switch_expand(doc,edge,edge,visited,0,flat,&flat_count);
+   }
+   if(!valid) {
+      Log(LOG_WARN,"audio.switch",
+          "Server switch path exceeds safe graph depth/capacity or loops; "
+          "all switch worker routes disabled until graph is repaired.");
+      flat_count=0;
+   }
+   for(unsigned i=0;i<flat_count && count<RR_AUDIO_ROUTE_MAX_IC_LINKS;i++) {
+      const rr_audio_route_ic_link_t *edge=&flat[i];
       const server_ic_running_t *src=server_ic_workers?
          g_hash_table_lookup(server_ic_workers,edge->source):NULL;
       const server_ic_running_t *dst=server_ic_workers?
