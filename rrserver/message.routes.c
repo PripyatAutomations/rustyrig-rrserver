@@ -221,7 +221,7 @@ void rrserver_message_routes_probe_poll(void) {
       if(!*nonce)continue;
       char topic[96],offer[96];
       if(!probe_body_format(nonce,&local_audio,offer))continue;
-      g_snprintf(topic,sizeof(topic),"user.trunk.probe.%s",trunk.endpoint);
+      g_snprintf(topic,sizeof(topic),"user.trunk-probe.request.%s",trunk.endpoint);
       (void)rrserver_relay_node_message(trunk.remote_node,topic,offer);
       emitted++;
       next_probe_index=(i+1u)%count;
@@ -231,8 +231,8 @@ void rrserver_message_routes_probe_poll(void) {
 bool rrserver_message_routes_probe_ingest(const char *origin,
                                           const char *topic,const char *body) {
    const char *endpoint=NULL;
-   bool ack=probe_topic_parse(topic,"user.trunk.probe.ack.",&endpoint);
-   if(!ack && !probe_topic_parse(topic,"user.trunk.probe.",&endpoint))
+   bool ack=probe_topic_parse(topic,"user.trunk-probe.ack.",&endpoint);
+   if(!ack && !probe_topic_parse(topic,"user.trunk-probe.request.",&endpoint))
       return false;
    /* Return true for all parsed probe topics, including rejected payloads,
     * so probes can never escape to ordinary script MESSAGE dispatch. */
@@ -298,7 +298,7 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
       g_mutex_unlock(&probe_lock);
       char reply_topic[96],reply_body[96];
       g_snprintf(reply_topic,sizeof(reply_topic),
-                 "user.trunk.probe.ack.%s",endpoint);
+                 "user.trunk-probe.ack.%s",endpoint);
       if(found && probe_body_format(nonce,&return_audio,reply_body))
          (void)rrserver_relay_node_message(origin,reply_topic,reply_body);
    }
