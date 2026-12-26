@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory() as directory:
     run("check", "system", success=False)
     station("ham.example.net", "testnode")
     run("check", "system", success=True)
-    marker.write_text("ham.example.net\\ndifferent-node\\n")
+    marker.write_text("ham.example.net\ndifferent-node\n")
     run("check", "system", success=False)
     marker.unlink()
     marker.symlink_to(config)
