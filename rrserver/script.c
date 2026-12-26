@@ -5,6 +5,8 @@
 #include <rrserver/rig.registry.h>
 #include <rrserver/relay.h>
 #include <librustyrig/rpc.message.h>
+#include <librrprotocol/server.events.h>
+#include "rpc.pending.h"
 #include <limits.h>
 #include <rrserver/globalstate.h>
 #include <rrserver/gpio.blocks.h>
@@ -150,8 +152,13 @@ static rrs_value_t *rrserver_script_rpc_request(rrs_vm_t *vm,int argc,
    bool valid=strlen(rrs_value_string(args[1]))<sizeof(msg->method) &&
               strlen(rrs_value_string(args[2]))<sizeof(msg->body) &&
               rr_rpc_message_encode(msg,wire);
-   if(valid)valid=rrserver_relay_node_message(rrs_value_string(args[0]),
-                                             "user.rpc.request",wire);
+   if(valid)valid=rrserver_rpc_pending_add(id,rrs_value_string(args[0]),
+                                                msg->expires_utc_ms);
+   if(valid && !rrserver_relay_node_message(rrs_value_string(args[0]),
+                                             "user.rpc.request",wire)) {
+      rrserver_rpc_pending_remove(id);
+      valid=false;
+   }
    rrs_value_t *ret=valid?rrs_string(id):rrs_null();
    g_free(msg);
    g_free(id);
@@ -233,12 +240,39 @@ static bool rrserver_script_register_all(rrs_vm_t *vm) {
           rrs_vm_register_native(vm,"cluster.rpc.parse",rrserver_script_rpc_parse,NULL);
 }
 
+/* Timeout is a terminal outcome. Expired calls are removed even if
+ * the node is unreachable; a reconnect must never resurrect them. */
+static guint rpc_timeout_source;
+static void rpc_timeout_notify(const char *correlation,const char *peer,
+                               void *unused) {
+   (void)unused;
+   dict *notice=dict_new();
+   if(!notice)return;
+   dict_add(notice,"correlation",correlation);
+   dict_add(notice,"destination",peer);
+   dict_add(notice,"status","timeout");
+   event_emit_dict("cluster.rpc.timeout",NULL,notice);
+   dict_free(notice);
+}
+static gboolean rpc_timeout_tick(gpointer unused) {
+   (void)unused;
+   (void)rrserver_rpc_pending_expire(
+      (uint64_t)(g_get_real_time()/1000),rpc_timeout_notify,NULL);
+   return G_SOURCE_CONTINUE;
+}
 rrscript_host_t *rrserver_script_host;
 void rrserver_script_init(void) {
    const char *path = cfg_get("security.scripting.path");
    rrserver_script_host = rrscript_host_open(path && *path ? path : "/etc/rustyrig/scripts", false, rrserver_script_register_all);
+   if(rrserver_script_host && !rpc_timeout_source)
+      rpc_timeout_source=g_timeout_add_seconds(1,rpc_timeout_tick,NULL);
 }
 void rrserver_script_shutdown(void) {
+   if(rpc_timeout_source) {
+      g_source_remove(rpc_timeout_source);
+      rpc_timeout_source=0;
+   }
+   rrserver_rpc_pending_clear();
    rrscript_host_close(rrserver_script_host);
    rrserver_script_host = NULL;
 }
