@@ -56,9 +56,13 @@ never directly to the WAN.
   The shared engine performs FIR sample-rate conversion to the 16-kHz RX
   bus. Unconnected backend RX pins admit no audio. Stereo and other formats
   are not silently downmixed.
-- Incoming IQ streams are validated/counted but not yet exported to a
-  graph IQ node or waterfall FFT. TX audio and TX_CHRONO are not yet
-  connected to the RustyRig graph.
+- Incoming IQ streams are validated and counted as complex frames;
+  the server IQ-to-graph executor and waterfall FFT are not yet connected.
+- The shared `librustyrig` codec can now serialize graph-provided float
+  PCM into validated S16 TCI TX_AUDIO packets (mono/stereo, supported
+  source rates). The actual server TX graph consumer, authorized PTT
+  scheduling and TX_CHRONO transport are **not yet connected**; the codec
+  alone cannot transmit.
 - TCI TX is permitted by default unless disabled with
   `tci.tx-enabled=false` in the backend block. Regular server TX
   authorization, liveness and watchdog controls still apply.
