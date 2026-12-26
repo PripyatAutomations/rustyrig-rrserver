@@ -38,7 +38,10 @@ static bool site_info(const char *origin,const char *method,const char *body,
    if(!rig.rigs || !out || !cap || !body || *body)return false;
    const char *node=rr_rig_registry_node(rig.rigs);
    if(!node || !g_uuid_string_is_valid(node))return false;
-   int n=g_snprintf(out,cap,"{\"node_uuid\":\"%s\",\"rig_count\":%zu}",
+   int n=g_snprintf(out,cap,
+      "{\"schema\":1,\"kind\":\"snapshot\",\"observed_utc_ms\":%llu,"
+      "\"node_uuid\":\"%s\",\"rig_count\":%zu}",
+      (unsigned long long)(g_get_real_time()/1000),
       node,rr_rig_registry_count(rig.rigs));
    return n>0 && (size_t)n<cap;
 }
@@ -103,7 +106,10 @@ static bool inventory(const char *origin,const char *method,
    const char *node=rr_rig_registry_node(rig.rigs);
    bool ok=node && g_uuid_string_is_valid(node);
    if(ok) {
-      g_string_append(json,"{\"node_uuid\":");
+      g_string_append_printf(json,
+         "{\"schema\":1,\"kind\":\"snapshot\",\"observed_utc_ms\":%llu,"
+         "\"node_uuid\":",
+         (unsigned long long)(g_get_real_time()/1000));
       ok=json_string(json,node);
       g_string_append_printf(json,",\"total\":%zu,\"offset\":%zu,\"rigs\":[",
                              total,offset);
