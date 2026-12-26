@@ -77,6 +77,32 @@ properties also permit explicitly disabling TCI TX requests. See the client
 This feature is development-stage until the server/client build,
 third-party TCI interoperability and audio/IQ graph wiring are tested.
 
+
+### Native TCI RX/TX graph cabling
+
+Remote Routing now offers `TCI RX Audio`, `TCI TX Audio`, `TCI IQ`
+and `TCI Waterfall` companions for TCI-configured rigs. The regular
+rig block still owns CAT/mode/frequency/PTT. The editor stages exactly
+the same versioned native media links as IC connections:
+
+- `tci.<uuid>.rx / RX L` → `<uuid>.mix.rx.hq / L IN`
+  (and RX R → R IN independently).
+- `<uuid>.mix.tx.hq / L OUT` → `tci.<uuid>.tx / TX L`
+  (and R OUT → TX R independently).
+- `tci.<uuid>.iq / IQ OUT` → `tci.<uuid>.waterfall / IQ IN`
+  (the spectrum worker is still dormant).
+
+After **Apply**, only patched TCI RX lanes enter the server's actual HQ
+mixer. The existing FIR converts the negotiated source clock into the
+normal RX chain. No implicit soundcard connection, CAT-side audio path or
+PTT grant is created. The TCI TX cable is saved and displayed, but the
+authorized TX media worker and TX_CHRONO handling are not yet bound.
+The waterfall output is disabled until its FFT worker exists.
+
+The outgoing backend property `tci.audio-channels=1|2` selects mono
+or stereo RX (mono is the default); the two graph pins are independently
+patchable even while the peer is disconnected.
+
 ## Graph blocks and server-side virtual rigs
 
 Configured TCI rig endpoints now advertise a shared graph pin inventory:
