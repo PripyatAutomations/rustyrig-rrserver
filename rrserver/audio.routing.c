@@ -742,6 +742,34 @@ bool rrserver_audio_routing_test_io_changed(const rr_audio_route_document_t *pre
    return server_graph_io_changed(previous, next);
 }
 #endif
+/* Selection-only revisions must not rebuild workers, rate plans or
+ * even republish an unchanged executable graph. Mask only the scalar
+ * selector choice; every wire, common socket, rate, control owner, profile
+ * field and authorization bit must be byte-identical. */
+static bool server_graph_selection_only(const rr_audio_route_document_t *old,
+                                        const rr_audio_route_document_t *next) {
+   if(!old || !next || old->trunk_count!=next->trunk_count)
+      return false;
+   rr_audio_route_document_t *comparison=g_memdup2(next,sizeof(*next));
+   if(!comparison)return false;
+   bool changed=false;
+   for(unsigned i=0;i<old->trunk_count;i++) {
+      const rr_audio_route_trunk_t *prev=&old->trunks[i];
+      rr_audio_route_trunk_t *now=&comparison->trunks[i];
+      if(strcmp(prev->id,now->id) || prev->switch_mode!=now->switch_mode ||
+         (prev->switch_cv_source[0] &&
+          prev->switch_selected!=now->switch_selected)) {
+         g_free(comparison);
+         return false;
+      }
+      if(prev->switch_selected!=now->switch_selected)changed=true;
+      now->switch_selected=prev->switch_selected;
+   }
+   const bool only=changed &&
+      memcmp(old,comparison,sizeof(*old))==0;
+   g_free(comparison);
+   return only;
+}
 bool rrserver_audio_routing_apply(const char *text) {
    if (!rrserver_audio_routing_document_validate(text, NULL, 0)) {
       return false;
@@ -751,6 +779,19 @@ bool rrserver_audio_routing_apply(const char *text) {
       g_free(next);
       return false;
    }
+   /* Live selector changes have no topology effect. Skip the entire
+    * rate/IC/tone prepare-publish cycle, retaining worker generations.
+    * PCM callbacks read the selected circuit under route_lock. */
+   g_mutex_lock(&route_lock);
+   if(server_graph_selection_only(route_doc,next)) {
+      rr_audio_route_document_t *old=route_doc;
+      route_doc=next;
+      ++key_graph_generation;
+      g_mutex_unlock(&route_lock);
+      g_free(old);
+      return true;
+   }
+   g_mutex_unlock(&route_lock);
    /* Allocate and validate IC hosts before touching the active graph.
     * The subprocesses themselves remain inert until explicit endpoints
     * and the worker supervisor are ready. */
