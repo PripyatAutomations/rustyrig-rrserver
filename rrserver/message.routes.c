@@ -142,8 +142,15 @@ void rrserver_message_routes_probe_poll(void) {
    message_snapshot_t *snap=message_snapshot_acquire();
    if(!snap)return;
    const gint64 now=g_get_monotonic_time();
+   /* Round-robin across endpoints, max two probes per viewer tick.
+    * At the editor's 5 Hz upper limit this uses <=10 probes/s, leaving
+    * space under the existing 20 node-events/sec peer quota for traffic. */
+   static unsigned next_probe_index;
+   const unsigned count=snap->doc->addon_count;
    unsigned emitted=0;
-   for(unsigned i=0;i<snap->doc->addon_count && emitted<8u;i++) {
+   const unsigned start=count?next_probe_index%count:0u;
+   for(unsigned step=0;step<count && emitted<2u;step++) {
+      const unsigned i=(start+step)%count;
       const rr_audio_route_addon_t *node=&snap->doc->addons[i];
       rr_message_trunk_t trunk={0};bool output=false;
       if(!rr_audio_route_message_trunk_config(node,&trunk,&output) ||
@@ -169,8 +176,9 @@ void rrserver_message_routes_probe_poll(void) {
       if(!*nonce)continue;
       char topic[96];
       g_snprintf(topic,sizeof(topic),"user.trunk.probe.%s",trunk.endpoint);
-      if(rrserver_relay_node_message(trunk.remote_node,topic,nonce))
-         emitted++;
+      (void)rrserver_relay_node_message(trunk.remote_node,topic,nonce);
+      emitted++;
+      next_probe_index=(i+1u)%count;
    }
    message_snapshot_release(snap);
 }
