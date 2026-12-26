@@ -268,10 +268,8 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
       t->iq_started=false;t->audio_started=false;
       g_atomic_int_set(&t->tx_ready,0);
       tci_tx_clear(t);
-      /* The reference TCI implementations support 48 kHz, not 16 kHz.
-       * Request mono S16 explicitly; float32 mono is also accepted if
-       * the peer retains its default audio format. The graph's own FIR
-       * converts to the 16 kHz RX bus without a hidden media route. */
+      /* Negotiate the RX PCM format but do not subscribe on CAT connect.
+       * The graph decides whether either RX lane actually needs samples. */
       const char *rate="audio_samplerate:48000;";
       char channels[48];
       g_snprintf(channels,sizeof(channels),"audio_stream_channels:%u;",
@@ -298,7 +296,7 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
    }
    if(ev==RR_TRANSPORT_EVENT_CLOSE) {
       t->open=false;t->closing=true;t->ptt_known=false;t->ptt=false;
-      t->iq_started=false;
+      t->iq_started=false;t->audio_started=false;
       t->tx_granted=false;
       tci_tx_clear(t);
       memset(t->known,0,sizeof(t->known));
@@ -316,9 +314,9 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
             if(stream.channels==2u && !(stream.payload_samples&1u)) {
                t->iq_samples+=stream.payload_samples/2u;
                const gint64 now=g_get_monotonic_time();
-               /* The core context owns the actual FFT and network event.
-                * A 10 Hz ceiling keeps all downstream allocations bounded
-                * independently of the source IQ sample clock. */
+               /* The core context owns FFT and network event processing.
+                * Waterfall row cadence is independently configurable;
+                * this does not throttle the underlying IQ subscription. */
                if(t->iq_center_hz &&
                   (!t->iq_last_spectrum_us ||
                    now-t->iq_last_spectrum_us>=
@@ -476,7 +474,7 @@ static bool create(rr_backend_t *b) {
  * separately negotiated RX_AUDIO_STREAM. Any explicitly connected IQ
  * consumer can request IQ; waterfall and demodulators are downstream
  * processors and never silently convert IQ into speaker PCM. */
-static void tci_iq_subscription(rr_backend_t *b,tci_backend_t *t) {
+static void tci_iq_subscription(tci_backend_t *t) {
    if(!t->open || !t->socket)return;
    const bool demand=t->iq_enabled &&
       rrserver_audio_routing_tci_iq_connected(t->rig_uuid);
@@ -496,7 +494,7 @@ static void tci_iq_subscription(rr_backend_t *b,tci_backend_t *t) {
  * 48 kHz PCM can consume appreciable upstream bandwidth on LTE links.
  * Persist the graph cable while the network is idle; do not subscribe
  * until at least one explicitly patched RX L/R lane can consume it. */
-static void tci_audio_subscription(rr_backend_t *b,tci_backend_t *t) {
+static void tci_audio_subscription(tci_backend_t *t) {
    if(!t->open || !t->socket)return;
    const bool demand=t->audio_enabled &&
       (rrserver_audio_routing_tci_rx_channel(t->rig_uuid,0) ||
@@ -514,8 +512,8 @@ static void idle(rr_backend_t *b) {
    if(t->socket) {
       (void)rr_transport_poll(t->socket,0);
       if(t->open) {
-         tci_audio_subscription(b,t);
-         tci_iq_subscription(b,t);
+         tci_audio_subscription(t);
+         tci_iq_subscription(t);
       }
       if(t->closing || rr_transport_state(t->socket)==RR_TRANSPORT_CLOSED) {
          if(rr_transport_state(t->socket)==RR_TRANSPORT_CLOSED) {
