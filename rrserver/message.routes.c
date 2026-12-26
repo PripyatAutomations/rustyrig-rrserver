@@ -3,6 +3,8 @@
 #include "audio.routing.h"
 #include <rrserver/relay.h>
 #include <rrserver/link.h>
+#include <rrserver/globalstate.h>
+#include <librrprotocol/wire.h>
 #include <librrprotocol/server.events.h>
 #include <librustyrig/message.route.h>
 #include <librustyaxe/core.h>
