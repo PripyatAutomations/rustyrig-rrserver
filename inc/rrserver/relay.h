@@ -34,6 +34,10 @@ bool rr_relay_remote_file_allowed(rrconn_t *client, const char *share, const cha
 const char *rrserver_local_node_capabilities(void);
 const char *rrserver_relay_node_capabilities(const char *node);
 bool rrserver_relay_node_supports(const char *node, const char *feature);
+/* Site-authored, bounded, signed, hop-limited message. No arbitrary
+ * command execution; receivers explicitly opt in and validate topics. */
+bool rrserver_relay_node_message(const char *destination,
+                                 const char *topic,const char *body);
 void rrserver_relay_register_events(void);
 void rrserver_relay_visit_sessions(void (*visit)(rrconn_t *, void *), void *data);
 void rrserver_relay_poll(void);
