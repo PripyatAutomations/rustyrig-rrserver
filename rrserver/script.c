@@ -229,6 +229,21 @@ static rrs_value_t *rrserver_script_rpc_parse(rrs_vm_t *vm,int argc,
    if(!ok) {rrs_value_free(v);return NULL;}
    return v;
 }
+/* Local-only lifecycle operations: cancel removes the pending reply
+ * expectation; it does not send a remote cancellation request. */
+static rrs_value_t *rrserver_script_rpc_pending(rrs_vm_t *vm,int argc,
+       const rrs_value_t *const args[],void *user) {
+   bool cancel=GPOINTER_TO_INT(user)!=0;
+   if(argc!=(cancel?1:0) ||
+      (cancel && rrs_value_type(args[0])!=RRS_STRING)) {
+      rrs_vm_raise(vm,cancel?
+         "cluster.rpc.cancel(correlation_uuid)":"cluster.rpc.pending()");
+      return NULL;
+   }
+   if(cancel)return rrs_boolean(rrserver_rpc_pending_remove(
+                                    rrs_value_string(args[0])));
+   return rrs_integer((int64_t)rrserver_rpc_pending_count());
+}
 static bool rrserver_script_register_all(rrs_vm_t *vm) {
    return rrserver_script_register_graph(vm) && rrserver_script_register_gpio(vm) &&
           rrs_vm_register_native(vm, "routing.server.tone.detect", rrserver_script_tone_detect, NULL) &&
@@ -237,7 +252,9 @@ static bool rrserver_script_register_all(rrs_vm_t *vm) {
           rrs_vm_register_native(vm,"cluster.node.send",rrserver_script_node_send,NULL) &&
           rrs_vm_register_native(vm,"cluster.rpc.request",rrserver_script_rpc_request,NULL) &&
           rrs_vm_register_native(vm,"cluster.rpc.reply",rrserver_script_rpc_reply,NULL) &&
-          rrs_vm_register_native(vm,"cluster.rpc.parse",rrserver_script_rpc_parse,NULL);
+          rrs_vm_register_native(vm,"cluster.rpc.parse",rrserver_script_rpc_parse,NULL) &&
+          rrs_vm_register_native(vm,"cluster.rpc.pending",rrserver_script_rpc_pending,GINT_TO_POINTER(0)) &&
+          rrs_vm_register_native(vm,"cluster.rpc.cancel",rrserver_script_rpc_pending,GINT_TO_POINTER(1));
 }
 
 /* Timeout is a terminal outcome. Expired calls are removed even if
