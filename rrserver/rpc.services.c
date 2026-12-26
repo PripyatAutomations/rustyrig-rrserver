@@ -31,8 +31,8 @@ static bool trunk_pair_probe(const char *origin,const char *method,
    bool available=rrserver_audio_routing_sink_snapshot(doc);
    bool rx=false,tx=false;
    if(available) {
-      rx=rr_audio_route_message_peer_ready(doc,origin,body,true);
-      tx=rr_audio_route_message_peer_ready(doc,origin,body,false);
+      rx=rr_audio_route_trunk_peer_ready(doc,origin,body,true);
+      tx=rr_audio_route_trunk_peer_ready(doc,origin,body,false);
    }
    g_free(doc);
    /* A peer not named in either half of the saved graph cannot inspect
