@@ -32,6 +32,7 @@
 #include <librustyrig/audio.engine.h>
 #include <librustyrig/audio.graph.h>
 #include <librustyrig/tci.iq.h>
+#include <librustyrig/tci.spectrum.h>
 /* UUID plus the same public block suffix used by Remote Routing. */
 static void server_pcm_account_rig(const char *uuid, const char *suffix, bool output, size_t frames) {
    if (!uuid || !suffix) {
@@ -2631,6 +2632,11 @@ void rrserver_media_audio_detach_rig(rr_server_rig_t *radio) {
       server_audio_host_free(host);
    }
    rrserver_audio_routing_tone_reset(rr_server_rig_id(radio));
+   char tci_base[80];
+   const char *uuid=rr_server_rig_id(radio);
+   if(uuid && g_snprintf(tci_base,sizeof(tci_base),"tci.%s",uuid)<
+                (int)sizeof(tci_base))
+      rrserver_media_sdr_waterfall_remove(tci_base);
 }
 void rrserver_media_audio_shutdown(void) {
    g_atomic_int_set(&server_audio_stopping, 1);
@@ -3377,6 +3383,71 @@ static rr_server_sdr_rf_t *sdr_rf_find(const char *base) {
    }
    return NULL;
 }
+/* Network callbacks only copy bounded IQ payloads into the manager
+ * context. FFT, subscriber inspection and media dispatch must never run
+ * on the per-rig CAT worker or under its PTT/watchdog state. */
+typedef struct {
+   char uuid[64];
+   uint64_t center_hz;
+   size_t length;
+   uint8_t data[];
+} rr_tci_iq_job_t;
+static gint tci_iq_pending;
+static gint tci_spectrum_sequence;
+static gboolean tci_iq_on_manager(gpointer data) {
+   rr_tci_iq_job_t *job=data;
+   char base[80];
+   if(g_snprintf(base,sizeof(base),"tci.%s",job->uuid)<
+                   (int)sizeof(base) &&
+      rrserver_audio_routing_tci_waterfall(job->uuid) &&
+      rrserver_media_sdr_waterfall_requested(base) &&
+      !g_atomic_int_get(&server_audio_stopping)) {
+      rr_tci_stream_t stream={0};
+      if(rr_tci_stream_parse(job->data,job->length,&stream) &&
+         stream.type==RR_TCI_IQ_STREAM &&
+         stream.channels==2u && stream.payload_samples>=2048u) {
+         const unsigned width=rr_tci_sample_bytes(stream.format);
+         rr_tci_stream_t window=stream;
+         window.payload_samples=2048u;window.length=2048u;
+         window.payload_size=2048u*width;
+         float samples[2048];
+         rr_iq_buffer_t iq={0};
+         if(rr_tci_iq_to_graph(&window,job->center_hz,0,
+                   samples,1024u,&iq)==1024u) {
+            rr_bridge_spectrum_row row={0};
+            if(rr_tci_spectrum_from_iq(&iq,
+                   (uint32_t)g_atomic_int_add(&tci_spectrum_sequence,1),
+                   &row))
+               (void)rrserver_media_sdr_waterfall_push(base,&row);
+         }
+      }
+   }
+   g_atomic_int_add(&tci_iq_pending,-1);
+   return G_SOURCE_REMOVE;
+}
+void rrserver_media_tci_iq_frame(const char *uuid,uint64_t center_hz,
+                                 const uint8_t *packet,size_t length) {
+   if(!uuid || !*uuid || strlen(uuid)>=64u ||
+      !center_hz || !packet || length<RR_TCI_HEADER_SIZE ||
+      length>RR_TCI_HEADER_SIZE+32768u ||
+      g_atomic_int_get(&server_audio_stopping))return;
+   gint pending;
+   do {
+      pending=g_atomic_int_get(&tci_iq_pending);
+      if(pending>=2)return;
+   } while(!g_atomic_int_compare_and_exchange(&tci_iq_pending,
+                                               pending,pending+1));
+   rr_tci_iq_job_t *job=g_malloc(sizeof(*job)+length);
+   if(!job) {
+      g_atomic_int_add(&tci_iq_pending,-1);
+      return;
+   }
+   g_strlcpy(job->uuid,uuid,sizeof(job->uuid));
+   job->center_hz=center_hz;job->length=length;
+   memcpy(job->data,packet,length);
+   g_main_context_invoke_full(NULL,G_PRIORITY_LOW,
+             tci_iq_on_manager,job,g_free);
+}
 bool rrserver_media_sdr_waterfall_register(const char *base, const char *room) {
    if (!base || !*base || strlen(base) >= sizeof(sdr_rf[0].base) || !room || !*room) {
       return false;
@@ -3672,7 +3743,18 @@ static bool media_setup_rig(rr_server_rig_t *radio, void *user) {
                                      .tx_per_vfo = rr_rig_config_get_bool(alias, "audio.tx.per-vfo", per_vfo)};
    bool failed = rr_server_vfo_foreach(radio, media_setup_vfo, &ctx);
    *made += ctx.made;
-
+   /* A TCI RF spectrum is just the existing versioned waterfall media
+    * service, bound to this rig's room and stable identity. Register on
+    * the server control context, never from the socket/CAT worker. */
+   if(!failed && alias && !g_strcmp0(rr_rig_config_get(alias,"backend"),"tci")) {
+      const char *uuid=rr_server_rig_id(radio);
+      const char *room=rr_rig_registry_room(rig.rigs,radio);
+      char base[80];
+      if(uuid && room &&
+         g_snprintf(base,sizeof(base),"tci.%s",uuid)<(int)sizeof(base) &&
+         !rrserver_media_sdr_waterfall_register(base,room))
+         failed=true;
+   }
    return failed;
 }
 
