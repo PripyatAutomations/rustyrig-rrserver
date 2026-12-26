@@ -259,7 +259,7 @@ static bool add_rig_listener(rr_server_rig_t *radio,void *unused) {
    if(!ip && hostname && !g_ascii_strcasecmp(hostname,"localhost"))
       ip=g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
    bool tls=scheme && !g_ascii_strcasecmp(scheme,"wss");
-   const bool valid=ip && g_inet_address_get_is_loopback(ip) &&
+   const bool valid=ip &&
       scheme && (tls || !g_ascii_strcasecmp(scheme,"ws")) &&
       port>=1024 && port<=65535 &&
       !g_uri_get_userinfo(uri) && !g_uri_get_query(uri) &&
@@ -268,7 +268,7 @@ static bool add_rig_listener(rr_server_rig_t *radio,void *unused) {
        !strcmp(g_uri_get_path(uri),"/"));
    if(!valid) {
       Log(LOG_WARN,"tci.listener",
-          "%s: invalid or nonloopback TCI listener URL; listener disabled",
+          "%s: invalid TCI listener URL; listener disabled",
           alias?alias:"(unknown)");
       if(ip)g_object_unref(ip);
       g_uri_unref(uri);
@@ -322,7 +322,7 @@ static bool add_rig_listener(rr_server_rig_t *radio,void *unused) {
    g_signal_connect(service,"incoming",G_CALLBACK(accept),owner);
    g_socket_service_start(service);
    listeners[count++]=owner;
-   Log(LOG_INFO,"tci.listener","TCI %s listener enabled on loopback port %u for rig %s (read-only until peer authentication)",
+   Log(LOG_INFO,"tci.listener","TCI %s listener enabled on configured interface port %u for rig %s (read-only until peer authentication; do not expose to WAN)",
        tls?"WSS":"WS",owner->port,alias);
    return false;
 }
