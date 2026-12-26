@@ -57,7 +57,8 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
    rr_message_trunk_t binding={0};
    bool output=true;
    if(!rr_audio_route_message_trunk_config(node,&binding,&output) ||
-      output || !cfg_get_bool("mesh.message-trunks.enabled",false) ||
+      (output && !binding.paired) ||
+      !cfg_get_bool("mesh.message-trunks.enabled",false) ||
       !rr_audio_route_message_peer_ready(ctx->doc,binding.remote_node,
                                           binding.endpoint,false))
       return FALSE;
@@ -105,7 +106,7 @@ unsigned rrserver_message_routes_ingest(const char *origin,
       rr_message_trunk_t binding={0};
       bool output=false;
       if(!rr_audio_route_message_trunk_config(node,&binding,&output) ||
-         !output ||
+         (!output && !binding.paired) ||
          !rr_audio_route_message_peer_ready(doc,origin,binding.endpoint,true))
          continue;
       rr_message_trunk_set_active(&binding,true);
