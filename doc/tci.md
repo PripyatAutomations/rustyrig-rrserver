@@ -88,6 +88,21 @@ This feature is development-stage until the server/client build,
 third-party TCI interoperability and audio/IQ graph wiring are tested.
 
 
+### IQ is a native graph signal, not audio
+
+`tci.<uuid>.iq / IQ OUT` carries complex I/Q samples at the negotiated
+receiver rate, with RF center frequency metadata. No demodulation, audio
+resampling, or conversion to PCM happens inside the TCI backend.
+The TCI protocol's distinct `RX_AUDIO_STREAM` is an independent optional
+PCM resource; its presence does not mean IQ was converted into audio.
+
+IQ subscription follows the saved graph connections from `IQ OUT` to
+any typed consumer, not just the RF waterfall. Demodulators, filters,
+spectrum analyzers, and other consumers belong in separate blocks.
+For now, the server's executable IQ consumer is the separately wired
+`TCI Waterfall` FFT. Generic server IQ fanout remains an integration
+task and must not be confused with a working demodulator.
+
 ### Native TCI RX/TX graph cabling
 
 Remote Routing now offers `TCI RX Audio`, `TCI TX Audio`, `TCI IQ`
