@@ -15,9 +15,10 @@ tci.receiver=0
 tci.tx-enabled=true
 ```
 
-Use a verified `wss://` remote endpoint. `tci.pin-sha256` can pin the
-TLS public key. Insecure remote `ws://` requires
-`tci.allow-insecure-remote=true` and is strongly discouraged.
+Explicit `ws://` endpoints work on localhost, trusted LANs and VPNs.
+Use verified `wss://` on untrusted networks. `tci.pin-sha256` can pin the
+TLS public key. Set `tci.allow-insecure-remote=false` to reject remote
+plaintext WS if desired. Do not expose a TCI listener to the WAN.
 
 ## Independent listener role (any rig backend)
 
@@ -37,13 +38,14 @@ settings; empty listener URL disables listening. Each rig needs its own
 bound URL/port. Listener changes are rebound following successful
 backend-property updates without restarting rrserver.
 
-**Security:** The initial listener is restricted to loopback. It can
-announce a rig status snapshot to TCI software, but authenticated session
-authorization for incoming frequency/mode/PTT changes is not implemented.
+**Security:** Bind to an explicit localhost, LAN, or VPN interface address;
+using a wildcard interface must be a deliberate choice with firewall rules.
+The server listener can announce a rig status snapshot, but authenticated
+session authorization for incoming frequency/mode/PTT changes is not implemented.
 It therefore remains read-only, independently of the backend's own TX
 permission. WSS encrypts the listener but does not grant a TCI socket
-the right to key a radio. Network-facing listening must await the
-authenticated control bridge and compatible client authentication.
+the right to key a radio. Only expose these endpoints on trusted LANs/VPNs,
+never directly to the WAN.
 
 ## Current scope
 
@@ -61,7 +63,7 @@ authenticated control bridge and compatible client authentication.
 
 The independent **client-side** TCI listener for numbered virtual rigs
 supports CAT/PTT control, disabled until started with `/tci on SLOT`
-in rrclient. It is loopback-only, and routes TRX through the numbered virtual-rig
+in rrclient. It can bind to a selected LAN/VPN IP and routes TRX through the numbered virtual-rig
 CAT binding and normal server PTT permission checks. The virtual rig
 properties also permit explicitly disabling TCI TX requests. See the client
 `doc/tci.md` for details.
