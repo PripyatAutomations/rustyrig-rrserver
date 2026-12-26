@@ -42,9 +42,8 @@ valid_label() {
         printf '%s\n' "$label" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$' || exit 1
     done
 }
-validate() {
-    [ ! -L "$database" ] || fail "database is a symlink"
-    [ -s "$database" ] || fail "server database has not been initialized"
+# Validate identity before creating the database, without requiring an existing DB.
+validate_identity() {
     values=$(identity)
     domain=$(printf '%s\n' "$values" | sed -n '1p')
     name=$(printf '%s\n' "$values" | sed -n '2p')
@@ -53,6 +52,11 @@ validate() {
     valid_label "$domain" || fail "invalid mesh domain"
     valid_label "$name" || fail "invalid station name"
     case "$name" in *.*) fail "station name must be a single DNS label" ;; esac
+}
+validate() {
+    [ ! -L "$database" ] || fail "database is a symlink"
+    [ -s "$database" ] || fail "server database has not been initialized"
+    validate_identity
     current=$(printf '%s\n%s\n' "$domain" "$name")
     if [ -e "$marker" ]; then
         [ ! -L "$marker" ] || fail "bootstrap marker is a symlink"
@@ -61,6 +65,9 @@ validate() {
     fi
 }
 case "${1:-check}" in
+    identity-check)
+        validate_identity
+        ;;
     mark)
         # Only the successful maintainer script creates the marker. Never
         # replace a different previously completed station identity.
@@ -89,5 +96,5 @@ case "${1:-check}" in
             fail "server is configured for the system service, not desktop session"
         fi
         ;;
-    *) echo "Usage: $0 check [system|desktop] | mark" >&2; exit 2 ;;
+    *) echo "Usage: $0 identity-check | check [system|desktop] | mark" >&2; exit 2 ;;
 esac
