@@ -80,8 +80,8 @@ bool rr_backend_tci_tx_submit(const char *uuid,const int16_t *stereo,
          accepted=true;
       }
    }
-   g_mutex_unlock(&tci_tx_lock);
    if(!accepted && peer)g_atomic_int_set(&peer->tx_discontinuity,1);
+   g_mutex_unlock(&tci_tx_lock);
    return accepted;
 }
 void rr_backend_tci_tx_route_epoch_changed(void) {
@@ -95,6 +95,7 @@ void rr_backend_tci_tx_route_epoch_changed(void) {
          tci_backend_t *t=value;
          while(!g_queue_is_empty(&t->tx_queue))
             g_free(g_queue_pop_head(&t->tx_queue));
+         g_atomic_int_set(&t->tx_discontinuity,1);
       }
    }
    g_mutex_unlock(&tci_tx_lock);
