@@ -26,7 +26,7 @@
 typedef struct {
    guint64 submitted_at_us;
    unsigned rate,lane_mask;
-   size_t frames;
+   size_t frames,offset;
    int16_t stereo[TCI_TX_MAX_FRAMES*2u];
 } tci_tx_item_t;
 static GMutex tci_tx_lock;
@@ -37,7 +37,7 @@ typedef struct {
    guint receiver,audio_channels;
    rr_server_rig_t *owner; /* only borrowed for existing backend RX graph gate */
    gint64 retry_at;
-   bool open,closing,ptt,ptt_known,tx_granted;
+   bool open,closing,ptt,ptt_known,tx_granted,tx_enabled;
    gint tx_ready; /* Atomic: published only after verified PTT ON echo. */
    char rig_uuid[64];
    GQueue tx_queue; /* tci_tx_item_t*, guarded by tci_tx_lock */
@@ -79,43 +79,71 @@ static void tci_tx_clear(tci_backend_t *t) {
       g_free(g_queue_pop_head(&t->tx_queue));
    g_mutex_unlock(&tci_tx_lock);
 }
-static void tci_tx_drain(rr_backend_t *backend,tci_backend_t *t) {
-   if(!t->socket || !t->open || !t->tx_granted || !t->ptt_known ||
-      !t->ptt || !rr_backend_config_get_bool(backend,"tci.tx-enabled",true))
-      return;
-   for(unsigned n=0;n<6u;n++) {
-      g_mutex_lock(&tci_tx_lock);
-      tci_tx_item_t *item=g_queue_pop_head(&t->tx_queue);
-      g_mutex_unlock(&tci_tx_lock);
-      if(!item)break;
-      /* Never send stale audio after a watchdog, graph Apply or a socket
-       * stall. This is a bounded real-time pipeline, not a replay buffer. */
-      if((guint64)g_get_monotonic_time()-item->submitted_at_us>200000u) {
-         g_free(item);continue;
-      }
-      unsigned channels=(item->lane_mask&3u)==3u?2u:1u;
-      float pcm[TCI_TX_MAX_FRAMES*2u];
-      for(size_t i=0;i<item->frames;i++) {
-         if(channels==2u) {
-            pcm[i*2u]=(float)item->stereo[i*2u]/32768.f;
-            pcm[i*2u+1u]=(float)item->stereo[i*2u+1u]/32768.f;
-         } else
-            pcm[i]=(float)item->stereo[i*2u+
-                       ((item->lane_mask&2u)?1u:0u)]/32768.f;
-      }
-      uint8_t packet[RR_TCI_HEADER_SIZE+TCI_TX_MAX_FRAMES*4u];
-      const size_t bytes=rr_tci_tx_audio_packet(t->receiver,item->rate,
-                                    channels,pcm,item->frames,
-                                    packet,sizeof(packet));
-      g_free(item);
-      if(!bytes || rr_transport_queued_bytes(t->socket)>128u*1024u ||
-         rr_transport_send_binary_message(t->socket,packet,bytes)!=
-            RR_TRANSPORT_OK) {
-         /* Do not replay an unbounded tail of already stale samples. */
-         tci_tx_clear(t);
-         break;
-      }
+/* ExpertSDR TCI drives TX timing: every TX_AUDIO_STREAM reply must
+ * correspond to an inbound TX_CHRONO request of exactly this length.
+ * PTT confirmation alone is not permission to send unsolicited frames. */
+static void tci_tx_on_chrono(tci_backend_t *t,
+                             const rr_tci_stream_t *chrono) {
+   if(!t || !chrono || !t->socket || !t->open || !t->tx_enabled ||
+      !t->tx_granted || !t->ptt_known || !t->ptt ||
+      !g_atomic_int_get(&t->tx_ready) ||
+      chrono->receiver!=t->receiver ||
+      chrono->sample_rate!=48000u ||
+      (chrono->channels!=1u && chrono->channels!=2u) ||
+      !chrono->length || chrono->length>RR_TCI_MAX_SAMPLES ||
+      chrono->length%chrono->channels)return;
+   const size_t frames=chrono->length/chrono->channels;
+   float pcm[RR_TCI_MAX_SAMPLES];
+   bool complete=false;
+   const guint64 now=(guint64)g_get_monotonic_time();
+   g_mutex_lock(&tci_tx_lock);
+   /* Old queued audio cannot be sent on a newly initiated keyed epoch. */
+   while(!g_queue_is_empty(&t->tx_queue)) {
+      tci_tx_item_t *item=g_queue_peek_head(&t->tx_queue);
+      if(now-item->submitted_at_us<=200000u)break;
+      g_free(g_queue_pop_head(&t->tx_queue));
    }
+   size_t available=0;
+   unsigned expected_mask=0;
+   for(GList *p=t->tx_queue.head;p;p=p->next) {
+      const tci_tx_item_t *item=p->data;
+      const unsigned channels=(item->lane_mask&3u)==3u?2u:1u;
+      if(item->rate!=48000u || channels!=chrono->channels ||
+         (expected_mask && expected_mask!=item->lane_mask) ||
+         now-item->submitted_at_us>200000u)break;
+      expected_mask=item->lane_mask;
+      available+=item->frames-item->offset;
+      if(available>=frames)break;
+   }
+   if(available>=frames) {
+      size_t used=0;
+      while(used<frames) {
+         tci_tx_item_t *item=g_queue_peek_head(&t->tx_queue);
+         const size_t take=MIN(frames-used,item->frames-item->offset);
+         for(size_t i=0;i<take;i++) {
+            const int16_t *s=&item->stereo[(item->offset+i)*2u];
+            if(chrono->channels==2u) {
+               pcm[(used+i)*2u]=(float)s[0]/32768.f;
+               pcm[(used+i)*2u+1u]=(float)s[1]/32768.f;
+            } else
+               pcm[used+i]=(float)s[(item->lane_mask&2u)?1u:0u]/32768.f;
+         }
+         used+=take;
+         item->offset+=take;
+         if(item->offset==item->frames)
+            g_free(g_queue_pop_head(&t->tx_queue));
+      }
+      complete=true;
+   }
+   g_mutex_unlock(&tci_tx_lock);
+   if(!complete)return; /* Protocol permits missing response if not ready. */
+   uint8_t packet[RR_TCI_HEADER_SIZE+RR_TCI_MAX_SAMPLES*2u];
+   const size_t bytes=rr_tci_tx_audio_packet(t->receiver,48000u,
+                              chrono->channels,pcm,frames,
+                              packet,sizeof(packet));
+   if(!bytes || rr_transport_queued_bytes(t->socket)>128u*1024u ||
+      rr_transport_send_binary_message(t->socket,packet,bytes)!=
+       RR_TRANSPORT_OK)tci_tx_clear(t);
 }
 static rr_mode_t decode_mode(const char *mode) {
    if(!strcasecmp(mode,"LSB"))return MODE_LSB;
@@ -187,7 +215,9 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
       rr_tci_stream_t stream;
       if(rr_tci_stream_parse(data,length,&stream) &&
          stream.receiver==t->receiver) {
-         if(stream.type==RR_TCI_IQ_STREAM) {
+         if(stream.type==RR_TCI_TX_CHRONO) {
+            tci_tx_on_chrono(t,&stream);
+         } else if(stream.type==RR_TCI_IQ_STREAM) {
             /* TCI length is a count of scalar I and Q samples.
              * Counters show complex frames, never double the rate. */
             if(stream.channels==2u && !(stream.payload_samples&1u))
@@ -299,6 +329,7 @@ static bool create(rr_backend_t *b) {
    t->ca_file=g_strdup(ca?ca:"");
    t->receiver=(guint)receiver;
    t->audio_channels=(guint)audio_channels;
+   t->tx_enabled=rr_backend_config_get_bool(b,"tci.tx-enabled",true);
    t->owner=b->owner;
    const char *uuid=rr_server_rig_id(b->owner);
    if(!uuid || strlen(uuid)>=sizeof(t->rig_uuid)) {
@@ -328,7 +359,6 @@ static void idle(rr_backend_t *b) {
    if(!t)return;
    if(t->socket) {
       (void)rr_transport_poll(t->socket,0);
-      if(t->open)tci_tx_drain(b,t);
       if(t->closing || rr_transport_state(t->socket)==RR_TRANSPORT_CLOSED) {
          if(rr_transport_state(t->socket)==RR_TRANSPORT_CLOSED) {
             rr_transport_wss_release(t->socket);
