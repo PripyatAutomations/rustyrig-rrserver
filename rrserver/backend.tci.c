@@ -110,7 +110,11 @@ static void tci_tx_drain(rr_backend_t *backend,tci_backend_t *t) {
       g_free(item);
       if(!bytes || rr_transport_queued_bytes(t->socket)>128u*1024u ||
          rr_transport_send_binary_message(t->socket,packet,bytes)!=
-            RR_TRANSPORT_OK)break;
+            RR_TRANSPORT_OK) {
+         /* Do not replay an unbounded tail of already stale samples. */
+         tci_tx_clear(t);
+         break;
+      }
    }
 }
 static rr_mode_t decode_mode(const char *mode) {
@@ -228,6 +232,14 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
             } else if(op==RR_TCI_REQUEST_TRX) {
                t->ptt=req.transmit;t->ptt_known=true;
                ++t->ptt_echo_count;
+               /* Remote watchdogs and other operators may unkey without
+                * our local PTT callback. Revoke the audio grant immediately;
+                * a later spontaneous remote ON cannot restore it. */
+               if(!req.transmit) {
+                  t->tx_granted=false;
+                  g_atomic_int_set(&t->tx_ready,0);
+                  tci_tx_clear(t);
+               }
             }
          }
       }
@@ -397,11 +409,11 @@ static bool ptt_set(rr_backend_t *b,rr_server_vfo_t *v,bool on) {
    g_snprintf(msg,sizeof(msg),on?"trx:%u,true,tci;":"trx:%u,false;",
               t->receiver);
    const guint64 before=t->ptt_echo_count;
-   if(!on) {
-      t->tx_granted=false;
-      g_atomic_int_set(&t->tx_ready,0);
-      tci_tx_clear(t);
-   }
+   /* Fresh authorization is required for every PTT transition.
+    * In particular a timed-out ON request never inherits a prior echo. */
+   t->tx_granted=false;
+   g_atomic_int_set(&t->tx_ready,0);
+   tci_tx_clear(t);
    if(!send_text(b,msg))return true;
    /* The remote echo is authoritative; don't report a successful keying
     * request merely because the WebSocket accepted a write. */
