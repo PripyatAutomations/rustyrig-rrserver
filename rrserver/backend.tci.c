@@ -66,7 +66,7 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
        * converts to the 16 kHz RX bus without a hidden media route. */
       const char *rate="audio_samplerate:48000;";
       const char *channels="audio_stream_channels:1;";
-      const char *format="audio_stream_sample_type:0;";
+      const char *format="audio_stream_sample_type:int16;";
       char start[40];
       g_snprintf(start,sizeof(start),"audio_start:%u;",t->receiver);
       rr_transport_send_message(socket,rate,strlen(rate));
