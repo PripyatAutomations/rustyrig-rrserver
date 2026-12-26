@@ -11,6 +11,7 @@
 #include <librustyaxe/transport.wss.h>
 #include <librustyrig/tci.session.h>
 #include <librustyrig/tci.h>
+#include <librustyrig/audio.engine.h>
 #include <librustyaxe/core.h>
 #include <glib.h>
 #include <gio/gio.h>
@@ -22,7 +23,8 @@
  * Worker sends up to five frames per idle tick. The queue is bounded,
  * and old frames are discarded rather than silently growing TX latency. */
 #define TCI_TX_QUEUE_LIMIT 12u
-#define TCI_TX_MAX_FRAMES 960u
+#define TCI_TX_MAX_FRAMES 3840u /* 20 ms at 192 kHz */
+#define TCI_TX_PREPARED_LIMIT 12u
 typedef struct {
    guint64 submitted_at_us;
    unsigned rate,lane_mask;
@@ -39,7 +41,11 @@ typedef struct {
    guint receiver,audio_channels;
    rr_server_rig_t *owner; /* only borrowed for existing backend RX graph gate */
    gint64 retry_at;
-   bool open,closing,ptt,ptt_known,tx_granted,tx_enabled;
+   bool open,closing,ptt,ptt_known,tx_granted,tx_enabled,tx_resample_enabled;
+   rr_pcm_resampler_t *tx_resampler; /* backend worker thread only */
+   unsigned tx_resample_source_rate;
+   GQueue tx_prepared; /* 48 kHz output, backend worker only */
+   gint tx_discontinuity; /* Mixer indicates a dropped block */
    gint tx_ready; /* Atomic: published only after verified PTT ON echo. */
    char rig_uuid[64];
    GQueue tx_queue; /* tci_tx_item_t*, guarded by tci_tx_lock */
@@ -55,7 +61,8 @@ static tci_backend_t *tci(rr_backend_t *b) {
 bool rr_backend_tci_tx_submit(const char *uuid,const int16_t *stereo,
                               size_t frames,unsigned rate,unsigned lane_mask) {
    if(!uuid || !*uuid || !stereo || !frames ||
-      frames>TCI_TX_MAX_FRAMES || rate!=48000u ||
+      frames>TCI_TX_MAX_FRAMES || rate<8000u || rate>192000u ||
+      rate%50u || frames!=rate/50u ||
       !(lane_mask&3u) || (lane_mask&~3u))return false;
    bool accepted=false;
    g_mutex_lock(&tci_tx_lock);
@@ -74,6 +81,7 @@ bool rr_backend_tci_tx_submit(const char *uuid,const int16_t *stereo,
       }
    }
    g_mutex_unlock(&tci_tx_lock);
+   if(!accepted && peer)g_atomic_int_set(&peer->tx_discontinuity,1);
    return accepted;
 }
 void rr_backend_tci_tx_route_epoch_changed(void) {
@@ -96,6 +104,63 @@ static void tci_tx_clear(tci_backend_t *t) {
    while(!g_queue_is_empty(&t->tx_queue))
       g_free(g_queue_pop_head(&t->tx_queue));
    g_mutex_unlock(&tci_tx_lock);
+   while(!g_queue_is_empty(&t->tx_prepared))
+      g_free(g_queue_pop_head(&t->tx_prepared));
+   if(t->tx_resampler)rr_pcm_resampler_reset(t->tx_resampler);
+   g_atomic_int_set(&t->tx_discontinuity,0);
+}
+/* Called exclusively from the CAT worker. Source frames arrive as 20ms
+ * native-clock blocks; the existing shared bandlimited stereo FIR produces
+ * a separate 48k transport clock. No DSP runs in the mixer callback.
+ * Preserve L/R identity and avoid automatic mono duplication. */
+static void tci_tx_prepare(tci_backend_t *t) {
+   const gint epoch=g_atomic_int_get(&tci_tx_epoch);
+   if(g_atomic_int_compare_and_exchange(&t->tx_discontinuity,1,0)) {
+      while(!g_queue_is_empty(&t->tx_prepared))
+         g_free(g_queue_pop_head(&t->tx_prepared));
+      if(t->tx_resampler)rr_pcm_resampler_reset(t->tx_resampler);
+   }
+   while(g_queue_get_length(&t->tx_prepared)<TCI_TX_PREPARED_LIMIT) {
+      g_mutex_lock(&tci_tx_lock);
+      tci_tx_item_t *item=g_queue_pop_head(&t->tx_queue);
+      g_mutex_unlock(&tci_tx_lock);
+      if(!item)break;
+      if(item->graph_epoch!=epoch ||
+         (guint64)g_get_monotonic_time()-item->submitted_at_us>200000u ||
+         (item->rate!=48000u && !t->tx_resample_enabled)) {
+         g_free(item);continue;
+      }
+      if(item->rate!=t->tx_resample_source_rate) {
+         rr_pcm_resampler_free(t->tx_resampler);
+         t->tx_resampler=rr_pcm_resampler_new(item->rate,48000u);
+         t->tx_resample_source_rate=t->tx_resampler?item->rate:0u;
+         /* A native clock change is a discontinuity, not a pitch shift. */
+         while(!g_queue_is_empty(&t->tx_prepared))
+            g_free(g_queue_pop_head(&t->tx_prepared));
+      }
+      if(!t->tx_resampler) {g_free(item);continue;}
+      const size_t bound=rr_pcm_resampler_output_bound(t->tx_resampler,
+                                                       item->frames);
+      if(!bound || bound>TCI_TX_MAX_FRAMES) {g_free(item);continue;}
+      tci_tx_item_t *prepared=g_new(tci_tx_item_t,1);
+      size_t produced=0;
+      if(!prepared ||
+         !rr_pcm_resampler_process(t->tx_resampler,item->stereo,item->frames,
+                                   prepared->stereo,TCI_TX_MAX_FRAMES,&produced)) {
+         g_free(prepared);g_free(item);continue;
+      }
+      prepared->submitted_at_us=item->submitted_at_us;
+      prepared->rate=48000u;
+      prepared->lane_mask=item->lane_mask;
+      prepared->frames=produced;
+      prepared->offset=0;
+      prepared->graph_epoch=epoch;
+      g_free(item);
+      if(!produced || epoch!=g_atomic_int_get(&tci_tx_epoch)) {
+         g_free(prepared);continue;
+      }
+      g_queue_push_tail(&t->tx_prepared,prepared);
+   }
 }
 /* ExpertSDR TCI drives TX timing: every TX_AUDIO_STREAM reply must
  * correspond to an inbound TX_CHRONO request of exactly this length.
@@ -114,17 +179,18 @@ static void tci_tx_on_chrono(tci_backend_t *t,
    float pcm[RR_TCI_MAX_SAMPLES];
    bool complete=false;
    const guint64 now=(guint64)g_get_monotonic_time();
+   tci_tx_prepare(t);
    g_mutex_lock(&tci_tx_lock);
    /* Old queued audio cannot be sent on a newly initiated keyed epoch. */
-   while(!g_queue_is_empty(&t->tx_queue)) {
-      tci_tx_item_t *item=g_queue_peek_head(&t->tx_queue);
+   while(!g_queue_is_empty(&t->tx_prepared)) {
+      tci_tx_item_t *item=g_queue_peek_head(&t->tx_prepared);
       if(now-item->submitted_at_us<=200000u)break;
-      g_free(g_queue_pop_head(&t->tx_queue));
+      g_free(g_queue_pop_head(&t->tx_prepared));
    }
    const gint assembled_epoch=g_atomic_int_get(&tci_tx_epoch);
    size_t available=0;
    unsigned expected_mask=0;
-   for(GList *p=t->tx_queue.head;p;p=p->next) {
+   for(GList *p=t->tx_prepared.head;p;p=p->next) {
       const tci_tx_item_t *item=p->data;
       const unsigned channels=(item->lane_mask&3u)==3u?2u:1u;
       if(item->graph_epoch!=assembled_epoch ||
@@ -138,7 +204,7 @@ static void tci_tx_on_chrono(tci_backend_t *t,
    if(available>=frames) {
       size_t used=0;
       while(used<frames) {
-         tci_tx_item_t *item=g_queue_peek_head(&t->tx_queue);
+         tci_tx_item_t *item=g_queue_peek_head(&t->tx_prepared);
          const size_t take=MIN(frames-used,item->frames-item->offset);
          for(size_t i=0;i<take;i++) {
             const int16_t *s=&item->stereo[(item->offset+i)*2u];
@@ -151,7 +217,7 @@ static void tci_tx_on_chrono(tci_backend_t *t,
          used+=take;
          item->offset+=take;
          if(item->offset==item->frames)
-            g_free(g_queue_pop_head(&t->tx_queue));
+            g_free(g_queue_pop_head(&t->tx_prepared));
       }
       complete=true;
    }
@@ -351,6 +417,7 @@ static bool create(rr_backend_t *b) {
    t->receiver=(guint)receiver;
    t->audio_channels=(guint)audio_channels;
    t->tx_enabled=rr_backend_config_get_bool(b,"tci.tx-enabled",true);
+   t->tx_resample_enabled=rr_backend_config_get_bool(b,"tci.tx-resample",true);
    t->owner=b->owner;
    const char *uuid=rr_server_rig_id(b->owner);
    if(!uuid || strlen(uuid)>=sizeof(t->rig_uuid)) {
@@ -492,6 +559,8 @@ static void destroy(rr_backend_t *b) {
    if(!t)return;
    t->tx_granted=false;
    g_atomic_int_set(&t->tx_ready,0);
+   tci_tx_clear(t);
+   rr_pcm_resampler_free(t->tx_resampler);
    g_mutex_lock(&tci_tx_lock);
    if(tci_tx_peers)g_hash_table_remove(tci_tx_peers,t->rig_uuid);
    while(!g_queue_is_empty(&t->tx_queue))
