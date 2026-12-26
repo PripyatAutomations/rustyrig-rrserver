@@ -72,3 +72,18 @@ properties also permit explicitly disabling TCI TX requests. See the client
 
 This feature is development-stage until the server/client build,
 third-party TCI interoperability and audio/IQ graph wiring are tested.
+
+## Graph blocks and server-side virtual rigs
+
+Configured TCI rig endpoints now advertise a shared graph pin inventory:
+`tci.<rig-uuid>.rx` (RX L/R), `.tx` (TX L/R and PTT),
+`.iq` (IQ OUT), and `.waterfall` (IQ IN and spectrum OUT).
+These nodes are **dormant descriptors**, not yet executable TX/IQ/FFT
+processors. The PCM route and PTT authorization remain independently required.
+
+A server-side virtual rig should have its own stable identity and listener
+URL, bound to a registered server rig through the existing rig registry and
+authorization path. A TCI listener already runs headlessly on rrserver and can
+serve software running on that host or a trusted LAN/VPN. A true server VRig
+with independent PTY/CAT/GPS devices, persisted virtual binding, and control
+dispatch is not yet implemented; it must not bypass the backend worker.
