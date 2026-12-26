@@ -35,6 +35,33 @@ extern struct GlobalState rig;
 #include <rrserver/relay.catalog.policy.h>
 bool rr_relay_applying;
 static bool rr_relay_initialized;
+/* Control/event channel must stay small even if an authenticated peer
+ * misbehaves. One bounded per-origin window, checked on the core thread.
+ * Only 256 distinct live identities can consume receive-rate state. */
+typedef struct {
+   gint64 since;
+   unsigned messages;
+} node_event_quota_t;
+static GHashTable *node_event_quotas;
+static bool node_event_admit(const char *origin) {
+   if(!origin || !*origin)return false;
+   if(!node_event_quotas)
+      node_event_quotas=g_hash_table_new_full(g_str_hash,g_str_equal,
+                                               g_free,g_free);
+   node_event_quota_t *q=g_hash_table_lookup(node_event_quotas,origin);
+   if(!q) {
+      if(g_hash_table_size(node_event_quotas)>=256u)return false;
+      q=g_new0(node_event_quota_t,1);
+      g_hash_table_insert(node_event_quotas,g_strdup(origin),q);
+   }
+   const gint64 now=g_get_monotonic_time();
+   if(!q->since || now-q->since>=G_USEC_PER_SEC) {
+      q->since=now;q->messages=0;
+   }
+   if(q->messages>=20u)return false;
+   q->messages++;
+   return true;
+}
 size_t rr_relay_subscription_count;
 struct subscription *rr_relay_subscriptions;
 
@@ -1349,7 +1376,7 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
          if(!g_ascii_isalnum(*p) && *p!='.' && *p!='_' && *p!='-')
             topic_ok=false;
       if(!cfg_get_bool("mesh.node-messages.enabled",false) ||
-         !topic_ok || body_len>4096u) {
+         !topic_ok || body_len>4096u || !node_event_admit(origin)) {
          Log(LOG_WARN,"mesh.node-event",
              "Rejected addressed node-event from %s: disabled or invalid payload",origin);
          goto done;
@@ -2298,6 +2325,10 @@ void rrserver_relay_register_events(void) {
 
 /* Release relay-owned catalogs, subscriptions and sessions during shutdown. */
 void rrserver_relay_fini(void) {
+   if(node_event_quotas) {
+      g_hash_table_destroy(node_event_quotas);
+      node_event_quotas=NULL;
+   }
    rr_relay_media_forget(NULL, NULL, NULL);
    while (rr_relay_directories) {
       struct directory *entry = rr_relay_directories;
