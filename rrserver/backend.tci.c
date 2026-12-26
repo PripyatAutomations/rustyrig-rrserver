@@ -468,14 +468,14 @@ static bool create(rr_backend_t *b) {
    rr_backend_instance_set_data(b,t);
    return false;
 }
-/* Graph link determines whether the remote IQ source is actually
- * required. An enabled backend does not secretly subscribe when the
- * waterfall's IQ IN is unpatched. Refresh on the ordinary worker idle
- * tick so editing the graph needs no client or server restart. */
+/* IQ OUT is a native complex sample source, independent of TCI's
+ * separately negotiated RX_AUDIO_STREAM. Any explicitly connected IQ
+ * consumer can request IQ; waterfall and demodulators are downstream
+ * processors and never silently convert IQ into speaker PCM. */
 static void tci_iq_subscription(rr_backend_t *b,tci_backend_t *t) {
    if(!t->open || !t->socket)return;
    const bool demand=t->iq_enabled &&
-      rrserver_audio_routing_tci_waterfall(t->rig_uuid);
+      rrserver_audio_routing_tci_iq_connected(t->rig_uuid);
    if(demand==t->iq_started)return;
    char command[64];
    if(demand) {
