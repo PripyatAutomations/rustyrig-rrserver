@@ -11,6 +11,7 @@
 #include "audio.routing.h"
 
 #include "script.bindings.h"
+extern struct GlobalState rig;
 /* Scalar observation only: no implicit PTT or GPIO write. Stale or
  * disconnected signals are null rather than a retained HIGH. */
 static rrs_value_t *rrserver_script_tone_detect(rrs_vm_t *vm, int argc,
