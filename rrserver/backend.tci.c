@@ -4,6 +4,7 @@
  * independent PTT authority. Media/IQ are intentionally not consumed until
  * an explicit graph source is bound (see doc/tci.md). */
 #include <rrserver/backend.h>
+#include <rrserver/backend.worker.h>
 #include <rrserver/rig.properties.h>
 #include <rrserver/media.h>
 #include <librustyaxe/transport.wss.h>
