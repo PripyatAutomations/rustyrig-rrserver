@@ -74,6 +74,21 @@ with tempfile.TemporaryDirectory() as directory:
            'RR_TEST_SITE_LOCATION': 'Des Moines, IA, USA',
            'RR_TEST_SITE_DESCRIPTION': 'Remote RX & TX',
            'RR_TEST_ADMIN_USERS': '-bad rr-test-no-such-user'}
+    # No incomplete or malformed site identity may create master.db. Check
+    # the package's actual postinst path, not only the service startup gate.
+    default_config = site_config.read_text()
+    no_site = dict(env, RR_TEST_SITE_PENDING='false')
+    denied = subprocess.run(['sh', str(script)], env=no_site, capture_output=True, text=True)
+    assert denied.returncode != 0 and 'mesh domain is not configured' in denied.stderr, denied.stderr
+    db_file = root / 'var/lib/rustyrig/db/master.db'
+    marker_file = root / 'var/lib/rustyrig/db/.bootstrap-complete'
+    assert not db_file.exists() and not marker_file.exists()
+    site_config.write_text(default_config.replace('domain=camp.local', 'domain=bad_domain')
+                           .replace('station.name=dsmiia00', 'station.name=testnode'))
+    denied = subprocess.run(['sh', str(script)], env=no_site, capture_output=True, text=True)
+    assert denied.returncode != 0 and 'invalid mesh domain' in denied.stderr, denied.stderr
+    assert not db_file.exists() and not marker_file.exists()
+    site_config.write_text(default_config)
     subprocess.run(['sh', str(script)], env=env, check=True)
     metadata = site_config.read_text()
     for line in ['station.call=N1ABC/P', 'station.grid=EN31eo',
@@ -118,7 +133,7 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run(['sh', str(script)], env=env, check=True)
     assert 'station.description=Updated via debconf' in site_config.read_text()
     assert 'station.grid=EN31eo' in site_config.read_text()
-    assert 'domain=local.example.net' in site_config.read_text()
+    assert 'domain=ham.example.net' in site_config.read_text()
     assert 'station.name=testnode' in site_config.read_text()
     env['RR_TEST_SITE_PENDING'] = 'false'
     database.unlink()
