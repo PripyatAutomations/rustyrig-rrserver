@@ -40,6 +40,8 @@ defconfig_t defcfg[] = {
     NULL},
    {"mesh.node-messages.enabled", "false",
     "Accept authenticated addressed node MESSAGE and RPC events; disabled by default", DEFCONFIG_BOOL, NULL},
+   {"mesh.message-trunks.enabled", "false",
+    "Activate saved MESSAGE source/sink and Remote Trunk edges on control thread; requires node message opt-in for incoming traffic", DEFCONFIG_BOOL, NULL},
    {"mesh.rpc.site-info.enabled", "false",
     "Enable read-only cluster.site.info RPC method; requires origin allowlist", DEFCONFIG_BOOL, NULL},
    {"mesh.rpc.site-info.allowed-nodes", "",
