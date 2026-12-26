@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include "socket.compat.h"
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -440,7 +441,7 @@ static bool start_worker(sdr_worker_t *w) {
 static void connect_worker(sdr_worker_t *w) {
    struct sockaddr_un addr = {.sun_family = AF_UNIX};
    g_strlcpy(addr.sun_path, w->socket_path, sizeof(addr.sun_path));
-   int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+   int fd = rr_server_socket_nonblock_cloexec(AF_UNIX, SOCK_SEQPACKET, 0);
    if (fd < 0) {
       return;
    }
@@ -560,7 +561,7 @@ static void sdr_waterfall_poll(sdr_worker_t *w) {
    if (w->waterfall_fd < 0) {
       struct sockaddr_un addr = {.sun_family = AF_UNIX};
       g_strlcpy(addr.sun_path, w->socket_path, sizeof(addr.sun_path));
-      int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+      int fd = rr_server_socket_nonblock_cloexec(AF_UNIX, SOCK_SEQPACKET, 0);
       if (fd < 0) {
          return;
       }
