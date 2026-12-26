@@ -92,9 +92,12 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
       rr_tci_stream_t stream;
       if(rr_tci_stream_parse(data,length,&stream) &&
          stream.receiver==t->receiver) {
-         if(stream.type==RR_TCI_IQ_STREAM)
-            t->iq_samples+=stream.payload_samples;
-         else if(stream.type==RR_TCI_RX_AUDIO_STREAM) {
+         if(stream.type==RR_TCI_IQ_STREAM) {
+            /* TCI length is a count of scalar I and Q samples.
+             * Counters show complex frames, never double the rate. */
+            if(stream.channels==2u && !(stream.payload_samples&1u))
+               t->iq_samples+=stream.payload_samples/2u;
+         } else if(stream.type==RR_TCI_RX_AUDIO_STREAM) {
             t->rx_audio_frames+=stream.channels?
                stream.payload_samples/stream.channels:0u;
             /* Mono float or int16 is converted by the existing graph
