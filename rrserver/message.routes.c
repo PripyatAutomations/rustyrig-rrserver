@@ -37,14 +37,16 @@ static void message_snapshot_release(message_snapshot_t *entry) {
    g_mutex_unlock(&message_cache_lock);
    if(dead)message_snapshot_free(entry);
 }
+static void trunk_probe_clear(void);
 void rrserver_message_routes_reset(void) {
-   /* The probe mutex/table are reset below by explicit graph generation.
-    * Never keep an acknowledged lease across a server relay shutdown. */
+   /* Teardown revokes both compiled graph and all outstanding probe leases.
+    * A restarted relay must never inherit an old connected indicator. */
    g_mutex_lock(&message_cache_lock);
    message_snapshot_t *old=message_cache;
    message_cache=NULL;
    g_mutex_unlock(&message_cache_lock);
    message_snapshot_release(old);
+   trunk_probe_clear();
 }
 static message_snapshot_t *message_snapshot_acquire(void) {
    for(unsigned attempt=0;attempt<3u;attempt++) {
@@ -105,6 +107,13 @@ static GMutex probe_lock;
 static trunk_probe_t probes[RR_TRUNK_PROBE_MAX];
 static unsigned probe_count;
 static uint64_t probe_generation=UINT64_MAX;
+static void trunk_probe_clear(void) {
+   g_mutex_lock(&probe_lock);
+   memset(probes,0,sizeof(probes));
+   probe_count=0u;
+   probe_generation=UINT64_MAX;
+   g_mutex_unlock(&probe_lock);
+}
 static trunk_probe_t *probe_get_locked(const char *id,const char *peer,
                                       const char *endpoint,uint64_t gen,
                                       bool allocate) {
