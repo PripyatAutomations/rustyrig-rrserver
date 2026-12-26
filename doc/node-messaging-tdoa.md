@@ -260,3 +260,78 @@ including mixed-version capability negotiation, link reconnection,
 replayed/expired messages, ACL failures, dispatch timeouts, no-PTT-on-failure,
 and bounded malformed input. The source commits have **not** been compiled
 in this environment; do not report successful CI or live mesh validation.
+
+## Remote Trunk pair authorization (December 26 follow-up)
+
+Remote MESSAGE Trunks are now first-class add-ons inside the SAME revisioned
+routing document used by Remote Routing. Four native block types are provided:
+
+- `rustyrig.message.source` — local RustyScript `MESSAGE OUT`.
+- `rustyrig.message.sink` — local event `MESSAGE IN`.
+- `rustyrig.message.trunk.out` — consumes local MESSAGE; forwards via
+  existing authenticated node-event mesh.
+- `rustyrig.message.trunk.in` — receives a verified peer's matching
+  node-event and emits MESSAGE through local saved graph cables.
+
+Each remote adapter stores `remote-node-uuid|endpoint` as its persisted
+state. Pin direction and exact peer UUID are validated with the ordinary
+native IC graph cable validator. Saved cables survive node disconnects.
+Network grants and live state are **never** persisted as trust in the
+routing document.
+
+**Both admins must authorize the pair independently.** An operator with
+remote-routing edit permission for site A cannot create or edit site B's
+routes using a MESSAGE, RPC, or a trunk. Site B must separately be opened in
+Remote Routing with its own valid admin session/graph-edit lock. Each
+administrator explicitly creates and Applies their half. A valid wire on
+site A alone grants no access to site B. The target site rejects packets
+without an applied, wired IN block addressed to that exact authenticated
+origin node UUID and endpoint.
+
+One-way example:
+
+```
+Site A (authenticated node UUID A):
+  MESSAGE Source --MESSAGE--> Remote OUT [node=B, endpoint=repeater]
+
+Site B (authenticated node UUID B):
+  Remote IN [node=A, endpoint=repeater] --MESSAGE--> MESSAGE Sink
+```
+
+Reverse traffic needs another OUT on B and IN on A with corresponding
+locally authorized saved cables. The existing on-page trunk pairs are
+different: they connect pages within one graph, not independent host ACLs.
+
+Enable on each receiving host only if desired:
+
+```ini
+mesh.node-messages.enabled=true
+mesh.message-trunks.enabled=true
+```
+
+`routing.server.message.emit(source_id,body)` injects ONLY through a
+saved MESSAGE Source on the local server. The event
+`routing.server.message` is emitted ONLY for a saved MESSAGE Sink; the
+event includes source, sink, body, and authenticated origin indication.
+An authenticated remote IN cannot wire directly to another remote OUT;
+no implicit transit, RF PTT or CAT privilege follows a MESSAGE connection.
+Peer messages are bounded to 4 KiB; the mesh enforces existing origin
+verification and per-node rate limiting.
+
+A read-only, explicitly registered RPC method `cluster.trunk.pair` accepts
+the endpoint as its body and checks whether the *requester's authenticated
+node UUID* has a matching, wired local IN endpoint on the destination host.
+It cannot acquire edit locks, alter the graph or replace the destination
+host's signed ACL. It is a diagnostic/compatibility probe, **not** a
+persistent grant or connection lease; receiver-side graph validation is
+repeated for every incoming message.
+
+Graph SOURCE/SINK delivery and remote adapter routing are now connected
+on the rrserver control thread through `message.routes.c`. This does not
+replace the normal RPC service ACL mechanism.
+
+Remaining before broad beta: verify the rrserver/client build, exercise
+real signed two-node traffic and reconnection, validate editor add/drag/
+wire/remove on both hosts, add authenticated pair state telemetry with
+expiry and link-change invalidation, and test throughput/failure behavior.
+Do not claim live compatibility until these tests run.
