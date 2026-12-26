@@ -396,6 +396,30 @@ bool rr_relay_packet(const char *dest, const char *kind, const char *session, co
    return ok;
 }
 
+/* Canonical site-originated event transport. Each packet is signed by
+ * rr_relay_packet and carries the existing hop-limited envelope. Sending
+ * must be called on the server's link/event-loop context, not a DSP worker.
+ * There is deliberately no RPC/remote-command dispatch here. */
+bool rrserver_relay_node_message(const char *dest,
+                                 const char *topic,const char *body) {
+   if(!dest || !topic || !body || !rr_object_uuid_valid(dest) ||
+      !strcmp(dest,rrserver_links_node()?rrserver_links_node():"") ||
+      !rrserver_links_route(dest) ||
+      !g_str_has_prefix(topic,"user.") ||
+      strlen(topic)<6u || strlen(topic)>96u || strlen(body)>4096u)
+      return false;
+   for(const char *p=topic;*p;p++)
+      if(!g_ascii_isalnum(*p) && *p!='.' && *p!='_' && *p!='-')
+         return false;
+   dict *d=dict_new();
+   if(!d)return false;
+   dict_add(d,"node.topic",topic);
+   dict_add(d,"node.body",body);
+   const bool sent=rr_relay_packet(dest,"node-event","",NULL,d);
+   dict_free(d);
+   return sent;
+}
+
 /* Forward a link payload while retaining its authoritative owner. */
 void rr_relay_send_owned_ttl(const char *dest, const char *owner, const char *kind, dict *payload, int ttl) {
    dict *mutation = NULL;
