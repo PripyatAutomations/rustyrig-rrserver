@@ -842,6 +842,7 @@ typedef struct {
    rr_audio_route_matrix_t execution_matrix;
    rrserver_audio_route_t execution_route;
    unsigned execution_tci_rx_mask; /* Committed typed TCI RX L/R cables. */
+   unsigned execution_tci_tx_mask; /* Independently patched TX L/R lanes. */
    rr_ag_rate_transition_t *execution_graph; /* Retained prepared DSP epoch. */
    gint execution_generation;
    bool execution_bound;
@@ -955,6 +956,11 @@ static bool server_audio_bind_host_locked(rr_server_audio_host_t *host,
       (rrserver_audio_routing_tci_rx_channel(uuid,0)?
        RR_AG_CHANNEL_LEFT:0u) |
       (rrserver_audio_routing_tci_rx_channel(uuid,1)?
+       RR_AG_CHANNEL_RIGHT:0u);
+   host->execution_tci_tx_mask=
+      (rrserver_audio_routing_tci_tx_channel(uuid,0)?
+       RR_AG_CHANNEL_LEFT:0u) |
+      (rrserver_audio_routing_tci_tx_channel(uuid,1)?
        RR_AG_CHANNEL_RIGHT:0u);
    host->execution_graph = graph;
    host->execution_generation = generation;
@@ -2179,7 +2185,14 @@ static void server_audio_tx_hq_output_epoch(const int16_t *stereo, size_t frames
       return;
    rrserver_audio_routing_tone_feed_bus(rr_server_rig_id(host->radio), RR_AUDIO_TONE_TX_HQ,
       host->hq_rate, stereo, frames, 2, g_get_monotonic_time());
-   if (!host->execution_bound || !host->execution_route.playback_to_device)
+   if (!host->execution_bound)return;
+   /* Independent sink: a physical speaker cable does not enable TCI TX.
+    * The backend's per-rig CAT worker alone checks its authorized, echoed
+    * PTT state before writing queued WebSocket TX_AUDIO frames. */
+   if(host->execution_tci_tx_mask)
+      (void)rr_backend_tci_tx_submit(rr_server_rig_id(host->radio),
+              stereo,frames,host->hq_rate,host->execution_tci_tx_mask);
+   if (!host->execution_route.playback_to_device)
       return;
 
    graph_sinks_submit(rr_server_rig_id(host->radio), host->hq_rate, stereo, frames);
