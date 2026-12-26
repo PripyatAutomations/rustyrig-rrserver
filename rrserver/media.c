@@ -2434,6 +2434,58 @@ static void server_audio_sync_rx_gains(rr_server_audio_host_t *host) {
 }
 /* A native-rate stereo callback from the same Pulse/PipeWire device
  * recipe used by rrclient; 16 kHz codec/bridge RX bypasses this HQ leg. */
+/* Native TCI audio ingress. This is not a fallback network path: its
+ * dedicated producer is only admitted when the administrator has wired
+ * backend capture -> RX in the current server graph. The normal 16 kHz
+ * engine performs one FIR conversion for 8/12/24/48 kHz TCI streams. */
+void rrserver_media_rx_pcm_tci(rr_server_rig_t *radio,
+                               const void *samples,size_t len,
+                               unsigned rate,unsigned sample_format) {
+   if(!radio || !samples || !len || g_atomic_int_get(&server_audio_stopping))
+      return;
+   if(rate!=8000u && rate!=12000u && rate!=16000u &&
+      rate!=24000u && rate!=48000u)return;
+   const unsigned width=sample_format==0u?2u:
+                        sample_format==3u?4u:0u;
+   if(!width || len%width || len>16384u*width)return;
+   const size_t frames=len/width;
+   const rr_pcm_stream_format_t format={
+      .sample_rate_hz=rate,.channels=1,
+      .format=sample_format==3u?RR_PCM_F32LE:RR_PCM_S16LE
+   };
+   g_mutex_lock(&server_audio_lock);
+   if(g_atomic_int_get(&server_audio_stopping) ||
+      (server_audio_detached &&
+       g_hash_table_contains(server_audio_detached,radio))) {
+      g_mutex_unlock(&server_audio_lock);
+      return;
+   }
+   const rrserver_audio_route_t route=
+      rrserver_audio_routing_current_rig(rr_server_rig_id(radio));
+   if(!route.capture_to_rx ||
+      !rrserver_audio_routing_backend_rx_connected(rr_server_rig_id(radio))) {
+      g_mutex_unlock(&server_audio_lock);
+      return;
+   }
+   rr_server_audio_host_t *host=server_audio_host_get_locked(radio);
+   if(host && host->engine && host->execution_bound) {
+      rr_pcm_stream_format_t previous={0};
+      const bool exists=rr_audio_engine_stream_format(host->engine,"tci.rx",
+                                                       &previous);
+      const bool ready=exists?
+         ((previous.sample_rate_hz==format.sample_rate_hz &&
+           previous.channels==format.channels &&
+           previous.format==format.format) ||
+          rr_audio_engine_replace_stream_format(host->engine,"tci.rx",
+                                                 &format)):
+         rr_audio_engine_add_stream_format(host->engine,"tci.rx",&format);
+      if(ready) {
+         server_audio_sync_rx_gains(host);
+         (void)rr_audio_engine_push_pcm(host->engine,"tci.rx",samples,frames);
+      }
+   }
+   g_mutex_unlock(&server_audio_lock);
+}
 void rrserver_media_rx_pcm(rr_server_rig_t *radio, const void *samples, size_t len) {
    if (!radio || !samples || !len || g_atomic_int_get(&server_audio_stopping)) {
       return;
