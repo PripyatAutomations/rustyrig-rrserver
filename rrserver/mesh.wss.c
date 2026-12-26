@@ -7,6 +7,7 @@
 #include <openssl/err.h>
 #include <openssl/rand.h>
 #include <sys/socket.h>
+#include "socket.compat.h"
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -817,7 +818,7 @@ static bool connect_next(struct mesh_wss *c) {
          g_object_unref(address);
          continue;
       }
-      int fd = socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+      int fd = rr_server_socket_nonblock_cloexec(family, SOCK_STREAM, 0);
       bool ok = fd >= 0 && g_socket_address_to_native(address, &addr, sizeof(addr), NULL);
 
       if (ok) {
