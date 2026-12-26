@@ -30,6 +30,13 @@ int main(void) {
    assert(rrserver_rpc_pending_expire(2000,expired,NULL)==1);
    assert(timed_out==1 && !rrserver_rpc_pending_count());
    assert(!rrserver_rpc_pending_remove(id));
+   assert(rrserver_rpc_request_admit(peer,id,2000,1000));
+   assert(!rrserver_rpc_request_admit(peer,id,2000,1000));
+   assert(rrserver_rpc_request_admit(other,id,2000,1000));
+   assert(!rrserver_rpc_request_admit(peer,id,62001,1000));
+   assert(rrserver_rpc_request_admit(peer,id,3000,2000));
+   rrserver_rpc_pending_clear();
+   assert(rrserver_rpc_request_admit(peer,id,2000,1000));
    rrserver_rpc_pending_clear();
    return 0;
 }
