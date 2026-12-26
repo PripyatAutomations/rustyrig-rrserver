@@ -332,7 +332,7 @@ bool rr_relay_packet(const char *dest, const char *kind, const char *session, co
    dict *signed_reply = NULL;
 
    if (!strcmp(kind, "request") || !strcmp(kind, "reply") || !strcmp(kind, "subscribe") || !strcmp(kind, "unsubscribe") || !strcmp(kind, "state") ||
-       !strcmp(kind, "close") || !strcmp(kind, "identity-revocation-ack") || !strcmp(kind, "ttl-exceeded")) {
+       !strcmp(kind, "close") || !strcmp(kind, "node-event") || !strcmp(kind, "identity-revocation-ack") || !strcmp(kind, "ttl-exceeded")) {
       signed_reply = dict_clone(payload);
 
       if (!signed_reply || !rr_identity_public_base64()) {
@@ -1020,7 +1020,7 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
 
    /* Control-plane operations other than object catalogs and signed revocation notices must also have end-to-end origin authenticity. No intermediary may forge
     * state, subscriptions, close or ACK traffic. */
-   bool signed_control = !strcmp(kind, "subscribe") || !strcmp(kind, "unsubscribe") || !strcmp(kind, "state") || !strcmp(kind, "close") ||
+   bool signed_control = !strcmp(kind, "subscribe") || !strcmp(kind, "unsubscribe") || !strcmp(kind, "state") || !strcmp(kind, "close") || !strcmp(kind, "node-event") ||
                          !strcmp(kind, "identity-revocation-ack") || !strcmp(kind, "ttl-exceeded");
 
    if (signed_control) {
@@ -1310,6 +1310,36 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
 
       if (before != after) {
          rr_relay_subscribe_upstream(dest, room, after);
+      }
+   } else if (!strcmp(kind,"node-event") && rr_relay_local_owner(dest)) {
+      /* Only the local owner may deliver. Link handling has already
+       * verified the origin signature, registered key, nonce and ingress
+       * route. Remote scripts are NEVER run by the relay; explicitly
+       * opted-in local RustyScript handlers may consume this event. */
+      const char *topic=dict_get(d,"node.topic","");
+      const char *body=dict_get(d,"node.body","");
+      const size_t topic_len=strlen(topic),body_len=strlen(body);
+      bool topic_ok=topic_len>=6u && topic_len<=96u &&
+                    g_str_has_prefix(topic,"user.");
+      for(const char *p=topic;topic_ok && *p;p++)
+         if(!g_ascii_isalnum(*p) && *p!='.' && *p!='_' && *p!='-')
+            topic_ok=false;
+      if(!cfg_get_bool("mesh.node-messages.enabled",false) ||
+         !topic_ok || body_len>4096u) {
+         Log(LOG_WARN,"mesh.node-event",
+             "Rejected addressed node-event from %s: disabled or invalid payload",origin);
+         goto done;
+      }
+      dict *notice=dict_new();
+      if(notice) {
+         dict_add(notice,"origin",origin);
+         dict_add(notice,"destination",dest);
+         dict_add(notice,"topic",topic);
+         dict_add(notice,"body",body);
+         dict_add(notice,"authenticated","true");
+         /* No PTT, CAT, GPIO, filesystem or arbitrary command capability. */
+         event_emit_dict("cluster.node.message",NULL,notice);
+         dict_free(notice);
       }
    } else if (!rr_relay_local_owner(dest)) {
       /* Each authenticated hop has already decremented the outer TTL.
