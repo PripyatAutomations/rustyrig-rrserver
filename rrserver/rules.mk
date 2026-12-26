@@ -131,6 +131,7 @@ rrserver_objs += receiver.directory.o
 rrserver_objs += receiver.openwebrx.o
 rrserver_objs += receiver.spyserver.o
 rrserver_objs += receiver.public.o
+rrserver_objs += rpc.pending.o # Bounded RPC request tracking, origin validation and deadlines
 rrserver_objs += relay.o
 rrserver_objs += relay.catalog.o
 rrserver_objs += relay.media.o
