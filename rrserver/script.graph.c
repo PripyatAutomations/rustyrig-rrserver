@@ -180,6 +180,26 @@ static rrs_value_t *rrserver_script_selector(rrs_vm_t *vm,int argc,
    return rrserver_audio_routing_selector_get(id,&selected)?
       rrs_integer(selected):rrs_null();
 }
+/* A server-side numeric producer can publish a value for its EXACT saved
+ * SELECT wire. Unwired or mismatched identities do not change selection. */
+static rrs_value_t *rrserver_script_selector_cv(rrs_vm_t *vm,int argc,
+   const rrs_value_t *const args[],void *userdata) {
+   (void)userdata;
+   if(argc!=3 || rrs_value_type(args[0])!=RRS_STRING ||
+      !rrs_value_string(args[0]) || !*rrs_value_string(args[0]) ||
+      strlen(rrs_value_string(args[0]))>=128 ||
+      rrs_value_type(args[1])!=RRS_INT ||
+      rrs_value_int(args[1])<0 || rrs_value_int(args[1])>31 ||
+      rrs_value_type(args[2])!=RRS_INT ||
+      rrs_value_int(args[2])<0 || rrs_value_int(args[2])>10) {
+      rrs_vm_raise(vm,
+         "routing.server.selector.cv(source_id, source_pin, volts_0_to_10)");
+      return NULL;
+   }
+   return rrs_integer(rrserver_audio_routing_selector_cv_emit(
+      rrs_value_string(args[0]),(unsigned)rrs_value_int(args[1]),
+      (double)rrs_value_int(args[2])));
+}
 bool rrserver_script_register_graph(rrs_vm_t *vm) {
    return rrs_vm_register_native(vm,"routing.server.graph.nodes",
       rrserver_script_graph,GINT_TO_POINTER(1)) &&
@@ -194,5 +214,7 @@ bool rrserver_script_register_graph(rrs_vm_t *vm) {
       rrs_vm_register_native(vm,"routing.server.selector.get",
       rrserver_script_selector,GINT_TO_POINTER(0)) &&
       rrs_vm_register_native(vm,"routing.server.selector.set",
-      rrserver_script_selector,GINT_TO_POINTER(1));
+      rrserver_script_selector,GINT_TO_POINTER(1)) &&
+      rrs_vm_register_native(vm,"routing.server.selector.cv",
+      rrserver_script_selector_cv,NULL);
 }
