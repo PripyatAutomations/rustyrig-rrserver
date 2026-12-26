@@ -193,6 +193,35 @@ static rrs_value_t *rrserver_script_rpc_reply(rrs_vm_t *vm,int argc,
    g_free(msg);
    return rrs_boolean(valid);
 }
+/* Pure decoder for an authenticated node-message body's RPC envelope.
+ * A parsed envelope is NOT proof of sender identity: event.origin,
+ * event.authenticated and method-specific authorization remain mandatory. */
+static rrs_value_t *rrserver_script_rpc_parse(rrs_vm_t *vm,int argc,
+       const rrs_value_t *const args[],void *unused) {
+   (void)unused;
+   if(argc!=1 || rrs_value_type(args[0])!=RRS_STRING) {
+      rrs_vm_raise(vm,"cluster.rpc.parse(wire_body)");
+      return NULL;
+   }
+   const char *wire=rrs_value_string(args[0]);
+   rr_rpc_message_t *msg=g_new0(rr_rpc_message_t,1);
+   if(!msg)return NULL;
+   bool ok=rr_rpc_message_decode(wire,strlen(wire),msg);
+   if(!ok) {g_free(msg);return rrs_null();}
+   rrs_value_t *v=rrs_dictionary();
+   if(!v) {g_free(msg);return NULL;}
+   ok=site_put(v,"reply",rrs_boolean(msg->reply)) &&
+      site_put(v,"correlation",rrs_string(msg->correlation)) &&
+      site_put(v,"method",rrs_string(msg->method)) &&
+      site_put(v,"body",rrs_string(msg->body)) &&
+      site_put(v,"expires_utc_ms",rrs_integer(
+           msg->expires_utc_ms>INT64_MAX?INT64_MAX:(int64_t)msg->expires_utc_ms)) &&
+      site_put(v,"expired",rrs_boolean(
+           rr_rpc_message_expired(msg,(uint64_t)(g_get_real_time()/1000))));
+   g_free(msg);
+   if(!ok) {rrs_value_free(v);return NULL;}
+   return v;
+}
 static bool rrserver_script_register_all(rrs_vm_t *vm) {
    return rrserver_script_register_graph(vm) && rrserver_script_register_gpio(vm) &&
           rrs_vm_register_native(vm, "routing.server.tone.detect", rrserver_script_tone_detect, NULL) &&
@@ -200,7 +229,8 @@ static bool rrserver_script_register_all(rrs_vm_t *vm) {
           rrs_vm_register_native(vm,"cluster.site.rigs",rrserver_script_site,GINT_TO_POINTER(1)) &&
           rrs_vm_register_native(vm,"cluster.node.send",rrserver_script_node_send,NULL) &&
           rrs_vm_register_native(vm,"cluster.rpc.request",rrserver_script_rpc_request,NULL) &&
-          rrs_vm_register_native(vm,"cluster.rpc.reply",rrserver_script_rpc_reply,NULL);
+          rrs_vm_register_native(vm,"cluster.rpc.reply",rrserver_script_rpc_reply,NULL) &&
+          rrs_vm_register_native(vm,"cluster.rpc.parse",rrserver_script_rpc_parse,NULL);
 }
 
 rrscript_host_t *rrserver_script_host;
