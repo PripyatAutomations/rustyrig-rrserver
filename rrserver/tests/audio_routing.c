@@ -19,6 +19,53 @@ extern bool rrserver_audio_routing_test_io_changed(
    const rr_audio_route_document_t *previous,
    const rr_audio_route_document_t *next);
 
+static void paired_selector_live_test(void) {
+   rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
+   assert(doc);
+   rr_audio_route_document_init(doc);
+   unsigned i=0;
+   assert(rr_audio_route_trunk_add(doc,1,60.,60.,&i));
+   assert(rr_audio_route_trunk_select(doc,i,1,0));
+   rr_audio_route_trunk_t *t=&doc->trunks[i];
+   t->circuits=2;
+   for(unsigned k=0;k<t->circuits;k++) {
+      t->channel[k].type=3u; /* PCM */
+      t->channel[k].direction=1u; /* inputs on A, common output B */
+   }
+   char *snapshot=rr_audio_route_document_format(doc);
+   assert(snapshot && rrserver_audio_routing_apply(snapshot));
+   unsigned selected=99u;
+   assert(rrserver_audio_routing_selector_get(t->id,&selected));
+   assert(selected==0u);
+   assert(rrserver_audio_routing_selector_set(t->id,2u));
+   assert(rrserver_audio_routing_selector_get(t->id,&selected));
+   assert(selected==2u);
+   assert(!rrserver_audio_routing_selector_set(t->id,3u));
+   /* A new saved default is a selection-only Apply: it must not require
+    * a different endpoint graph or physical worker generation. */
+   assert(rr_audio_route_trunk_select(doc,i,1,1));
+   char *changed=rr_audio_route_document_format(doc);
+   assert(changed && rrserver_audio_routing_apply(changed));
+   assert(rrserver_audio_routing_selector_get(t->id,&selected));
+   assert(selected==1u);
+   g_strlcpy(t->switch_cv_source,"number.out",
+             sizeof(t->switch_cv_source));
+   t->switch_cv_pin=4u;
+   t->switch_cv_face=0u;
+   char *cv_snapshot=rr_audio_route_document_format(doc);
+   assert(cv_snapshot && rrserver_audio_routing_apply(cv_snapshot));
+   assert(!rrserver_audio_routing_selector_set(t->id,0u));
+   assert(rrserver_audio_routing_selector_cv_emit("wrong.out",4u,2.0)==0u);
+   assert(rrserver_audio_routing_selector_cv_emit("number.out",3u,2.0)==0u);
+   assert(rrserver_audio_routing_selector_cv_emit("number.out",4u,2.0)==1u);
+   assert(rrserver_audio_routing_selector_get(t->id,&selected));
+   assert(selected==2u);
+   assert(rrserver_audio_routing_selector_cv_emit("number.out",4u,0.0)==1u);
+   assert(rrserver_audio_routing_selector_get(t->id,&selected));
+   assert(selected==0u);
+   assert(rrserver_audio_routing_apply(rrserver_audio_routing_default()));
+   g_free(cv_snapshot);g_free(changed);g_free(snapshot);g_free(doc);
+}
 static void graph_io_refresh_test(void) {
    rr_audio_route_document_t *a=g_new0(rr_audio_route_document_t,1);
    rr_audio_route_document_t *b=g_new0(rr_audio_route_document_t,1);
@@ -1167,6 +1214,7 @@ static void tone_runtime_test(void) {
 }
 int main(void) {
    graph_io_refresh_test();
+   paired_selector_live_test();
    graph_capture_gate_test();
    graph_parser_diagnostics_test();
    server_ic_plan_test();
