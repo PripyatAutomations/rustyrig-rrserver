@@ -51,18 +51,23 @@ never directly to the WAN.
 
 - Frequency and modulation are handled through the normal per-rig
   control worker. Incoming TCI VFO and PTT observations are cached.
-- The backend requests 48-kHz mono S16 TCI audio. Mono S16/F32 frames
-  (8/12/16/24/48 kHz) enter the existing graph-gated backend RX route.
-  The shared engine performs FIR sample-rate conversion to the 16-kHz RX
-  bus. Unconnected backend RX pins admit no audio. Stereo and other formats
-  are not silently downmixed.
+- The backend requests 48-kHz S16 receiver audio with a configured
+  mono/stereo channel count. Incoming INT16/INT24/INT32/FLOAT32 samples
+  are normalized and sent only through the explicitly connected RX L/R
+  pins into the HQ mixer. Its existing FIR converts native rates into the
+  ordinary 16-kHz RX bus; no implicit speaker path or stereo downmix.
 - Incoming IQ streams are validated and counted as complex frames;
   the server IQ-to-graph executor and waterfall FFT are not yet connected.
-- The shared `librustyrig` codec can now serialize graph-provided float
-  PCM into validated S16 TCI TX_AUDIO packets (mono/stereo, supported
-  source rates). The actual server TX graph consumer, authorized PTT
-  scheduling and TX_CHRONO transport are **not yet connected**; the codec
-  alone cannot transmit.
+- TX HQ audio now enters a bounded graph-to-backend queue **only** for
+  separately patched TCI TX L/R lanes. The existing per-rig CAT worker
+  answers incoming ExpertSDR3 `TX_CHRONO` requests with precisely the
+  requested count of S16 `TX_AUDIO_STREAM` samples, when available.
+  The worker requires a locally requested and remotely confirmed PTT ON.
+  Incoming `trx:true` notifications alone cannot authorize media.
+  Unavailable/stale samples are omitted rather than replayed, and a
+  committed graph Apply invalidates queued data. This path currently
+  requires the TX HQ mixer to run at 48 kHz; other rates are rejected
+  rather than mislabeled or silently resampled.
 - TCI TX is permitted by default unless disabled with
   `tci.tx-enabled=false` in the backend block. Regular server TX
   authorization, liveness and watchdog controls still apply.
@@ -95,8 +100,9 @@ the same versioned native media links as IC connections:
 After **Apply**, only patched TCI RX lanes enter the server's actual HQ
 mixer. The existing FIR converts the negotiated source clock into the
 normal RX chain. No implicit soundcard connection, CAT-side audio path or
-PTT grant is created. The TCI TX cable is saved and displayed, but the
-authorized TX media worker and TX_CHRONO handling are not yet bound.
+PTT grant is created. TCI TX cables now feed the backend's bounded
+48-kHz HQ queue, with actual WebSocket TX_AUDIO emission paced by peer
+TX_CHRONO and gated by the existing backend PTT authorization.
 The waterfall output is disabled until its FFT worker exists.
 
 The outgoing backend property `tci.audio-channels=1|2` selects mono
@@ -108,8 +114,9 @@ patchable even while the peer is disconnected.
 Configured TCI rig endpoints now advertise a shared graph pin inventory:
 `tci.<rig-uuid>.rx` (RX L/R), `.tx` (TX L/R and PTT),
 `.iq` (IQ OUT), and `.waterfall` (IQ IN and spectrum OUT).
-These nodes are **dormant descriptors**, not yet executable TX/IQ/FFT
-processors. The PCM route and PTT authorization remain independently required.
+RX and TX PCM workers are now attached to their respective saved
+graph cables. IQ output and RF spectrum FFT remain dormant.
+The PCM route and PTT authorization remain independently required.
 
 A server-side virtual rig should have its own stable identity and listener
 URL, bound to a registered server rig through the existing rig registry and
