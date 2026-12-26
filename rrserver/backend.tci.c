@@ -38,8 +38,8 @@ static GHashTable *tci_tx_peers; /* UUID -> tci_backend_t*, under tci_tx_lock */
 typedef struct {
    rr_transport_t *socket;
    char *url,*pin,*ca_file;
-   guint receiver,audio_channels,iq_rate;
-   bool iq_enabled,iq_started;
+   guint receiver,audio_channels,iq_rate,waterfall_fps;
+   bool iq_enabled,iq_started,audio_enabled,audio_started;
    rr_server_rig_t *owner; /* only borrowed for existing backend RX graph gate */
    gint64 retry_at;
    bool open,closing,ptt,ptt_known,tx_granted,tx_enabled,tx_resample_enabled;
@@ -265,7 +265,7 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
    if(ev==RR_TRANSPORT_EVENT_OPEN) {
       t->open=true;t->closing=false;t->tx_granted=false;
       t->iq_center_hz=0;t->iq_last_spectrum_us=0;
-      t->iq_started=false;
+      t->iq_started=false;t->audio_started=false;
       g_atomic_int_set(&t->tx_ready,0);
       tci_tx_clear(t);
       /* The reference TCI implementations support 48 kHz, not 16 kHz.
@@ -277,12 +277,11 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
       g_snprintf(channels,sizeof(channels),"audio_stream_channels:%u;",
                  t->audio_channels);
       const char *format="audio_stream_sample_type:int16;";
-      char start[40];
-      g_snprintf(start,sizeof(start),"audio_start:%u;",t->receiver);
+      /* A connected CAT socket is not an RX media subscription.
+       * Graph-demand workers issue AUDIO_START only when actually wired. */
       rr_transport_send_message(socket,rate,strlen(rate));
       rr_transport_send_message(socket,channels,strlen(channels));
       rr_transport_send_message(socket,format,strlen(format));
-      rr_transport_send_message(socket,start,strlen(start));
       return;
    }
    if(ev==RR_TRANSPORT_EVENT_ERROR) {
@@ -290,7 +289,7 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
                  (int)MIN(length,sizeof(t->last_error)-1u),
                  data?(const char*)data:"");
       t->open=false;t->ptt_known=false;t->ptt=false;
-      t->iq_started=false;
+      t->iq_started=false;t->audio_started=false;
       t->tx_granted=false;
       g_atomic_int_set(&t->tx_ready,0);
       tci_tx_clear(t);
@@ -322,7 +321,8 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
                 * independently of the source IQ sample clock. */
                if(t->iq_center_hz &&
                   (!t->iq_last_spectrum_us ||
-                   now-t->iq_last_spectrum_us>=100000)) {
+                   now-t->iq_last_spectrum_us>=
+                       (gint64)(1000000u/t->waterfall_fps))) {
                   t->iq_last_spectrum_us=now;
                   rrserver_media_tci_iq_frame(t->rig_uuid,
                        t->iq_center_hz,data,length);
@@ -424,10 +424,12 @@ static bool create(rr_backend_t *b) {
    int receiver=rr_backend_config_get_int(b,"tci.receiver",0);
    int audio_channels=rr_backend_config_get_int(b,"tci.audio-channels",1);
    int iq_rate=rr_backend_config_get_int(b,"tci.iq-rate",48000);
+   int waterfall_fps=rr_backend_config_get_int(b,"tci.waterfall-fps",5);
    if(receiver<0 || receiver>7 ||
       (audio_channels!=1 && audio_channels!=2) ||
       (iq_rate!=48000 && iq_rate!=96000 &&
        iq_rate!=192000 && iq_rate!=384000) ||
+      waterfall_fps<1 || waterfall_fps>20 ||
       !tci_endpoint_valid(url,rr_backend_config_get_bool(
          b,"tci.allow-insecure-remote",true))) {
       rr_backend_log(b,LOG_WARN,"backend.tci",
@@ -441,7 +443,9 @@ static bool create(rr_backend_t *b) {
    t->receiver=(guint)receiver;
    t->audio_channels=(guint)audio_channels;
    t->iq_rate=(guint)iq_rate;
+   t->waterfall_fps=(guint)waterfall_fps;
    t->iq_enabled=rr_backend_config_get_bool(b,"tci.iq-enabled",true);
+   t->audio_enabled=rr_backend_config_get_bool(b,"tci.audio-enabled",true);
    t->tx_enabled=rr_backend_config_get_bool(b,"tci.tx-enabled",true);
    t->tx_resample_enabled=rr_backend_config_get_bool(b,"tci.tx-resample",true);
    t->owner=b->owner;
@@ -488,12 +492,31 @@ static void tci_iq_subscription(rr_backend_t *b,tci_backend_t *t) {
    if(rr_transport_send_message(t->socket,command,strlen(command))==
        RR_TRANSPORT_OK)t->iq_started=demand;
 }
+/* Independent remote RX audio subscription. Unlike CAT state queries,
+ * 48 kHz PCM can consume appreciable upstream bandwidth on LTE links.
+ * Persist the graph cable while the network is idle; do not subscribe
+ * until at least one explicitly patched RX L/R lane can consume it. */
+static void tci_audio_subscription(rr_backend_t *b,tci_backend_t *t) {
+   if(!t->open || !t->socket)return;
+   const bool demand=t->audio_enabled &&
+      (rrserver_audio_routing_tci_rx_channel(t->rig_uuid,0) ||
+       rrserver_audio_routing_tci_rx_channel(t->rig_uuid,1));
+   if(demand==t->audio_started)return;
+   char command[48];
+   g_snprintf(command,sizeof(command),demand?"audio_start:%u;":
+                                          "audio_stop:%u;",t->receiver);
+   if(rr_transport_send_message(t->socket,command,strlen(command))==
+       RR_TRANSPORT_OK)t->audio_started=demand;
+}
 static void idle(rr_backend_t *b) {
    tci_backend_t *t=tci(b);
    if(!t)return;
    if(t->socket) {
       (void)rr_transport_poll(t->socket,0);
-      if(t->open)tci_iq_subscription(b,t);
+      if(t->open) {
+         tci_audio_subscription(b,t);
+         tci_iq_subscription(b,t);
+      }
       if(t->closing || rr_transport_state(t->socket)==RR_TRANSPORT_CLOSED) {
          if(rr_transport_state(t->socket)==RR_TRANSPORT_CLOSED) {
             rr_transport_wss_release(t->socket);
