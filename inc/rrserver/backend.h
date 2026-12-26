@@ -114,6 +114,9 @@ extern void rr_backend_tci_register(void);
  * to the TCI CAT worker. Never asserts PTT or creates a graph route. */
 bool rr_backend_tci_tx_submit(const char *rig_uuid,const int16_t *stereo,
                               size_t frames,unsigned rate,unsigned lane_mask);
+/* Called under the graph publication writer gate on each committed Apply:
+ * retire queued media from the prior cable epoch before workers continue. */
+void rr_backend_tci_tx_route_epoch_changed(void);
 /* True if flrig's independent TX safety latch is asserted. */
 extern bool rr_backend_flrig_tx_inhibited(const rr_backend_t *backend);
 typedef struct rr_flrig_diagnostics {
