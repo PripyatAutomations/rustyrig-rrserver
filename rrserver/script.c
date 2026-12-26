@@ -7,6 +7,7 @@
 #include <librustyrig/rpc.message.h>
 #include <librrprotocol/server.events.h>
 #include "rpc.pending.h"
+#include "message.routes.h"
 #include <limits.h>
 #include <rrserver/globalstate.h>
 #include <rrserver/gpio.blocks.h>
@@ -267,6 +268,20 @@ static rrs_value_t *rrserver_script_rpc_pending(rrs_vm_t *vm,int argc,
                                     rrs_value_string(args[0])));
    return rrs_integer((int64_t)rrserver_rpc_pending_count());
 }
+/* Inject only through an explicitly saved local MESSAGE Source pin.
+ * No destination string, network route, or hardware action can bypass the
+ * authoritative graph. Returns false when no downstream sink accepted. */
+static rrs_value_t *rrserver_script_message_emit(rrs_vm_t *vm,int argc,
+      const rrs_value_t *const args[],void *unused) {
+   (void)unused;
+   if(argc!=2 || rrs_value_type(args[0])!=RRS_STRING ||
+      rrs_value_type(args[1])!=RRS_STRING) {
+      rrs_vm_raise(vm,"routing.server.message.emit(source_id, body)");
+      return NULL;
+   }
+   return rrs_boolean(rrserver_message_routes_emit(
+      rrs_value_string(args[0]),rrs_value_string(args[1])));
+}
 static bool rrserver_script_register_all(rrs_vm_t *vm) {
    return rrserver_script_register_graph(vm) && rrserver_script_register_gpio(vm) &&
           rrs_vm_register_native(vm, "routing.server.tone.detect", rrserver_script_tone_detect, NULL) &&
@@ -278,7 +293,8 @@ static bool rrserver_script_register_all(rrs_vm_t *vm) {
           rrs_vm_register_native(vm,"cluster.rpc.parse",rrserver_script_rpc_parse,NULL) &&
           rrs_vm_register_native(vm,"cluster.rpc.pending",rrserver_script_rpc_pending,GINT_TO_POINTER(0)) &&
           rrs_vm_register_native(vm,"cluster.rpc.cancel",rrserver_script_rpc_pending,GINT_TO_POINTER(1)) &&
-          rrs_vm_register_native(vm,"cluster.rpc.stats",rrserver_script_rpc_stats,NULL);
+          rrs_vm_register_native(vm,"cluster.rpc.stats",rrserver_script_rpc_stats,NULL) &&
+          rrs_vm_register_native(vm,"routing.server.message.emit",rrserver_script_message_emit,NULL);
 }
 
 /* Timeout is a terminal outcome. Expired calls are removed even if
