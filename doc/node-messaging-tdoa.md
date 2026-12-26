@@ -52,9 +52,11 @@ This is **data transport only**, never an instruction to execute an
 arbitrary script, CAT command, PTT, GPIO operation or shell command.
 Neither queued-offline replay nor at-least-once delivery is implemented.
 A successful `cluster.node.send` means queued at an available route,
-**not accepted or processed by the target**. Peer nodes need an upgraded
-`librrprotocol` to recognize the new event kind; no global capability
-negotiation or automatic downgrade is implemented yet.
+**not accepted or processed by the target**. Each direct mesh hop advertises the optional `node.event-v1`
+capability; send attempts fail locally if the next hop has not announced
+it, rather than disconnect an older decoder with an unknown message kind.
+There is no automatic downgrade, end-to-end destination capability
+advertisement or delivery acknowledgment yet.
 
 For proper request/reply RPC later, add correlation ID, expiration,
 idempotency key, accepted/failed/timeout response, registered method names,
