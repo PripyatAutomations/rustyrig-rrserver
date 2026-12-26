@@ -2393,6 +2393,7 @@ void rrserver_relay_register_events(void) {
 
 /* Release relay-owned catalogs, subscriptions and sessions during shutdown. */
 void rrserver_relay_fini(void) {
+   rrserver_message_routes_reset();
    rrserver_rpc_services_fini();
    rrserver_rpc_pending_clear();
    if(node_event_quotas) {
