@@ -7,6 +7,7 @@
 /* Main-loop owned RPC request registry. Enqueue success is never an ACK.
  * Successful replies require BOTH matching correlation and trusted origin. */
 #define RR_SERVER_RPC_MAX_PENDING 256u
+#define RR_SERVER_RPC_MAX_REQUEST_SEEN 1024u
 bool rrserver_rpc_pending_add(const char *correlation,const char *peer,
                               uint64_t expires_utc_ms);
 bool rrserver_rpc_pending_remove(const char *correlation);
@@ -18,6 +19,11 @@ typedef void (*rrserver_rpc_expired_fn)(const char *correlation,
                                         const char *peer,void *user);
 size_t rrserver_rpc_pending_expire(uint64_t now_utc_ms,
                   rrserver_rpc_expired_fn on_expire,void *user);
+/* Site-local request replay defense, keyed by authenticated origin + UUID.
+ * Accepts only unexpired calls at most 60 seconds ahead. No replay after
+ * network reconnect even when each packet uses a fresh transport nonce. */
+bool rrserver_rpc_request_admit(const char *origin,const char *correlation,
+                                uint64_t expires_utc_ms,uint64_t now_utc_ms);
 size_t rrserver_rpc_pending_count(void);
 void rrserver_rpc_pending_clear(void);
 #endif
