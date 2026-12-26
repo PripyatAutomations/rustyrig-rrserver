@@ -13,6 +13,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include "socket.compat.h"
 #include <sys/wait.h>
 #include <unistd.h>
 #include <glib.h>
@@ -751,8 +752,8 @@ static bool spawn_child(struct bridge_child *b) {
    const char *argv[] = {path, "--config", b->runtime_config ? b->runtime_config : config_path, "--bridge", b->name, NULL};
    int sv[2] = {-1, -1}, media[2] = {-1, -1}, spectrum[2] = {-1, -1}, iq[2] = {-1, -1};
 
-   if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) || socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, media) ||
-       socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, spectrum) || socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, iq)) {
+   if (rr_server_socketpair_cloexec(AF_UNIX, SOCK_SEQPACKET, 0, sv) || rr_server_socketpair_cloexec(AF_UNIX, SOCK_SEQPACKET, 0, media) ||
+       rr_server_socketpair_cloexec(AF_UNIX, SOCK_SEQPACKET, 0, spectrum) || rr_server_socketpair_cloexec(AF_UNIX, SOCK_SEQPACKET, 0, iq)) {
       for (unsigned i = 0; i < 2; i++) {
          if (sv[i] >= 0) {
             close(sv[i]);
