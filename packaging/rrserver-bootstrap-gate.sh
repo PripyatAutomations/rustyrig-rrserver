@@ -39,8 +39,9 @@ valid_label() {
     [ "${#1}" -le 253 ] || return 1
     printf '%s\n' "$1" | tr '.' '\n' | while IFS= read -r label; do
         [ "${#label}" -le 63 ] || exit 1
-        printf '%s' "$label" |
-            grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?
+        printf '%s\n' "$label" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$' || exit 1
+    done
+}
 validate() {
     [ ! -L "$database" ] || fail "database is a symlink"
     [ -s "$database" ] || fail "server database has not been initialized"
