@@ -1786,7 +1786,7 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       const char *key = is_yaesu ? "yaesu.baud" :
                         is_flrig ? "flrig.tx-enabled" :
                         is_tci ? "tci.tx-enabled" : "hamlib.tx-enabled";
-      const char *value = is_yaesu ? baud : (tx ? tx : "false");
+      const char *value = is_yaesu ? baud : (tx ? tx : (is_tci ? "true" : "false"));
       stmt = NULL;
       saved = sqlite3_prepare_v2(configdb,
                                  "INSERT INTO server_rig_backend_settings(alias,key,value)"
@@ -3475,7 +3475,7 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    dict_add(item, "backend_vfos", backend_vfos);
    dict_add(item, "backend_tx_enabled", ((backend_hamlib && rr_rig_config_get_bool(alias, "hamlib.tx-enabled", false)) ||
       (backend_flrig && rr_rig_config_get_bool(alias, "flrig.tx-enabled", false)) ||
-      (backend_tci && rr_rig_config_get_bool(alias, "tci.tx-enabled", false))) ? "true" : "false");
+      (backend_tci && rr_rig_config_get_bool(alias, "tci.tx-enabled", true))) ? "true" : "false");
    /* Status only: never echo the backend's secret to any client,
     * including owners who are re-opening this editor. */
    const char *secret = rr_rig_config_get(alias, "room-key");
