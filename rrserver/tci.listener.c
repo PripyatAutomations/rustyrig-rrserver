@@ -225,7 +225,7 @@ static gpointer serve(gpointer data) {
    g_main_context_invoke(NULL,session_ended,session);
    return NULL;
 }
-static gboolean accept(GSocketService *svc,GSocketConnection *conn,
+static gboolean tci_listener_accept(GSocketService *svc,GSocketConnection *conn,
                        GObject *source,gpointer data) {
    (void)svc;(void)source;
    tci_listener_t *owner=data;
@@ -319,7 +319,7 @@ static bool add_rig_listener(rr_server_rig_t *radio,void *unused) {
       "protocol:ExpertSDR3,1.9;device:RustyRig-%s;vfo:0,0,%llu;"
       "modulation:0,%s;trx:0,false;",alias,
       (unsigned long long)hz,modulation);
-   g_signal_connect(service,"incoming",G_CALLBACK(accept),owner);
+   g_signal_connect(service,"incoming",G_CALLBACK(tci_listener_accept),owner);
    g_socket_service_start(service);
    listeners[count++]=owner;
    Log(LOG_INFO,"tci.listener","TCI %s listener enabled on configured interface port %u for rig %s (read-only until peer authentication; do not expose to WAN)",
