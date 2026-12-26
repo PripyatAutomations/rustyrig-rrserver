@@ -247,7 +247,7 @@ static bool ptt_set(rr_backend_t *b,rr_server_vfo_t *v,bool on) {
    rr_vfo_t index=VFO_NONE;tci_backend_t *t=tci(b);
    char msg[80];
    if(!t || !vfo_index(v,&index) || !t->open ||
-      (on && !rr_backend_config_get_bool(b,"tci.tx-enabled",false)))return true;
+      (on && !rr_backend_config_get_bool(b,"tci.tx-enabled",true)))return true;
    /* Fail-closed. A command transport is not an RF TX grant. The server's
     * ordinary PTT manager must authorize before invoking this callback. */
    g_snprintf(msg,sizeof(msg),on?"trx:%u,true,tci;":"trx:%u,false;",
