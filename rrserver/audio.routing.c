@@ -1268,8 +1268,9 @@ bool rrserver_audio_routing_backend_rx_connected(const char *uuid) {
    for (unsigned i = 0; route_doc && i < route_doc->rig_count; i++) {
       const rr_audio_route_rig_t *rig = &route_doc->rigs[i];
       if (!g_ascii_strcasecmp(rig->uuid, uuid)) {
-         connected = rr_audio_route_document_tci_rx_channel(route_doc,uuid,0) ||
-                     rr_audio_route_document_tci_rx_channel(route_doc,uuid,1);
+         /* Legacy generic backend PCM must retain its own saved gate.
+          * A TCI-only cable never licenses unrelated backend audio. */
+         connected = rig->state.capture_to_rx;
          break;
       }
    }
