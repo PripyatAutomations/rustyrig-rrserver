@@ -4,6 +4,8 @@
 #include <librustyaxe/core.h>
 #include <rrserver/rig.registry.h>
 #include <rrserver/relay.h>
+#include <librustyrig/rpc.message.h>
+#include <limits.h>
 #include <rrserver/globalstate.h>
 #include <rrserver/gpio.blocks.h>
 #include <errno.h>
@@ -119,12 +121,86 @@ static rrs_value_t *rrserver_script_node_send(rrs_vm_t *vm,int argc,
       rrs_value_string(args[0]),rrs_value_string(args[1]),
       rrs_value_string(args[2])));
 }
+/* RPC wire transport only. The receiving site's script/event handler must
+ * explicitly register/authorize each method; this API never invokes it.
+ * A successful send means queued to the mesh, NOT remote execution/ACK. */
+static rrs_value_t *rrserver_script_rpc_request(rrs_vm_t *vm,int argc,
+       const rrs_value_t *const args[],void *unused) {
+   (void)unused;
+   if(argc!=4 || rrs_value_type(args[0])!=RRS_STRING ||
+      rrs_value_type(args[1])!=RRS_STRING ||
+      rrs_value_type(args[2])!=RRS_STRING ||
+      rrs_value_type(args[3])!=RRS_INT ||
+      rrs_value_int(args[3])<100 ||
+      rrs_value_int(args[3])>60000) {
+      rrs_vm_raise(vm,
+         "cluster.rpc.request(node_uuid, method, body, timeout_ms_100_to_60000)");
+      return NULL;
+   }
+   gchar *id=g_uuid_string_random();
+   if(!id)return NULL;
+   rr_rpc_message_t *msg=g_new0(rr_rpc_message_t,1);
+   char wire[RR_RPC_MAX_WIRE+1u];
+   if(!msg) {g_free(id);return NULL;}
+   g_strlcpy(msg->correlation,id,sizeof(msg->correlation));
+   g_strlcpy(msg->method,rrs_value_string(args[1]),sizeof(msg->method));
+   g_strlcpy(msg->body,rrs_value_string(args[2]),sizeof(msg->body));
+   msg->expires_utc_ms=(uint64_t)(g_get_real_time()/1000)+
+                        (uint64_t)rrs_value_int(args[3]);
+   bool valid=strlen(rrs_value_string(args[1]))<sizeof(msg->method) &&
+              strlen(rrs_value_string(args[2]))<sizeof(msg->body) &&
+              rr_rpc_message_encode(msg,wire);
+   if(valid)valid=rrserver_relay_node_message(rrs_value_string(args[0]),
+                                             "user.rpc.request",wire);
+   rrs_value_t *ret=valid?rrs_string(id):rrs_null();
+   g_free(msg);
+   g_free(id);
+   return ret;
+}
+/* Requires the original, authenticated request body and origin from the
+ * cluster.node.message event. A script cannot reply to expired requests. */
+static rrs_value_t *rrserver_script_rpc_reply(rrs_vm_t *vm,int argc,
+       const rrs_value_t *const args[],void *unused) {
+   (void)unused;
+   if(argc!=4 || rrs_value_type(args[0])!=RRS_STRING ||
+      rrs_value_type(args[1])!=RRS_STRING ||
+      rrs_value_type(args[2])!=RRS_STRING ||
+      rrs_value_type(args[3])!=RRS_STRING) {
+      rrs_vm_raise(vm,
+         "cluster.rpc.reply(origin_node_uuid, request_wire, ok_or_error, body)");
+      return NULL;
+   }
+   rr_rpc_message_t *msg=g_new0(rr_rpc_message_t,1);
+   if(!msg)return NULL;
+   const char *request=rrs_value_string(args[1]);
+   bool valid=rr_rpc_message_decode(request,strlen(request),msg) &&
+              !msg->reply &&
+              !rr_rpc_message_expired(msg,(uint64_t)(g_get_real_time()/1000));
+   if(valid) {
+      const char *status=rrs_value_string(args[2]);
+      valid=(!strcmp(status,"ok") || !strcmp(status,"error")) &&
+         strlen(rrs_value_string(args[3]))<sizeof(msg->body);
+      if(valid) {
+         msg->reply=true;
+         g_strlcpy(msg->method,status,sizeof(msg->method));
+         g_strlcpy(msg->body,rrs_value_string(args[3]),sizeof(msg->body));
+         char wire[RR_RPC_MAX_WIRE+1u];
+         valid=rr_rpc_message_encode(msg,wire) &&
+               rrserver_relay_node_message(rrs_value_string(args[0]),
+                                           "user.rpc.reply",wire);
+      }
+   }
+   g_free(msg);
+   return rrs_boolean(valid);
+}
 static bool rrserver_script_register_all(rrs_vm_t *vm) {
    return rrserver_script_register_graph(vm) && rrserver_script_register_gpio(vm) &&
           rrs_vm_register_native(vm, "routing.server.tone.detect", rrserver_script_tone_detect, NULL) &&
           rrs_vm_register_native(vm,"cluster.site.info",rrserver_script_site,GINT_TO_POINTER(0)) &&
           rrs_vm_register_native(vm,"cluster.site.rigs",rrserver_script_site,GINT_TO_POINTER(1)) &&
-          rrs_vm_register_native(vm,"cluster.node.send",rrserver_script_node_send,NULL);
+          rrs_vm_register_native(vm,"cluster.node.send",rrserver_script_node_send,NULL) &&
+          rrs_vm_register_native(vm,"cluster.rpc.request",rrserver_script_rpc_request,NULL) &&
+          rrs_vm_register_native(vm,"cluster.rpc.reply",rrserver_script_rpc_reply,NULL);
 }
 
 rrscript_host_t *rrserver_script_host;
