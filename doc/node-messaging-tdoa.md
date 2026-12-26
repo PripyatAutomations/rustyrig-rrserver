@@ -264,7 +264,7 @@ in this environment; do not report successful CI or live mesh validation.
 ## Remote Trunk pair authorization (December 26 follow-up)
 
 Remote MESSAGE Trunks are now first-class add-ons inside the SAME revisioned
-routing document used by Remote Routing. Four native block types are provided:
+routing document used by Remote Routing. Five native block types are provided:
 
 - `rustyrig.message.source` — local RustyScript `MESSAGE OUT`.
 - `rustyrig.message.sink` — local event `MESSAGE IN`.
@@ -272,6 +272,9 @@ routing document used by Remote Routing. Four native block types are provided:
   existing authenticated node-event mesh.
 - `rustyrig.message.trunk.in` — receives a verified peer's matching
   node-event and emits MESSAGE through local saved graph cables.
+- `rustyrig.message.trunk.pair` — one bidirectional block with
+  `MESSAGE IN` (socket 1) and `MESSAGE OUT` (socket 2), sharing peer
+  node UUID and endpoint. Existing one-way IN/OUT blocks remain valid.
 
 Each remote adapter stores `remote-node-uuid|endpoint` as its persisted
 state. Pin direction and exact peer UUID are validated with the ordinary
@@ -335,3 +338,21 @@ real signed two-node traffic and reconnection, validate editor add/drag/
 wire/remove on both hosts, add authenticated pair state telemetry with
 expiry and link-change invalidation, and test throughput/failure behavior.
 Do not claim live compatibility until these tests run.
+
+### Bidirectional paired-block setup
+
+On A, create `Remote Trunk Pair` with peer UUID B and endpoint
+`repeater`; on B create another `Remote Trunk Pair` with peer UUID A and
+the same endpoint. Each must be edited under its OWN Remote Routing lock,
+with independent authorization to edit the corresponding rrserver graph,
+then Apply each host separately. Wire local `MESSAGE Source -> Pair
+MESSAGE IN` and `Pair MESSAGE OUT -> MESSAGE Sink` on each site for
+two-way operation. No automatic peer-side graph edit occurs.
+
+A pairing RPC only checks that the peer has the corresponding committed
+IN socket and a saved cable. It cannot establish an administrator session,
+obtain a remote graph lock, create the other side, or authorize itself.
+Deleting or unwiring either end immediately makes that direction unable
+to deliver to the corresponding local sink. Pair activity indicators
+require a future explicit subscription/transport acknowledgment; a saved
+descriptor by itself is not a live connection.
