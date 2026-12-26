@@ -31,6 +31,7 @@
 #include "ic.worker-id.h"
 #include <librustyrig/audio.engine.h>
 #include <librustyrig/audio.graph.h>
+#include <librustyrig/tci.iq.h>
 /* UUID plus the same public block suffix used by Remote Routing. */
 static void server_pcm_account_rig(const char *uuid, const char *suffix, bool output, size_t frames) {
    if (!uuid || !suffix) {
@@ -2438,63 +2439,95 @@ static void server_audio_sync_rx_gains(rr_server_audio_host_t *host) {
  * dedicated producer is only admitted when the administrator has wired
  * backend capture -> RX in the current server graph. The normal 16 kHz
  * engine performs one FIR conversion for 8/12/24/48 kHz TCI streams. */
+/* A TCI RX frame is a source, never a shortcut around the remote graph.
+ * Each native L/R output is patched independently to the existing HQ RX
+ * mixer. Its FIR handles the source-rate conversion on the mixer clock;
+ * no network callback writes directly to modem/codec/device consumers.
+ * TX/PTT permissions are deliberately unaffected. */
 void rrserver_media_rx_pcm_tci(rr_server_rig_t *radio,
                                const void *samples,size_t len,
-                               unsigned rate,unsigned sample_format) {
-   if(!radio || !samples || !len || g_atomic_int_get(&server_audio_stopping))
+                               unsigned rate,unsigned sample_format,
+                               unsigned channels) {
+   if(!radio || !samples || !len ||
+      g_atomic_int_get(&server_audio_stopping) ||
+      (channels!=1u && channels!=2u) ||
+      (rate!=8000u && rate!=12000u && rate!=16000u &&
+       rate!=24000u && rate!=48000u))return;
+   const unsigned width=rr_tci_sample_bytes(sample_format);
+   if(!width || len%(width*channels) || len>RR_TCI_MAX_SAMPLES*width)
       return;
-   if(rate!=8000u && rate!=12000u && rate!=16000u &&
-      rate!=24000u && rate!=48000u)return;
-   const unsigned width=sample_format==0u?2u:
-                        sample_format==3u?4u:0u;
-   if(!width || len%width || len>16384u*width)return;
-   const size_t frames=len/width;
+   const size_t scalars=len/width;
+   const size_t frames=scalars/channels;
+   if(!frames)return;
+   rr_tci_stream_t input={
+      .type=RR_TCI_RX_AUDIO_STREAM,.sample_rate=rate,
+      .format=sample_format,.channels=channels,.codec=0,
+      .payload=samples,.payload_size=len,
+      .payload_samples=(unsigned)scalars,.length=(unsigned)scalars
+   };
+   float *normalized=g_new(float,scalars);
+   float *mono=channels==2u?g_new(float,frames):NULL;
+   if(rr_tci_samples_to_float(&input,normalized,scalars)!=scalars) {
+      g_free(mono);g_free(normalized);return;
+   }
+   const char *uuid=rr_server_rig_id(radio);
+   char id[80],lane_id[80];
+   if(!uuid || g_snprintf(id,sizeof(id),"tci.%s.rx",uuid)>=
+                (int)sizeof(id)) {
+      g_free(mono);g_free(normalized);return;
+   }
    const rr_pcm_stream_format_t format={
-      .sample_rate_hz=rate,.channels=1,
-      .format=sample_format==3u?RR_PCM_F32LE:RR_PCM_S16LE
+      .sample_rate_hz=rate,.channels=1,.format=RR_PCM_F32LE
    };
    g_mutex_lock(&server_audio_lock);
    if(g_atomic_int_get(&server_audio_stopping) ||
       (server_audio_detached &&
        g_hash_table_contains(server_audio_detached,radio))) {
       g_mutex_unlock(&server_audio_lock);
-      return;
+      g_free(mono);g_free(normalized);return;
    }
-   const rrserver_audio_route_t route=
-      rrserver_audio_routing_current_rig(rr_server_rig_id(radio));
-   if(!route.capture_to_rx ||
-      !rrserver_audio_routing_backend_rx_connected(rr_server_rig_id(radio))) {
+   const bool wired[2]={
+      rrserver_audio_routing_tci_rx_channel(uuid,0),
+      channels==2u && rrserver_audio_routing_tci_rx_channel(uuid,1)
+   };
+   if(!wired[0] && !wired[1]) {
       g_mutex_unlock(&server_audio_lock);
-      return;
-   }
-   /* Match the backend's visible TCI RX block identity. This remains
-    * stable across reconnects and individual PCM-format renegotiations. */
-   const char *uuid=rr_server_rig_id(radio);
-   char source[80];
-   if(!uuid || g_snprintf(source,sizeof(source),"tci.%s.rx",uuid)>=
-                (int)sizeof(source)) {
-      g_mutex_unlock(&server_audio_lock);
-      return;
+      g_free(mono);g_free(normalized);return;
    }
    rr_server_audio_host_t *host=server_audio_host_get_locked(radio);
-   if(host && host->engine && host->execution_bound) {
-      rr_pcm_stream_format_t previous={0};
-      const bool exists=rr_audio_engine_stream_format(host->engine,source,
-                                                       &previous);
-      const bool ready=exists?
-         ((previous.sample_rate_hz==format.sample_rate_hz &&
-           previous.channels==format.channels &&
-           previous.format==format.format) ||
-          rr_audio_engine_replace_stream_format(host->engine,source,
-                                                 &format)):
-         rr_audio_engine_add_stream_format(host->engine,source,&format);
-      if(ready) {
-         server_audio_sync_rx_gains(host);
-         if(rr_audio_engine_push_pcm(host->engine,source,samples,frames))
-            rr_audio_graph_pcm_account(source,TRUE,frames);
+   bool accepted=false;
+   if(host && host->rx_hq && host->execution_bound &&
+      host->execution_route.capture_to_rx) {
+      for(unsigned lane=0;lane<channels;lane++) {
+         if(!wired[lane])continue;
+         g_snprintf(lane_id,sizeof(lane_id),"%s.%c",id,lane?'R':'L');
+         rr_pcm_stream_format_t previous={0};
+         const bool exists=rr_audio_engine_stream_format(host->rx_hq,
+                                                           lane_id,&previous);
+         const bool ready=exists?
+            ((previous.sample_rate_hz==format.sample_rate_hz &&
+              previous.channels==1u &&
+              previous.format==RR_PCM_F32LE) ||
+             rr_audio_engine_replace_stream_format(host->rx_hq,
+                                                    lane_id,&format)):
+            rr_audio_engine_add_stream_format(host->rx_hq,lane_id,&format);
+         if(!ready ||
+            !rr_audio_engine_route(host->rx_hq,lane_id,lane?'R':'L'))
+            continue;
+         const float *lane_samples=normalized;
+         if(channels==2u) {
+            for(size_t n=0;n<frames;n++)
+               mono[n]=normalized[n*2u+lane];
+            lane_samples=mono;
+         }
+         if(rr_audio_engine_push_pcm(host->rx_hq,lane_id,
+                                      lane_samples,frames))
+            accepted=true;
       }
+      if(accepted)rr_audio_graph_pcm_account(id,TRUE,frames);
    }
    g_mutex_unlock(&server_audio_lock);
+   g_free(mono);g_free(normalized);
 }
 void rrserver_media_rx_pcm(rr_server_rig_t *radio, const void *samples, size_t len) {
    if (!radio || !samples || !len || g_atomic_int_get(&server_audio_stopping)) {
