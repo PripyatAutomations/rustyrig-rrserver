@@ -9,16 +9,23 @@ typedef struct {
 } rpc_slot;
 static rpc_slot slots[RR_SERVER_RPC_MAX_PENDING];
 static size_t used;
+static rrserver_rpc_stats_t stats;
 bool rrserver_rpc_pending_add(const char *id,const char *peer,uint64_t expires) {
    if(!id || !peer || !g_uuid_string_is_valid(id) ||
-      !g_uuid_string_is_valid(peer) || !expires || used>=RR_SERVER_RPC_MAX_PENDING)
+      !g_uuid_string_is_valid(peer) || !expires || used>=RR_SERVER_RPC_MAX_PENDING) {
+      stats.outbound_rejected++;
       return false;
+   }
    for(size_t i=0;i<used;i++)
-      if(!g_ascii_strcasecmp(slots[i].correlation,id))return false;
+      if(!g_ascii_strcasecmp(slots[i].correlation,id)) {
+         stats.outbound_rejected++;
+         return false;
+      }
    rpc_slot *s=&slots[used++];
    g_strlcpy(s->correlation,id,sizeof(s->correlation));
    g_strlcpy(s->peer,peer,sizeof(s->peer));
    s->expires=expires;
+   stats.outbound_registered++;
    return true;
 }
 bool rrserver_rpc_pending_remove(const char *id) {
@@ -45,12 +52,14 @@ bool rrserver_rpc_pending_accept(const char *origin,const char *wire,
          if(slots[i].expires!=m->expires_utc_ms || slots[i].expires<=now)
             break;
          valid=true;
+         stats.outbound_completed++;
          slots[i]=slots[--used];
          memset(&slots[used],0,sizeof(slots[used]));
          break;
       }
    }
    g_free(m);
+   if(!valid)stats.outbound_rejected++;
    return valid;
 }
 size_t rrserver_rpc_pending_expire(uint64_t now,
@@ -61,6 +70,7 @@ size_t rrserver_rpc_pending_expire(uint64_t now,
       if(cb)cb(slots[i].correlation,slots[i].peer,user);
       slots[i]=slots[--used];memset(&slots[used],0,sizeof(slots[used]));
       expired++;
+      stats.outbound_expired++;
    }
    return expired;
 }
@@ -74,7 +84,10 @@ bool rrserver_rpc_request_admit(const char *origin,const char *id,
                                 uint64_t expires,uint64_t now) {
    if(!origin || !id || !g_uuid_string_is_valid(origin) ||
       !g_uuid_string_is_valid(id) || expires<=now ||
-      expires-now>60000u)return false;
+      expires-now>60000u) {
+      stats.inbound_rejected++;
+      return false;
+   }
    /* Always reap expired entries before enforcing capacity. */
    for(size_t i=0;i<seen_used;) {
       if(seen[i].expires>now) {i++;continue;}
@@ -83,16 +96,29 @@ bool rrserver_rpc_request_admit(const char *origin,const char *id,
    }
    for(size_t i=0;i<seen_used;i++)
       if(!g_ascii_strcasecmp(seen[i].origin,origin) &&
-         !g_ascii_strcasecmp(seen[i].correlation,id))return false;
-   if(seen_used>=RR_SERVER_RPC_MAX_REQUEST_SEEN)return false;
+         !g_ascii_strcasecmp(seen[i].correlation,id)) {
+         stats.inbound_rejected++;
+         return false;
+      }
+   if(seen_used>=RR_SERVER_RPC_MAX_REQUEST_SEEN) {
+      stats.inbound_rejected++;
+      return false;
+   }
    rpc_seen *entry=&seen[seen_used++];
    g_strlcpy(entry->origin,origin,sizeof(entry->origin));
    g_strlcpy(entry->correlation,id,sizeof(entry->correlation));
    entry->expires=expires;
+   stats.inbound_accepted++;
    return true;
+}
+void rrserver_rpc_stats_snapshot(rrserver_rpc_stats_t *out) {
+   if(!out)return;
+   *out=stats;
+   out->pending=used;
 }
 size_t rrserver_rpc_pending_count(void) {return used;}
 void rrserver_rpc_pending_clear(void) {
    memset(slots,0,sizeof(slots));used=0;
    memset(seen,0,sizeof(seen));seen_used=0;
+   memset(&stats,0,sizeof(stats));
 }
