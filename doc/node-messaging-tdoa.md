@@ -459,3 +459,35 @@ The implicit fwdsp worker pair, authenticated media stream, graph PCM
 connection, codec negotiation/ACK, and codec stop/cleanup on disconnect
 are NOT yet wired end-to-end. Do not claim a functioning audio stream
 or that the top-left LED confirms one.
+
+### Peer codec comparison and conservative status (next development slice)
+
+The authenticated Remote Trunk readiness packet now contains a one-time
+UUID nonce plus a strictly bounded canonical codec offer
+`CODEC,RATE,CHANNELS`. The receiving rrserver selects the saved profile
+of the **exact wired receiving block**, and echoes its own profile with
+the original nonce. Only the expected cryptographically authenticated
+origin can complete the pending nonce. Both sides compare codec,
+actual sample clock and channel count exactly; there is no codec,
+clock or mono/stereo fallback. Duplicate blocks sharing an endpoint
+cannot borrow another block's wiring.
+
+Status data extends `trunk_status` to
+`block_id=connected|connecting|disconnected|unwired,off|pending|compatible|mismatch;`.
+The GTK top-left LED stays amber for agreed audio that has not
+actually started, and turns red on a verified codec mismatch;
+green requires a live authenticated MESSAGE connection with no
+unstarted audio requirement. The status subscription never starts
+an audio subprocess.
+
+Probes have a separate `user.trunk-probe.*` control topic namespace,
+distinct from all user `user.trunk.*` MESSAGE endpoints. Their
+aggregate rate is bounded across concurrent subscribed editors. A
+relay restart invalidates pending probes. A changed authoritative
+graph revision revokes the old acknowledgment.
+
+**Still outstanding:** selecting mutually compatible profiles is only
+preflight. Graph-native PCM L/R pins, an authenticated negotiated media
+channel and automatic per-direction fwdsp encoder/decoder lifecycle
+must be added before the pair can transmit audio. PCM remains a
+separate media path; never encode it inside MESSAGE node-events.
