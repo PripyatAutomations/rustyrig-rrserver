@@ -1596,6 +1596,8 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       {"tci_tx_resample", "tci.tx-resample"},
       {"tci_iq_enabled", "tci.iq-enabled"},
       {"tci_iq_rate", "tci.iq-rate"},
+      {"tci_audio_enabled", "tci.audio-enabled"},
+      {"tci_waterfall_fps", "tci.waterfall-fps"},
       {"tci_insecure_remote", "tci.allow-insecure-remote"}
    };
    gchar *extra_values[G_N_ELEMENTS(extras)] = {0};
@@ -3530,6 +3532,12 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    g_snprintf(tci_iq_rate,sizeof(tci_iq_rate),"%d",
               rr_rig_config_get_int(alias,"tci.iq-rate",48000));
    dict_add(item,"tci_iq_rate",tci_iq_rate);
+   dict_add(item,"tci_audio_enabled",
+      rr_rig_config_get_bool(alias,"tci.audio-enabled",true)?"true":"false");
+   char tci_waterfall_fps[8];
+   g_snprintf(tci_waterfall_fps,sizeof(tci_waterfall_fps),"%d",
+              rr_rig_config_get_int(alias,"tci.waterfall-fps",5));
+   dict_add(item,"tci_waterfall_fps",tci_waterfall_fps);
    dict_add(item,"tci_insecure_remote",
             rr_rig_config_get_bool(alias,"tci.allow-insecure-remote",true)?
             "true":"false");
