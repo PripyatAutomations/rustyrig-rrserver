@@ -58,6 +58,7 @@
 #include <rrserver/media.direct.h>
 #include <rrserver/media.h>
 #include "audio.routing.h"
+#include "message.routes.h"
 #include <rrscript/audio.h>
 #include <rrserver/relay.h>
 #include <rrserver/link.h>
@@ -4619,10 +4620,16 @@ static bool rr_server_audio_frame_batch_send(rrconn_t *client) {
       pcm = rr_server_audio_pcm_batch(true);
       dict_add(row, "pcm_stats_v2", pcm);
       g_free(pcm);
+      /* Remote Trunk probes are triggered only by the existing live
+       * routing subscription; no hidden per-peer polling while tab closed. */
+      rrserver_message_routes_probe_poll();
+      char *trunk_status=rrserver_message_routes_status_batch();
+      if(trunk_status)dict_add(row,"trunk_status",trunk_status);
       char *sdr_frames = rrserver_media_audio_sdr_network_frames_batch();
       if (sdr_frames) dict_add(row, "sdr_frames", sdr_frames);
       ok = rrserver_admin_send(client, "server-audio-routing", "status-media", row);
       g_free(sdr_frames);
+      g_free(trunk_status);
       dict_free(row);
    }
    g_string_free(batch.batch, TRUE);
