@@ -215,6 +215,22 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
       g_mutex_unlock(&probe_lock);
    } else if(rr_audio_route_message_peer_ready(snap->doc,origin,
                                                endpoint,true)) {
+      /* A receiver-only trunk is also observable: a fresh authenticated
+       * probe confirms the other node can reach our saved incoming lane. */
+      g_mutex_lock(&probe_lock);
+      for(unsigned i=0;i<snap->doc->addon_count;i++) {
+         const rr_audio_route_addon_t *node=&snap->doc->addons[i];
+         rr_message_trunk_t t={0};
+         bool output=false;
+         if(!rr_audio_route_message_trunk_config(node,&t,&output) ||
+            (!output && !t.paired) ||
+            g_ascii_strcasecmp(t.remote_node,origin) ||
+            strcmp(t.endpoint,endpoint))continue;
+         trunk_probe_t *slot=probe_get_locked(node->id,t.remote_node,
+                              t.endpoint,snap->generation,true);
+         if(slot)slot->last_ack_us=g_get_monotonic_time();
+      }
+      g_mutex_unlock(&probe_lock);
       char reply_topic[96];
       g_snprintf(reply_topic,sizeof(reply_topic),
                  "user.trunk.probe.ack.%s",endpoint);
