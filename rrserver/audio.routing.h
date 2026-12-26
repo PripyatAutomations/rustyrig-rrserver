@@ -76,6 +76,8 @@ bool rrserver_audio_routing_backend_rx_connected(const char *uuid);
 bool rrserver_audio_routing_tci_rx_channel(const char *uuid,unsigned channel);
 bool rrserver_audio_routing_tci_tx_channel(const char *uuid,unsigned channel);
 bool rrserver_audio_routing_tci_waterfall(const char *uuid);
+/* True for any saved IQ OUT cable, regardless of destination. */
+bool rrserver_audio_routing_tci_iq_connected(const char *uuid);
 /* Revalidate the exact physical cable against the ACTIVE revision. Device
  * workers must never deliver PCM through a stale edge after Apply Routing. */
 bool rrserver_audio_routing_capture_edge_live(const char *uuid, const char *device,
