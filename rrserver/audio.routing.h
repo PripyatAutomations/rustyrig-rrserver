@@ -54,6 +54,12 @@ char *rrserver_audio_routing_snapshot(void);
 /* Copy the complete authoritative physical graph under its revision lock.
  * Caller supplies heap storage; no GTK or fwdsp dependency. */
 bool rrserver_audio_routing_sink_snapshot(rr_audio_route_document_t *out);
+/* Immutable generation for non-PCM runtime adapters. The generation is
+ * incremented on every authoritative Apply (including layout-only edits).
+ * Copy and generation can be sampled atomically under route_lock. */
+uint64_t rrserver_audio_routing_generation(void);
+bool rrserver_audio_routing_sink_snapshot_versioned(
+                     rr_audio_route_document_t *out,uint64_t *generation);
 /* Lightweight check for graph-owned physical cards, safe on PCM paths. */
 bool rrserver_audio_routing_has_physical_cards(void);
 /* Live selection changes affect PCM delivery at its next callback.
