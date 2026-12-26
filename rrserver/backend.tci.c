@@ -9,6 +9,7 @@
 #include <rrserver/media.h>
 #include <librustyaxe/transport.wss.h>
 #include <librustyrig/tci.session.h>
+#include <librustyrig/tci.h>
 #include <librustyaxe/core.h>
 #include <glib.h>
 #include <gio/gio.h>
@@ -16,13 +17,28 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <strings.h>
+/* A 20ms graph-owned HQ stereo frame; copied before leaving the mixer.
+ * Worker sends up to five frames per idle tick. The queue is bounded,
+ * and old frames are discarded rather than silently growing TX latency. */
+#define TCI_TX_QUEUE_LIMIT 12u
+#define TCI_TX_MAX_FRAMES 960u
+typedef struct {
+   guint64 submitted_at_us;
+   unsigned rate,lane_mask;
+   size_t frames;
+   int16_t stereo[TCI_TX_MAX_FRAMES*2u];
+} tci_tx_item_t;
+static GMutex tci_tx_lock;
+static GHashTable *tci_tx_peers; /* UUID -> tci_backend_t*, under tci_tx_lock */
 typedef struct {
    rr_transport_t *socket;
    char *url,*pin,*ca_file;
    guint receiver,audio_channels;
    rr_server_rig_t *owner; /* only borrowed for existing backend RX graph gate */
    gint64 retry_at;
-   bool open,closing,ptt,ptt_known;
+   bool open,closing,ptt,ptt_known,tx_granted;
+   char rig_uuid[64];
+   GQueue tx_queue; /* tci_tx_item_t*, guarded by tci_tx_lock */
    guint64 ptt_echo_count;
    rr_vfo_data_t state[MAX_VFOS];
    bool known[MAX_VFOS];
@@ -31,6 +47,68 @@ typedef struct {
 } tci_backend_t;
 static tci_backend_t *tci(rr_backend_t *b) {
    return rr_backend_instance_data(b);
+}
+bool rr_backend_tci_tx_submit(const char *uuid,const int16_t *stereo,
+                              size_t frames,unsigned rate,unsigned lane_mask) {
+   if(!uuid || !*uuid || !stereo || !frames ||
+      frames>TCI_TX_MAX_FRAMES || rate!=48000u ||
+      !(lane_mask&3u) || (lane_mask&~3u))return false;
+   bool accepted=false;
+   g_mutex_lock(&tci_tx_lock);
+   tci_backend_t *peer=tci_tx_peers?
+                        g_hash_table_lookup(tci_tx_peers,uuid):NULL;
+   if(peer && g_queue_get_length(&peer->tx_queue)<TCI_TX_QUEUE_LIMIT) {
+      tci_tx_item_t *item=g_new(tci_tx_item_t,1);
+      if(item) {
+         item->submitted_at_us=(guint64)g_get_monotonic_time();
+         item->rate=rate;item->lane_mask=lane_mask;item->frames=frames;
+         memcpy(item->stereo,stereo,frames*2u*sizeof(stereo[0]));
+         g_queue_push_tail(&peer->tx_queue,item);
+         accepted=true;
+      }
+   }
+   g_mutex_unlock(&tci_tx_lock);
+   return accepted;
+}
+static void tci_tx_clear(tci_backend_t *t) {
+   g_mutex_lock(&tci_tx_lock);
+   while(!g_queue_is_empty(&t->tx_queue))
+      g_free(g_queue_pop_head(&t->tx_queue));
+   g_mutex_unlock(&tci_tx_lock);
+}
+static void tci_tx_drain(rr_backend_t *backend,tci_backend_t *t) {
+   if(!t->socket || !t->open || !t->tx_granted || !t->ptt_known ||
+      !t->ptt || !rr_backend_config_get_bool(backend,"tci.tx-enabled",true))
+      return;
+   for(unsigned n=0;n<6u;n++) {
+      g_mutex_lock(&tci_tx_lock);
+      tci_tx_item_t *item=g_queue_pop_head(&t->tx_queue);
+      g_mutex_unlock(&tci_tx_lock);
+      if(!item)break;
+      /* Never send stale audio after a watchdog, graph Apply or a socket
+       * stall. This is a bounded real-time pipeline, not a replay buffer. */
+      if((guint64)g_get_monotonic_time()-item->submitted_at_us>200000u) {
+         g_free(item);continue;
+      }
+      unsigned channels=(item->lane_mask&3u)==3u?2u:1u;
+      float pcm[TCI_TX_MAX_FRAMES*2u];
+      for(size_t i=0;i<item->frames;i++) {
+         if(channels==2u) {
+            pcm[i*2u]=(float)item->stereo[i*2u]/32768.f;
+            pcm[i*2u+1u]=(float)item->stereo[i*2u+1u]/32768.f;
+         } else
+            pcm[i]=(float)item->stereo[i*2u+
+                       ((item->lane_mask&2u)?1u:0u)]/32768.f;
+      }
+      uint8_t packet[RR_TCI_HEADER_SIZE+TCI_TX_MAX_FRAMES*4u];
+      const size_t bytes=rr_tci_tx_audio_packet(t->receiver,item->rate,
+                                    channels,pcm,item->frames,
+                                    packet,sizeof(packet));
+      g_free(item);
+      if(!bytes || rr_transport_queued_bytes(t->socket)>128u*1024u ||
+         rr_transport_send_binary_message(t->socket,packet,bytes)!=
+            RR_TRANSPORT_OK)break;
+   }
 }
 static rr_mode_t decode_mode(const char *mode) {
    if(!strcasecmp(mode,"LSB"))return MODE_LSB;
@@ -60,7 +138,8 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
    (void)socket;(void)channel;
    tci_backend_t *t=context;
    if(ev==RR_TRANSPORT_EVENT_OPEN) {
-      t->open=true;t->closing=false;
+      t->open=true;t->closing=false;t->tx_granted=false;
+      tci_tx_clear(t);
       /* The reference TCI implementations support 48 kHz, not 16 kHz.
        * Request mono S16 explicitly; float32 mono is also accepted if
        * the peer retains its default audio format. The graph's own FIR
@@ -83,11 +162,15 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
                  (int)MIN(length,sizeof(t->last_error)-1u),
                  data?(const char*)data:"");
       t->open=false;t->ptt_known=false;t->ptt=false;
+      t->tx_granted=false;
+      tci_tx_clear(t);
       memset(t->known,0,sizeof(t->known));
       return;
    }
    if(ev==RR_TRANSPORT_EVENT_CLOSE) {
       t->open=false;t->closing=true;t->ptt_known=false;t->ptt=false;
+      t->tx_granted=false;
+      tci_tx_clear(t);
       memset(t->known,0,sizeof(t->known));
       return;
    }
@@ -200,7 +283,23 @@ static bool create(rr_backend_t *b) {
    t->receiver=(guint)receiver;
    t->audio_channels=(guint)audio_channels;
    t->owner=b->owner;
+   const char *uuid=rr_server_rig_id(b->owner);
+   if(!uuid || strlen(uuid)>=sizeof(t->rig_uuid)) {
+      g_free(t->url);g_free(t->pin);g_free(t->ca_file);g_free(t);
+      return true;
+   }
+   g_strlcpy(t->rig_uuid,uuid,sizeof(t->rig_uuid));
    if(!t->url || !t->pin || !t->ca_file) {
+      g_free(t->url);g_free(t->pin);g_free(t->ca_file);g_free(t);
+      return true;
+   }
+   g_mutex_lock(&tci_tx_lock);
+   if(!tci_tx_peers)
+      tci_tx_peers=g_hash_table_new(g_str_hash,g_str_equal);
+   const bool duplicate=g_hash_table_contains(tci_tx_peers,t->rig_uuid);
+   if(!duplicate)g_hash_table_insert(tci_tx_peers,t->rig_uuid,t);
+   g_mutex_unlock(&tci_tx_lock);
+   if(duplicate) {
       g_free(t->url);g_free(t->pin);g_free(t->ca_file);g_free(t);
       return true;
    }
@@ -212,6 +311,7 @@ static void idle(rr_backend_t *b) {
    if(!t)return;
    if(t->socket) {
       (void)rr_transport_poll(t->socket,0);
+      if(t->open)tci_tx_drain(b,t);
       if(t->closing || rr_transport_state(t->socket)==RR_TRANSPORT_CLOSED) {
          if(rr_transport_state(t->socket)==RR_TRANSPORT_CLOSED) {
             rr_transport_wss_release(t->socket);
@@ -292,6 +392,10 @@ static bool ptt_set(rr_backend_t *b,rr_server_vfo_t *v,bool on) {
    g_snprintf(msg,sizeof(msg),on?"trx:%u,true,tci;":"trx:%u,false;",
               t->receiver);
    const guint64 before=t->ptt_echo_count;
+   if(!on) {
+      t->tx_granted=false;
+      tci_tx_clear(t);
+   }
    if(!send_text(b,msg))return true;
    /* The remote echo is authoritative; don't report a successful keying
     * request merely because the WebSocket accepted a write. */
@@ -299,7 +403,10 @@ static bool ptt_set(rr_backend_t *b,rr_server_vfo_t *v,bool on) {
    while(g_get_monotonic_time()<until && t->open) {
       (void)rr_transport_poll(t->socket,10);
       if(t->ptt_known && t->ptt_echo_count!=before &&
-         t->ptt==on)return false;
+         t->ptt==on) {
+         if(on)t->tx_granted=true;
+         return false;
+      }
    }
    return true;
 }
@@ -311,6 +418,12 @@ static bool ptt_get(rr_backend_t *b,rr_server_vfo_t *v) {
 static void destroy(rr_backend_t *b) {
    tci_backend_t *t=tci(b);
    if(!t)return;
+   t->tx_granted=false;
+   g_mutex_lock(&tci_tx_lock);
+   if(tci_tx_peers)g_hash_table_remove(tci_tx_peers,t->rig_uuid);
+   while(!g_queue_is_empty(&t->tx_queue))
+      g_free(g_queue_pop_head(&t->tx_queue));
+   g_mutex_unlock(&tci_tx_lock);
    if(t->socket) {
       rr_transport_close(t->socket);
       for(unsigned i=0;i<100 &&
