@@ -10,6 +10,7 @@ Type=simple
 User=rustyrig
 Group=rustyrig
 WorkingDirectory=/var/lib/rustyrig
+ExecStartPre=/usr/lib/rustyrig/rrserver-bootstrap-gate check system
 ExecStart=/usr/bin/rrserver -f /etc/rustyrig/rrserver.cfg
 Restart=on-failure
 RestartSec=5s
