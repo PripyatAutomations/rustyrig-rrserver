@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <unistd.h>
 #include <string.h>
+#include <openssl/crypto.h>
 #include <stdio.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -682,7 +683,7 @@ bool db_user_password_authenticate(sqlite3 *db, const char *username, const char
             }
 
             valid = delta == 0;
-            explicit_bzero(digest, strlen(digest));
+            OPENSSL_cleanse(digest, strlen(digest));
             free(digest);
             legacy = valid;
          }
@@ -697,7 +698,7 @@ bool db_user_password_authenticate(sqlite3 *db, const char *username, const char
       bool saved = encoded && db_user_update_password(db, username, encoded, force_change, expires);
 
       if (encoded) {
-         explicit_bzero(encoded, strlen(encoded));
+         OPENSSL_cleanse(encoded, strlen(encoded));
          free(encoded);
       }
 
