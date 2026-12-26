@@ -10,6 +10,7 @@
 #include <librustyrig/tci.session.h>
 #include <librustyaxe/core.h>
 #include <glib.h>
+#include <gio/gio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -129,17 +130,36 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
       start+=(size_t)n;
    }
 }
-static bool ws_loopback(const char *url) {
-   static const char *const names[]={
-      "ws://127.0.0.1","ws://localhost","ws://[::1]"
-   };
-   if(!url)return false;
-   for(unsigned i=0;i<G_N_ELEMENTS(names);i++) {
-      size_t n=strlen(names[i]);
-      if(!strncmp(url,names[i],n) &&
-         (!url[n] || url[n]==':' || url[n]=='/'))return true;
+/* Keep the insecure-remote exception scoped to WebSocket transport.
+ * A configured override must not turn arbitrary URI schemes into a backend.
+ * Refuse credentials embedded in URLs; TCI endpoint authentication is not
+ * equivalent to the rig's existing authorization policy. */
+static bool tci_endpoint_valid(const char *url,bool allow_remote_ws) {
+   if(!url || !*url || strlen(url)>1024u)return false;
+   GError *error=NULL;
+   GUri *uri=g_uri_parse(url,G_URI_FLAGS_NONE,&error);
+   g_clear_error(&error);
+   if(!uri)return false;
+   const char *scheme=g_uri_get_scheme(uri);
+   const char *host=g_uri_get_host(uri);
+   const char *path=g_uri_get_path(uri);
+   int port=g_uri_get_port(uri);
+   const bool secure=scheme && !g_ascii_strcasecmp(scheme,"wss");
+   const bool plaintext=scheme && !g_ascii_strcasecmp(scheme,"ws");
+   bool local=host && !g_ascii_strcasecmp(host,"localhost");
+   GInetAddress *ip=host?g_inet_address_new_from_string(host):NULL;
+   if(ip) {
+      local=g_inet_address_get_is_loopback(ip);
+      g_object_unref(ip);
    }
-   return false;
+   const bool valid=(secure || plaintext) && host && *host &&
+      port>0 && port<=65535 &&
+      !g_uri_get_userinfo(uri) && !g_uri_get_query(uri) &&
+      !g_uri_get_fragment(uri) &&
+      (!path || !strchr(path,'\\r')) &&
+      (!plaintext || local || allow_remote_ws);
+   g_uri_unref(uri);
+   return valid;
 }
 static bool create(rr_backend_t *b) {
    tci_backend_t *t=g_new0(tci_backend_t,1);
@@ -148,9 +168,9 @@ static bool create(rr_backend_t *b) {
    const char *pin=rr_backend_config_get(b,"tci.pin-sha256");
    const char *ca=rr_backend_config_get(b,"tci.ca-file");
    int receiver=rr_backend_config_get_int(b,"tci.receiver",0);
-   if(!url || !*url || receiver<0 || receiver>7 ||
-      (!g_str_has_prefix(url,"wss://") && !ws_loopback(url) &&
-       !rr_backend_config_get_bool(b,"tci.allow-insecure-remote",false))) {
+   if(receiver<0 || receiver>7 ||
+      !tci_endpoint_valid(url,rr_backend_config_get_bool(
+         b,"tci.allow-insecure-remote",false))) {
       rr_backend_log(b,LOG_WARN,"backend.tci",
          "TCI needs tci.url (wss:// or loopback ws://); nonlocal plaintext requires explicit override");
       g_free(t);
