@@ -3447,8 +3447,9 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    const bool native_yaesu = !strcmp(backend_type, "yaesu");
    const bool backend_hamlib = !strcmp(backend_type, "hamlib") || !strcmp(backend_type, "hamlib-legacy");
    const bool backend_flrig = !strcmp(backend_type, "flrig");
-   const char *backend_device = rr_rig_config_get(alias, backend_flrig ? "flrig.host" : native_yaesu ? "yaesu.device" : "hamlib.device");
-   const char *backend_model = backend_flrig ? "" : rr_rig_config_get(alias, native_yaesu ? "yaesu.model" : "hamlib.model");
+   const bool backend_tci = !strcmp(backend_type, "tci");
+   const char *backend_device = rr_rig_config_get(alias, backend_tci ? "tci.url" : backend_flrig ? "flrig.host" : native_yaesu ? "yaesu.device" : "hamlib.device");
+   const char *backend_model = (backend_flrig || backend_tci) ? "" : rr_rig_config_get(alias, native_yaesu ? "yaesu.model" : "hamlib.model");
    const char *backend_vfos = rr_rig_config_get(alias, "vfos");
    if (!backend_vfos || !*backend_vfos) {
       backend_vfos = "A B";
@@ -3456,8 +3457,9 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    dict_add(item, "backend_device", backend_device ? backend_device : "");
    dict_add(item, "backend_model", backend_model ? backend_model : "");
    char backend_baud[24];
-   g_snprintf(backend_baud, sizeof(backend_baud), "%d", backend_flrig ?
-              rr_rig_config_get_int(alias, "flrig.port", 12345) :
+   g_snprintf(backend_baud, sizeof(backend_baud), "%d", backend_tci ?
+              rr_rig_config_get_int(alias, "tci.receiver", 0) :
+              backend_flrig ? rr_rig_config_get_int(alias, "flrig.port", 12345) :
               rr_rig_config_get_int(alias, native_yaesu ? "yaesu.baud" : "hamlib.baud", 38400));
    dict_add(item, "backend_baud", backend_baud);
    char flrig_timeout[24];
@@ -3472,7 +3474,8 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    dict_add(item, "ptt_watchdog", ptt_watchdog);
    dict_add(item, "backend_vfos", backend_vfos);
    dict_add(item, "backend_tx_enabled", ((backend_hamlib && rr_rig_config_get_bool(alias, "hamlib.tx-enabled", false)) ||
-      (backend_flrig && rr_rig_config_get_bool(alias, "flrig.tx-enabled", false))) ? "true" : "false");
+      (backend_flrig && rr_rig_config_get_bool(alias, "flrig.tx-enabled", false)) ||
+      (backend_tci && rr_rig_config_get_bool(alias, "tci.tx-enabled", false))) ? "true" : "false");
    /* Status only: never echo the backend's secret to any client,
     * including owners who are re-opening this editor. */
    const char *secret = rr_rig_config_get(alias, "room-key");
