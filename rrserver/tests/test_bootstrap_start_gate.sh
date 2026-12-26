@@ -26,6 +26,8 @@ with tempfile.TemporaryDirectory() as directory:
     gate = root / "gate"
     gate.write_text(script)
     gate.chmod(0o755)
+    # Catch even unreachable malformed shell tails before checking outcomes.
+    subprocess.run(["sh", "-n", str(gate)], check=True)
 
     def run(*args, success):
         proc = subprocess.run(["sh", str(gate), *args], capture_output=True, text=True)
@@ -34,11 +36,21 @@ with tempfile.TemporaryDirectory() as directory:
     def station(domain, name):
         config.write_text(f"[general]\ndomain={domain}\nstation.name={name}\n")
 
+    run("identity-check", success=False)
     run("check", "system", success=False)
     database.write_text("fake-disposable-database")
     run("mark", success=False)
     station("camp.local", "dsmiia00")
+    run("identity-check", success=False)
     run("mark", success=False)
+    station("ham.example.net", "testnode")
+    run("identity-check", success=True)
+    for bad_domain in ("bad_domain", "ham..example.net", "-bad.example.net", "bad-.example.net", "a" * 64 + ".net"):
+        station(bad_domain, "testnode")
+        run("identity-check", success=False)
+    for bad_name in ("-node", "node.", "node_1", "a" * 64):
+        station("ham.example.net", bad_name)
+        run("identity-check", success=False)
     station("ham.example.net", "testnode")
     run("check", "system", success=False)
     run("mark", success=True)
@@ -52,6 +64,15 @@ with tempfile.TemporaryDirectory() as directory:
     run("mark", success=False)
     run("check", "system", success=False)
     station("ham.example.net", "testnode")
+    run("check", "system", success=True)
+    marker.write_text("ham.example.net\\ndifferent-node\\n")
+    run("check", "system", success=False)
+    marker.unlink()
+    marker.symlink_to(config)
+    run("check", "system", success=False)
+    marker.unlink()
+    run("check", "system", success=False)
+    run("mark", success=True)
     run("check", "system", success=True)
     run_mode.write_text("desktop tester\n")
     run("check", "desktop", success=True)
