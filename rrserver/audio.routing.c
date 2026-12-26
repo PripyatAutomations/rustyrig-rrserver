@@ -13,6 +13,7 @@
 #include <glib.h>
 #include <string.h>
 #include <stdint.h>
+#include <math.h>
 #ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
 #include <rrserver/rig.registry.h>
 #include <rrserver/rig.properties.h>
@@ -1068,6 +1069,62 @@ void rrserver_audio_routing_script_routes(const char *source, rrserver_script_pc
    for (unsigned i = 0; i < count; i++) {
       visit(rigs[i], user);
    }
+}
+/* Live control-side selection: the PCM engine examines each active
+ * physical edge before admitting the next buffer. No change to the DSP
+ * worker generation or the graph's immutable cable identities. */
+bool rrserver_audio_routing_selector_set(const char *trunk_id,
+                                         unsigned selected) {
+   if(!trunk_id || !*trunk_id) return false;
+   bool ok=false;
+   g_mutex_lock(&route_lock);
+   for(unsigned i=0;route_doc && i<route_doc->trunk_count;i++) {
+      rr_audio_route_trunk_t *t=&route_doc->trunks[i];
+      if(strcmp(t->id,trunk_id)) continue;
+      if(t->switch_mode && !t->switch_cv_source[0] &&
+         selected<=t->circuits) {
+         t->switch_selected=selected;
+         ok=true;
+      }
+      break;
+   }
+   g_mutex_unlock(&route_lock);
+   return ok;
+}
+bool rrserver_audio_routing_selector_get(const char *trunk_id,
+                                         unsigned *selected) {
+   if(!trunk_id || !*trunk_id || !selected) return false;
+   bool ok=false;
+   g_mutex_lock(&route_lock);
+   for(unsigned i=0;route_doc && i<route_doc->trunk_count;i++) {
+      const rr_audio_route_trunk_t *t=&route_doc->trunks[i];
+      if(strcmp(t->id,trunk_id)) continue;
+      if(t->switch_mode) {
+         *selected=t->switch_selected;
+         ok=true;
+      }
+      break;
+   }
+   g_mutex_unlock(&route_lock);
+   return ok;
+}
+unsigned rrserver_audio_routing_selector_cv_emit(const char *source,
+                                                 unsigned source_pin,
+                                                 double volts) {
+   if(!source || !*source || !isfinite(volts) ||
+      volts<0.0 || volts>10.0) return 0u;
+   unsigned updated=0;
+   g_mutex_lock(&route_lock);
+   for(unsigned i=0;route_doc && i<route_doc->trunk_count;i++) {
+      const rr_audio_route_trunk_t *t=&route_doc->trunks[i];
+      if(!t->switch_mode || !t->switch_cv_source[0] ||
+         strcmp(t->switch_cv_source,source) ||
+         t->switch_cv_pin!=source_pin) continue;
+      if(rr_audio_route_trunk_select_cv(route_doc,i,volts))
+         updated++;
+   }
+   g_mutex_unlock(&route_lock);
+   return updated;
 }
 bool rrserver_audio_routing_has_physical_cards(void) {
    g_mutex_lock(&route_lock);
