@@ -44,7 +44,9 @@ The receiving rrserver must explicitly set:
 
 Otherwise the event is dropped. Only `user.`-prefixed topics containing
 alphanumerics, dot, underscore and hyphen (6–96 chars total), and payloads
-of at most 4 KiB, are accepted. A successful delivery emits the local
+of at most 4 KiB, are accepted. Delivery is rate-limited to
+20 events per authenticated origin per second (up to 256 origin quotas).
+A successful delivery emits the local
 event-bus topic `cluster.node.message` with `origin`,
 `destination`, `topic`, `body`, `authenticated`. Scripts must
 individually subscribe to the local event if they want to act on it.
