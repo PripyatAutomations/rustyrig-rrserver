@@ -40,6 +40,13 @@ with tempfile.TemporaryDirectory() as directory:
     site_helper = root / 'configure-site'
     shutil.copy2('packaging/configure-site.py', site_helper)
     site_helper.chmod(0o755)
+    gate_helper = root / 'bootstrap-gate'
+    gate_text = pathlib.Path('packaging/rrserver-bootstrap-gate.sh').read_text()
+    gate_text = gate_text.replace('/var/lib/rustyrig/db/master.db', str(root / 'var/lib/rustyrig/db/master.db'))
+    gate_text = gate_text.replace('/var/lib/rustyrig/db/.bootstrap-complete', str(root / 'var/lib/rustyrig/db/.bootstrap-complete'))
+    gate_text = gate_text.replace('/etc/rustyrig/rrserver.site-local.cfg', str(root / 'etc/rustyrig/rrserver.site-local.cfg'))
+    gate_helper.write_text(gate_text)
+    gate_helper.chmod(0o755)
     site_config = root / 'etc/rustyrig/rrserver.site-local.cfg'
     site_config.parent.mkdir(parents=True)
     shutil.copy2('config/rrserver.site-local.cfg', site_config)
@@ -50,6 +57,7 @@ with tempfile.TemporaryDirectory() as directory:
                       .replace('/home/rustyrig/SHARED', str(root / 'home/rustyrig/SHARED'))
                       .replace('/etc/rustyrig/rrserver.site-local.cfg', str(site_config))
                       .replace('/usr/lib/rustyrig/configure-site', str(site_helper))
+                      .replace('/usr/lib/rustyrig/rrserver-bootstrap-gate', str(gate_helper))
                       .replace('/usr/share/debconf/confmodule', str(confmodule))
                       .replace('/usr/lib/rustyrig/admin-permissions', str(permissions) + ' ' + str(root))
                       .replace('/usr/lib/rustyrig/rrhashpass', str(hash_helper))
@@ -90,12 +98,17 @@ with tempfile.TemporaryDirectory() as directory:
         assert connection.execute("SELECT count(*) FROM users WHERE name='alice'").fetchone() == (0,)
         connection.execute("UPDATE users SET enabled=0,password='existing-password' WHERE name='admin'")
     env['RR_TEST_ADMIN_PASSWORD'] = 'different-upgrade-password'
+    # A manual domain change after database initialization must refuse
+    # package activation; the previous identity cannot be silently replaced.
+    rejected = subprocess.run(['sh', str(script)], env=env, capture_output=True, text=True)
+    assert rejected.returncode != 0 and 'identity changed after bootstrap' in rejected.stderr
+    site_config.write_text(site_config.read_text().replace('domain=local.example.net', 'domain=ham.example.net'))
     subprocess.run(['sh', str(script)], env=env, check=True)
     with sqlite3.connect(database) as connection:
         assert connection.execute("SELECT enabled,password FROM users WHERE name='admin'").fetchone() == (0, 'existing-password')
         assert connection.execute("SELECT count(*) FROM resource_privileges WHERE granted_by='debian-first-install'").fetchone() == (4,)
     assert 'station.description=Edited locally' in site_config.read_text()
-    assert 'domain=local.example.net' in site_config.read_text()
+    assert 'domain=ham.example.net' in site_config.read_text()
     # Explicit reconfiguration updates the requested fields without touching others.
     env['RR_TEST_SITE_PENDING'] = 'true'
     env['RR_TEST_SITE_DESCRIPTION'] = 'Updated via debconf'
