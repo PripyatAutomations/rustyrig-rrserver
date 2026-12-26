@@ -11,6 +11,8 @@
 #include <glib.h>
 #include <librustyaxe/transport.h>
 #include <rrserver/relay.h>
+#include <librustyrig/rpc.message.h>
+#include "rpc.pending.h"
 #include <rrserver/connection.state.h>
 #include <rrserver/media.direct.h>
 #include <rrserver/media.h>
@@ -1380,6 +1382,42 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
          Log(LOG_WARN,"mesh.node-event",
              "Rejected addressed node-event from %s: disabled or invalid payload",origin);
          goto done;
+      }
+      /* RPC responses are only delivered if this server actually sent
+       * the matching request to this authenticated origin. An unsolicited,
+       * replayed, mistargeted or expired reply must not reach scripts. */
+      if(!strcmp(topic,"user.rpc.reply")) {
+         if(!rrserver_rpc_pending_accept(origin,body,body_len,
+                           (uint64_t)(g_get_real_time()/1000))) {
+            Log(LOG_WARN,"mesh.rpc",
+               "Dropped unsolicited, mismatched, duplicate or expired RPC reply from %s",origin);
+            goto done;
+         }
+         dict *reply=dict_new();
+         if(reply) {
+            dict_add(reply,"origin",origin);
+            dict_add(reply,"destination",dest);
+            dict_add(reply,"body",body);
+            dict_add(reply,"authenticated","true");
+            event_emit_dict("cluster.rpc.response",NULL,reply);
+            dict_free(reply);
+         }
+         goto done;
+      }
+      /* Invalid/expired RPC requests do not reach script dispatch.
+       * A valid request remains data: no default method execution. */
+      if(!strcmp(topic,"user.rpc.request")) {
+         rr_rpc_message_t *request=g_new0(rr_rpc_message_t,1);
+         bool valid=request &&
+            rr_rpc_message_decode(body,body_len,request) &&
+            !request->reply &&
+            !rr_rpc_message_expired(request,
+                                   (uint64_t)(g_get_real_time()/1000));
+         g_free(request);
+         if(!valid) {
+            Log(LOG_WARN,"mesh.rpc","Rejected malformed or expired RPC request from %s",origin);
+            goto done;
+         }
       }
       dict *notice=dict_new();
       if(notice) {
