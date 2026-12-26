@@ -8,6 +8,7 @@
 #include <rrserver/rig.registry.h>
 #include <rrserver/rig.properties.h>
 #include <rrserver/media.h>
+#include "audio.routing.h"
 #include <librustyaxe/transport.wss.h>
 #include <librustyrig/tci.session.h>
 #include <librustyrig/tci.h>
