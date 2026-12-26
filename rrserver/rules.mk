@@ -133,6 +133,7 @@ rrserver_objs += receiver.spyserver.o
 rrserver_objs += receiver.public.o
 rrserver_objs += rpc.pending.o # Bounded RPC request tracking, origin validation and deadlines
 rrserver_objs += rpc.services.o # Registered per-origin authorized RPC services
+rrserver_objs += message.routes.o # MESSAGE graph runtime, never an audio callback
 rrserver_objs += relay.o
 rrserver_objs += relay.catalog.o
 rrserver_objs += relay.media.o
