@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include "../../rrserver/rpc.pending.h"
+#include <librustyrig/rpc.message.h>
+#include <assert.h>
+#include <string.h>
+static unsigned timed_out;
+static void expired(const char *id,const char *peer,void *user) {
+   (void)user;
+   assert(id && peer);timed_out++;
+}
+int main(void) {
+   const char *peer="12345678-1234-4234-9234-123456789abc";
+   const char *other="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+   const char *id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+   rr_rpc_message_t m={.reply=true,.expires_utc_ms=2000,
+      .correlation="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      .method="ok",.body="done"};
+   char wire[RR_RPC_MAX_WIRE+1];
+   assert(rr_rpc_message_encode(&m,wire));
+   assert(rrserver_rpc_pending_add(id,peer,2000));
+   assert(!rrserver_rpc_pending_add(id,peer,2000));
+   assert(!rrserver_rpc_pending_accept(other,wire,strlen(wire),1000));
+   assert(!rrserver_rpc_pending_accept(peer,wire,strlen(wire),2000));
+   assert(rrserver_rpc_pending_count()==1);
+   assert(rrserver_rpc_pending_accept(peer,wire,strlen(wire),1000));
+   assert(!rrserver_rpc_pending_accept(peer,wire,strlen(wire),1000));
+   assert(!rrserver_rpc_pending_count());
+   assert(rrserver_rpc_pending_add(id,peer,2000));
+   assert(rrserver_rpc_pending_expire(1999,expired,NULL)==0);
+   assert(rrserver_rpc_pending_expire(2000,expired,NULL)==1);
+   assert(timed_out==1 && !rrserver_rpc_pending_count());
+   assert(!rrserver_rpc_pending_remove(id));
+   rrserver_rpc_pending_clear();
+   return 0;
+}
