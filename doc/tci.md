@@ -13,6 +13,7 @@ backend=tci
 tci.url=ws://127.0.0.1:50001
 tci.receiver=0
 tci.tx-enabled=true
+tci.tx-resample=true       # optional; default true, 44.1 kHz HQ → 48 kHz TCI
 ```
 
 Explicit `ws://` endpoints work on localhost, trusted LANs and VPNs.
@@ -65,9 +66,13 @@ never directly to the WAN.
   The worker requires a locally requested and remotely confirmed PTT ON.
   Incoming `trx:true` notifications alone cannot authorize media.
   Unavailable/stale samples are omitted rather than replayed, and a
-  committed graph Apply invalidates queued data. This path currently
-  requires the TX HQ mixer to run at 48 kHz; other rates are rejected
-  rather than mislabeled or silently resampled.
+  committed graph Apply invalidates queued data. The optional,
+  default-enabled `tci.tx-resample` adapter uses the existing shared
+  bandlimited stereo FIR to convert a native HQ graph clock (including
+  44.1 kHz) to TCI's 48 kHz transport clock **inside the CAT worker**,
+  not inside the real-time graph output callback. Turning it off requires
+  native 48 kHz input. Source-clock changes and graph Apply reset its
+  filter history instead of combining incompatible epochs.
 - TCI TX is permitted by default unless disabled with
   `tci.tx-enabled=false` in the backend block. Regular server TX
   authorization, liveness and watchdog controls still apply.
