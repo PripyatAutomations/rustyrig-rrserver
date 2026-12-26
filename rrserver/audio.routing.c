@@ -918,6 +918,11 @@ rrserver_audio_route_t rrserver_audio_routing_current_rig(const char *uuid) {
             current.capture_to_rx = true;
          }
       }
+      /* TCI backend audio uses exactly the same HQ receive fabric
+       * but only a persisted TCI RX -> mixer cable enables that path. */
+      if(rr_audio_route_document_tci_rx_channel(route_doc,uuid,0) ||
+         rr_audio_route_document_tci_rx_channel(route_doc,uuid,1))
+         current.capture_to_rx=true;
       for (unsigned i = 0; i < route_doc->sink_edge_count; i++) {
          if (!g_ascii_strcasecmp(route_doc->sink_edges[i].rig_uuid, uuid)) {
             current.playback_to_device = true;
@@ -1237,6 +1242,24 @@ bool rrserver_audio_routing_rtp_enabled(const char *uuid) {
    g_mutex_unlock(&route_lock);
    return enabled;
 }
+bool rrserver_audio_routing_tci_rx_channel(const char *uuid,
+                                            unsigned channel) {
+   if(!uuid || !*uuid || channel>1u)return false;
+   g_mutex_lock(&route_lock);
+   bool wired=route_doc &&
+       rr_audio_route_document_tci_rx_channel(route_doc,uuid,channel);
+   g_mutex_unlock(&route_lock);
+   return wired;
+}
+bool rrserver_audio_routing_tci_tx_channel(const char *uuid,
+                                            unsigned channel) {
+   if(!uuid || !*uuid || channel>1u)return false;
+   g_mutex_lock(&route_lock);
+   bool wired=route_doc &&
+       rr_audio_route_document_tci_tx_channel(route_doc,uuid,channel);
+   g_mutex_unlock(&route_lock);
+   return wired;
+}
 bool rrserver_audio_routing_backend_rx_connected(const char *uuid) {
    if (!uuid || !*uuid)
       return false;
@@ -1245,7 +1268,8 @@ bool rrserver_audio_routing_backend_rx_connected(const char *uuid) {
    for (unsigned i = 0; route_doc && i < route_doc->rig_count; i++) {
       const rr_audio_route_rig_t *rig = &route_doc->rigs[i];
       if (!g_ascii_strcasecmp(rig->uuid, uuid)) {
-         connected = rig->state.capture_to_rx;
+         connected = rr_audio_route_document_tci_rx_channel(route_doc,uuid,0) ||
+                     rr_audio_route_document_tci_rx_channel(route_doc,uuid,1);
          break;
       }
    }
