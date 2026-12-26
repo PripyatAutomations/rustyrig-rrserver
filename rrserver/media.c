@@ -2467,21 +2467,31 @@ void rrserver_media_rx_pcm_tci(rr_server_rig_t *radio,
       g_mutex_unlock(&server_audio_lock);
       return;
    }
+   /* Match the backend's visible TCI RX block identity. This remains
+    * stable across reconnects and individual PCM-format renegotiations. */
+   const char *uuid=rr_server_rig_id(radio);
+   char source[80];
+   if(!uuid || g_snprintf(source,sizeof(source),"tci.%s.rx",uuid)>=
+                (int)sizeof(source)) {
+      g_mutex_unlock(&server_audio_lock);
+      return;
+   }
    rr_server_audio_host_t *host=server_audio_host_get_locked(radio);
    if(host && host->engine && host->execution_bound) {
       rr_pcm_stream_format_t previous={0};
-      const bool exists=rr_audio_engine_stream_format(host->engine,"tci.rx",
+      const bool exists=rr_audio_engine_stream_format(host->engine,source,
                                                        &previous);
       const bool ready=exists?
          ((previous.sample_rate_hz==format.sample_rate_hz &&
            previous.channels==format.channels &&
            previous.format==format.format) ||
-          rr_audio_engine_replace_stream_format(host->engine,"tci.rx",
+          rr_audio_engine_replace_stream_format(host->engine,source,
                                                  &format)):
-         rr_audio_engine_add_stream_format(host->engine,"tci.rx",&format);
+         rr_audio_engine_add_stream_format(host->engine,source,&format);
       if(ready) {
          server_audio_sync_rx_gains(host);
-         (void)rr_audio_engine_push_pcm(host->engine,"tci.rx",samples,frames);
+         if(rr_audio_engine_push_pcm(host->engine,source,samples,frames))
+            rr_audio_graph_pcm_account(source,TRUE,frames);
       }
    }
    g_mutex_unlock(&server_audio_lock);
