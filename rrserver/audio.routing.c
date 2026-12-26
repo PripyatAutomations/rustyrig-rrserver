@@ -1242,6 +1242,14 @@ bool rrserver_audio_routing_rtp_enabled(const char *uuid) {
    g_mutex_unlock(&route_lock);
    return enabled;
 }
+bool rrserver_audio_routing_tci_iq_connected(const char *uuid) {
+   if(!uuid || !*uuid)return false;
+   g_mutex_lock(&route_lock);
+   const bool connected=route_doc &&
+       rr_audio_route_document_tci_iq_connected(route_doc,uuid);
+   g_mutex_unlock(&route_lock);
+   return connected;
+}
 bool rrserver_audio_routing_tci_waterfall(const char *uuid) {
    if(!uuid || !*uuid)return false;
    g_mutex_lock(&route_lock);
