@@ -95,7 +95,7 @@ static bool inventory(const char *origin,const char *method,
       for(const char *p=body;*p;p++)
          if(!g_ascii_isdigit(*p))return false;
       offset=(size_t)g_ascii_strtoull(body,NULL,10);
-      if(offset>RR_AUDIO_ROUTE_MAX_RIGS)return false;
+      if(offset>128u)return false;
    }
    size_t total=rr_rig_registry_count(rig.rigs);
    GString *json=g_string_sized_new(1024);
@@ -123,7 +123,7 @@ void rrserver_rpc_services_init(void) {
    if(registry)return;
    registry=rr_rpc_service_registry_new();
    if(!registry)return;
-   /* This is the ONLY built-in service in the first implementation.
+   /* The built-in services are read-only and explicitly registered.
     * It is read-only, disabled by default, and caller-allowlisted. */
    (void)rr_rpc_service_register(registry,"cluster.site.info",
          allowed,site_info,NULL);
