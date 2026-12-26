@@ -35,7 +35,8 @@ extern void rrserver_media_rx_pcm(struct rr_server_rig *radio, const void *sampl
  * Only mono S16LE/F32LE and supported source rates are admitted. */
 extern void rrserver_media_rx_pcm_tci(struct rr_server_rig *radio,
                                      const void *samples, size_t len,
-                                     unsigned rate, unsigned sample_format);
+                                     unsigned rate, unsigned sample_format,
+                                     unsigned channels);
 /* Cumulative actual encoded AUDIO frames (not PCM sample frames).
  * RX sent counts successful subscriber deliveries; TX received counts
  * decoder-ingress acceptance. Both are per rig UUID since server start. */
