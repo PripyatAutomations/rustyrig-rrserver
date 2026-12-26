@@ -170,9 +170,9 @@ static bool create(rr_backend_t *b) {
    int receiver=rr_backend_config_get_int(b,"tci.receiver",0);
    if(receiver<0 || receiver>7 ||
       !tci_endpoint_valid(url,rr_backend_config_get_bool(
-         b,"tci.allow-insecure-remote",false))) {
+         b,"tci.allow-insecure-remote",true))) {
       rr_backend_log(b,LOG_WARN,"backend.tci",
-         "TCI needs tci.url (wss:// or loopback ws://); nonlocal plaintext requires explicit override");
+         "TCI needs a valid ws:// or wss:// URL (plaintext remote WS can be disabled in backend properties)");
       g_free(t);
       return true;
    }
