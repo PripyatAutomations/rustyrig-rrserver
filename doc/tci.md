@@ -68,10 +68,10 @@ spectrum is a subscriber-scoped 1024-bin versioned row at **5 updates/sec
 by default**, with a selectable 1–20 Hz ceiling. It is not transmitted
 as full-rate IQ over the RustyRig room transport.
 
-Approximate *uncompressed upstream TCI* payload rates at S16 mono audio
-and complex F32 I/Q (before framing/TCP/TLS overhead):
+Approximate *local SDR-to-rrserver TCI* payload rates at S16 mono
+audio and complex F32 I/Q (before framing/TCP/TLS overhead):
 
-| Remote TCI resource | Payload bitrate |
+| Local TCI resource / compact WAN spectrum | Payload bitrate |
 | --- | ---: |
 | 48 kHz mono S16 RX audio | 0.768 Mbit/s |
 | 48 kHz complex F32 IQ | 3.072 Mbit/s |
@@ -80,18 +80,16 @@ and complex F32 I/Q (before framing/TCP/TLS overhead):
 | 384 kHz complex F32 IQ | 24.576 Mbit/s |
 | 1024-bin RF rows at 5 Hz (RustyRig forwarding) | ~0.042 Mbit/s |
 
-**Topology matters:** When rrserver and the TCI SDR are on the same LAN,
-the high-rate IQ stays local and only compact spectrum rows cross the
-client's WAN connection. When the TCI SDR itself is reached *over* LTE,
-requesting a waterfall still requires full-rate TCI IQ across that
-upstream link: ordinary ExpertSDR TCI does not provide a standard
-low-bitrate spectrum stream. Lower IQ rate, disable IQ on metered
-links, or place a RustyRig proxy/FFT worker next to the SDR.
-Any future vendor-specific server-side spectrum extension must be
-explicitly negotiated; do not pretend reducing waterfall FPS reduces
-upstream IQ bitrate. Raw IQ is not presently relayed as a general
-low-bandwidth RustyRig stream; only the separate FFT waterfall consumer
-is bound server-side.
+**Deployment invariant:** Every SDR/radio site runs its own rrserver.
+TCI's high-rate IQ and RX audio travel locally between that site's SDR
+and rrserver, not over the LTE/Starlink inter-site link. The site server
+performs any patched FFT locally, then sends compact waterfall rows and
+compressed receiver audio to remote RustyRig clients or other sites.
+The selectable waterfall update rate limits *WAN spectrum traffic*,
+not the local IQ sampling clock. Raw IQ is deliberately kept local
+unless a separately configured IQ transport is explicitly requested;
+a future optional remote IQ transport must not be required for ordinary
+waterfall or listening functionality.
 
 ## Current scope
 
