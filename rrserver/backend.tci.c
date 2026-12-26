@@ -63,10 +63,12 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
                  (int)MIN(length,sizeof(t->last_error)-1u),
                  data?(const char*)data:"");
       t->open=false;t->ptt_known=false;t->ptt=false;
+      memset(t->known,0,sizeof(t->known));
       return;
    }
    if(ev==RR_TRANSPORT_EVENT_CLOSE) {
       t->open=false;t->closing=true;t->ptt_known=false;t->ptt=false;
+      memset(t->known,0,sizeof(t->known));
       return;
    }
    if(ev==RR_TRANSPORT_EVENT_BINARY_MESSAGE) {
@@ -112,9 +114,16 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
    }
 }
 static bool ws_loopback(const char *url) {
-   return url && (!strncmp(url,"ws://127.0.0.1",14) ||
-       !strncmp(url,"ws://localhost",14) ||
-       !strncmp(url,"ws://[::1]",11));
+   static const char *const names[]={
+      "ws://127.0.0.1","ws://localhost","ws://[::1]"
+   };
+   if(!url)return false;
+   for(unsigned i=0;i<G_N_ELEMENTS(names);i++) {
+      size_t n=strlen(names[i]);
+      if(!strncmp(url,names[i],n) &&
+         (!url[n] || url[n]==':' || url[n]=='/'))return true;
+   }
+   return false;
 }
 static bool create(rr_backend_t *b) {
    tci_backend_t *t=g_new0(tci_backend_t,1);
