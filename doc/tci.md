@@ -14,6 +14,10 @@ tci.url=ws://127.0.0.1:50001
 tci.receiver=0
 tci.tx-enabled=true
 tci.tx-resample=true       # optional; default true, 44.1 kHz HQ → 48 kHz TCI
+tci.audio-enabled=true     # only subscribes while RX L/R is patched
+tci.iq-enabled=true        # only subscribes while IQ OUT is patched
+tci.iq-rate=48000          # 48/96/192/384 kHz; prefer 48 on narrow links
+tci.waterfall-fps=5        # 1..20 Hz, default 5
 ```
 
 Explicit `ws://` endpoints work on localhost, trusted LANs and VPNs.
@@ -48,6 +52,47 @@ permission. WSS encrypts the listener but does not grant a TCI socket
 the right to key a radio. Only expose these endpoints on trusted LANs/VPNs,
 never directly to the WAN.
 
+## Mobile, metered, and high-latency links
+
+Remote SDR audio and raw IQ are different resources. The TCI backend
+does **not** automatically convert IQ into audio. When the saved graph
+has no RX L/R cable, it sends no `audio_start` and requests no RX PCM;
+when the last RX cable is removed, it sends `audio_stop`. IQ subscription
+independently follows `IQ OUT` consumer wiring and `tci.iq-enabled`.
+These resource controls apply on the existing worker idle tick without
+restarting the application.
+
+For a client on LTE, satellite/Starlink or a metered network, prefer
+compressed RustyRig RX audio plus a server-computed RF waterfall. The
+spectrum is a subscriber-scoped 1024-bin versioned row at **5 updates/sec
+by default**, with a selectable 1–20 Hz ceiling. It is not transmitted
+as full-rate IQ over the RustyRig room transport.
+
+Approximate *uncompressed upstream TCI* payload rates at S16 mono audio
+and complex F32 I/Q (before framing/TCP/TLS overhead):
+
+| Remote TCI resource | Payload bitrate |
+| --- | ---: |
+| 48 kHz mono S16 RX audio | 0.768 Mbit/s |
+| 48 kHz complex F32 IQ | 3.072 Mbit/s |
+| 96 kHz complex F32 IQ | 6.144 Mbit/s |
+| 192 kHz complex F32 IQ | 12.288 Mbit/s |
+| 384 kHz complex F32 IQ | 24.576 Mbit/s |
+| 1024-bin RF rows at 5 Hz (RustyRig forwarding) | ~0.042 Mbit/s |
+
+**Topology matters:** When rrserver and the TCI SDR are on the same LAN,
+the high-rate IQ stays local and only compact spectrum rows cross the
+client's WAN connection. When the TCI SDR itself is reached *over* LTE,
+requesting a waterfall still requires full-rate TCI IQ across that
+upstream link: ordinary ExpertSDR TCI does not provide a standard
+low-bitrate spectrum stream. Lower IQ rate, disable IQ on metered
+links, or place a RustyRig proxy/FFT worker next to the SDR.
+Any future vendor-specific server-side spectrum extension must be
+explicitly negotiated; do not pretend reducing waterfall FPS reduces
+upstream IQ bitrate. Raw IQ is not presently relayed as a general
+low-bandwidth RustyRig stream; only the separate FFT waterfall consumer
+is bound server-side.
+
 ## Current scope
 
 - Frequency and modulation are handled through the normal per-rig
@@ -57,8 +102,10 @@ never directly to the WAN.
   are normalized and sent only through the explicitly connected RX L/R
   pins into the HQ mixer. Its existing FIR converts native rates into the
   ordinary 16-kHz RX bus; no implicit speaker path or stereo downmix.
-- Incoming IQ streams are validated and counted as complex frames;
-  the server IQ-to-graph executor and waterfall FFT are not yet connected.
+- Incoming IQ frames remain native complex samples. The server's
+  independently wired waterfall consumer performs a 1024-point FFT and
+  publishes standard RF spectrum rows to its rig room only when subscribed.
+  Generic IQ fanout to arbitrary server DSP nodes is still outstanding.
 - TX HQ audio now enters a bounded graph-to-backend queue **only** for
   separately patched TCI TX L/R lanes. The existing per-rig CAT worker
   answers incoming ExpertSDR3 `TX_CHRONO` requests with precisely the
@@ -115,7 +162,7 @@ the same versioned native media links as IC connections:
 - `<uuid>.mix.tx.hq / L OUT` → `tci.<uuid>.tx / TX L`
   (and R OUT → TX R independently).
 - `tci.<uuid>.iq / IQ OUT` → `tci.<uuid>.waterfall / IQ IN`
-  (the spectrum worker is still dormant).
+  (the independent waterfall FFT processes IQ).
 
 After **Apply**, only patched TCI RX lanes enter the server's actual HQ
 mixer. The existing FIR converts the negotiated source clock into the
@@ -123,7 +170,9 @@ normal RX chain. No implicit soundcard connection, CAT-side audio path or
 PTT grant is created. TCI TX cables now feed the backend's bounded
 48-kHz HQ queue, with actual WebSocket TX_AUDIO emission paced by peer
 TX_CHRONO and gated by the existing backend PTT authorization.
-The waterfall output is disabled until its FFT worker exists.
+The waterfall's FFT consumer is available, but general server IQ fanout
+to arbitrary downstream DSP and spectrum graph output telemetry still
+need verification and integration.
 
 The outgoing backend property `tci.audio-channels=1|2` selects mono
 or stereo RX (mono is the default); the two graph pins are independently
