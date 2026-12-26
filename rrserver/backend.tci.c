@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Expert Electronics TCI radio-control backend. All network operations are
+ * owned by the existing per-rig CAT worker; no GTK, hidden PCM route or
+ * independent PTT authority. Media/IQ are intentionally not consumed until
+ * an explicit graph source is bound (see doc/tci.md). */
+#include <rrserver/backend.h>
+#include <rrserver/rig.properties.h>
+#include <librustyaxe/transport.wss.h>
+#include <librustyrig/tci.session.h>
+#include <librustyaxe/core.h>
+#include <glib.h>
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <strings.h>
+typedef struct {
+   rr_transport_t *socket;
+   char *url,*pin,*ca_file;
+   guint receiver;
+   gint64 retry_at;
+   bool open,closing,ptt,ptt_known;
+   rr_vfo_data_t state[MAX_VFOS];
+   bool known[MAX_VFOS];
+   guint64 rx_audio_frames,iq_samples;
+   char last_error[160];
+} tci_backend_t;
+static tci_backend_t *tci(rr_backend_t *b) {
+   return rr_backend_instance_data(b);
+}
+static rr_mode_t decode_mode(const char *mode) {
+   if(!strcasecmp(mode,"LSB"))return MODE_LSB;
+   if(!strcasecmp(mode,"USB"))return MODE_USB;
+   if(!strcasecmp(mode,"AM"))return MODE_AM;
+   if(!strcasecmp(mode,"FM") || !strcasecmp(mode,"NFM"))return MODE_FM;
+   if(!strcasecmp(mode,"CW") || !strcasecmp(mode,"CWR"))return MODE_CW;
+   if(!strcasecmp(mode,"DIGL") || !strcasecmp(mode,"LSB-D"))return MODE_DL;
+   if(!strcasecmp(mode,"DIGU") || !strcasecmp(mode,"USB-D"))return MODE_DU;
+   return MODE_NONE;
+}
+static const char *encode_mode(rr_mode_t mode) {
+   switch(mode) {
+      case MODE_LSB:case MODE_ML:return "LSB";
+      case MODE_USB:case MODE_MU:return "USB";
+      case MODE_AM:return "AM";
+      case MODE_FM:case MODE_MFM:case MODE_DFM:return "NFM";
+      case MODE_CW:return "CW";
+      case MODE_DL:return "DIGL";
+      case MODE_DU:return "DIGU";
+      default:return NULL;
+   }
+}
+static void received(rr_transport_t *socket,enum rr_transport_event ev,
+                     rr_transport_channel_t *channel,const uint8_t *data,
+                     size_t length,void *context) {
+   (void)socket;(void)channel;
+   tci_backend_t *t=context;
+   if(ev==RR_TRANSPORT_EVENT_OPEN) {
+      t->open=true;t->closing=false;
+      return;
+   }
+   if(ev==RR_TRANSPORT_EVENT_ERROR) {
+      g_snprintf(t->last_error,sizeof(t->last_error),"%.*s",
+                 (int)MIN(length,sizeof(t->last_error)-1u),
+                 data?(const char*)data:"");
+      t->open=false;t->ptt_known=false;t->ptt=false;
+      return;
+   }
+   if(ev==RR_TRANSPORT_EVENT_CLOSE) {
+      t->open=false;t->closing=true;t->ptt_known=false;t->ptt=false;
+      return;
+   }
+   if(ev==RR_TRANSPORT_EVENT_BINARY_MESSAGE) {
+      rr_tci_stream_t stream;
+      if(rr_tci_stream_parse(data,length,&stream) &&
+         stream.receiver==t->receiver) {
+         if(stream.type==RR_TCI_IQ_STREAM)
+            t->iq_samples+=stream.payload_samples;
+         else if(stream.type==RR_TCI_RX_AUDIO_STREAM)
+            t->rx_audio_frames+=stream.channels?
+               stream.payload_samples/stream.channels:0u;
+      }
+      return;
+   }
+   if(ev!=RR_TRANSPORT_EVENT_MESSAGE || !data || length>RR_TCI_MAX_TEXT)
+      return;
+   size_t start=0;
+   while(start<length) {
+      const uint8_t *end=memchr(data+start,';',length-start);
+      if(!end)break;
+      size_t n=(size_t)(end-data)+1u-start;
+      rr_tci_command_t cmd;
+      rr_tci_request_t req;
+      if(rr_tci_command_parse((const char*)data+start,n,&cmd)) {
+         rr_tci_operation_t op=rr_tci_request_decode(&cmd,&req);
+         if(req.receiver==t->receiver) {
+            if(op==RR_TCI_SET_VFO && req.channel<MAX_VFOS) {
+               t->state[req.channel].freq=(long)req.frequency_hz;
+               t->state[req.channel].id=(rr_vfo_t)req.channel;
+               t->known[req.channel]=true;
+            } else if(op==RR_TCI_SET_MODE && req.receiver<8) {
+               rr_mode_t mode=decode_mode(req.modulation);
+               if(mode!=MODE_NONE) {
+                  for(unsigned k=0;k<MAX_VFOS;k++)
+                     t->state[k].mode=mode;
+               }
+            } else if(op==RR_TCI_REQUEST_TRX) {
+               t->ptt=req.transmit;t->ptt_known=true;
+            }
+         }
+      }
+      start+=(size_t)n;
+   }
+}
+static bool ws_loopback(const char *url) {
+   return url && (!strncmp(url,"ws://127.0.0.1",14) ||
+       !strncmp(url,"ws://localhost",14) ||
+       !strncmp(url,"ws://[::1]",11));
+}
+static bool create(rr_backend_t *b) {
+   tci_backend_t *t=g_new0(tci_backend_t,1);
+   if(!t)return true;
+   const char *url=rr_backend_config_get(b,"tci.url");
+   const char *pin=rr_backend_config_get(b,"tci.pin-sha256");
+   const char *ca=rr_backend_config_get(b,"tci.ca-file");
+   int receiver=rr_backend_config_get_int(b,"tci.receiver",0);
+   if(!url || !*url || receiver<0 || receiver>7 ||
+      (!g_str_has_prefix(url,"wss://") && !ws_loopback(url) &&
+       !rr_backend_config_get_bool(b,"tci.allow-insecure-remote",false))) {
+      rr_backend_log(b,LOG_WARN,"backend.tci",
+         "TCI needs tci.url (wss:// or loopback ws://); nonlocal plaintext requires explicit override");
+      g_free(t);
+      return true;
+   }
+   t->url=g_strdup(url);
+   t->pin=g_strdup(pin?pin:"");
+   t->ca_file=g_strdup(ca?ca:"");
+   t->receiver=(guint)receiver;
+   if(!t->url || !t->pin || !t->ca_file) {
+      g_free(t->url);g_free(t->pin);g_free(t->ca_file);g_free(t);
+      return true;
+   }
+   rr_backend_instance_set_data(b,t);
+   return false;
+}
+static void idle(rr_backend_t *b) {
+   tci_backend_t *t=tci(b);
+   if(!t)return;
+   if(t->socket) {
+      (void)rr_transport_poll(t->socket,0);
+      if(t->closing || rr_transport_state(t->socket)==RR_TRANSPORT_CLOSED) {
+         if(rr_transport_state(t->socket)==RR_TRANSPORT_CLOSED) {
+            rr_transport_wss_release(t->socket);
+            t->socket=NULL;t->closing=false;
+            t->retry_at=g_get_monotonic_time()+3*G_USEC_PER_SEC;
+         }
+      }
+      return;
+   }
+   if(g_get_monotonic_time()<t->retry_at)return;
+   t->retry_at=g_get_monotonic_time()+3*G_USEC_PER_SEC;
+   const rr_wss_client_options_secure_t opts={
+      .user_agent="RustyRig TCI",
+      .tls_peer_spki_sha256=t->pin[0]?t->pin:NULL,
+      .ca_file=t->ca_file[0]?t->ca_file:NULL
+   };
+   t->socket=rr_transport_wss_connect_secure(t->url,&opts,received,t);
+   if(!t->socket)
+      rr_backend_log(b,LOG_WARN,"backend.tci",
+         "%s: failed connecting to TCI endpoint",rr_backend_instance_alias(b));
+}
+static bool send_text(rr_backend_t *b,const char *command) {
+   tci_backend_t *t=tci(b);
+   if(!t || !t->socket || !t->open || !command)return false;
+   return rr_transport_send_message(t->socket,command,strlen(command))==
+      RR_TRANSPORT_OK;
+}
+static bool vfo_index(rr_server_vfo_t *v,rr_vfo_t *index) {
+   return v && rr_server_vfo_native_index(v,index) &&
+      (*index==VFO_A || *index==VFO_B);
+}
+static rr_vfo_data_t *poll_state(rr_backend_t *b,rr_server_vfo_t *v) {
+   tci_backend_t *t=tci(b);
+   rr_vfo_t index=VFO_NONE;
+   if(!t || !vfo_index(v,&index))return NULL;
+   idle(b);
+   if(!t->open || !t->known[index])return NULL;
+   rr_vfo_data_t *result=malloc(sizeof(*result));
+   if(result)*result=t->state[index];
+   return result;
+}
+static bool vfo_supported(rr_backend_t *b,rr_server_vfo_t *v) {
+   rr_vfo_t index=VFO_NONE;
+   return tci(b) && vfo_index(v,&index);
+}
+static bool freq_set(rr_backend_t *b,rr_server_vfo_t *v,int hz) {
+   rr_vfo_t index=VFO_NONE;char msg[80];
+   tci_backend_t *t=tci(b);
+   if(!t || !vfo_index(v,&index) || hz<=0)return true;
+   g_snprintf(msg,sizeof(msg),"vfo:%u,%u,%d;",t->receiver,
+              index==VFO_B?1u:0u,hz);
+   return !send_text(b,msg);
+}
+static float freq_get(rr_backend_t *b,rr_server_vfo_t *v) {
+   rr_vfo_t index=VFO_NONE;tci_backend_t *t=tci(b);
+   return t && vfo_index(v,&index) && t->known[index]?
+      (float)t->state[index].freq:0.f;
+}
+static bool mode_set(rr_backend_t *b,rr_server_vfo_t *v,rr_mode_t mode) {
+   rr_vfo_t index=VFO_NONE;tci_backend_t *t=tci(b);
+   const char *name=encode_mode(mode);char msg[80];
+   if(!t || !vfo_index(v,&index) || !name)return true;
+   g_snprintf(msg,sizeof(msg),"modulation:%u,%s;",t->receiver,name);
+   return !send_text(b,msg);
+}
+static rr_mode_t mode_get(rr_backend_t *b,rr_server_vfo_t *v) {
+   rr_vfo_t index=VFO_NONE;tci_backend_t *t=tci(b);
+   return t && vfo_index(v,&index) && t->known[index]?
+      t->state[index].mode:MODE_NONE;
+}
+static bool ptt_set(rr_backend_t *b,rr_server_vfo_t *v,bool on) {
+   rr_vfo_t index=VFO_NONE;tci_backend_t *t=tci(b);
+   char msg[80];
+   if(!t || !vfo_index(v,&index) || !t->open)return true;
+   /* Fail-closed. A command transport is not an RF TX grant. The server's
+    * ordinary PTT manager must authorize before invoking this callback. */
+   g_snprintf(msg,sizeof(msg),on?"trx:%u,true,tci;":"trx:%u,false;",
+              t->receiver);
+   if(!send_text(b,msg))return true;
+   /* The remote echo is authoritative; don't report a successful keying
+    * request merely because the WebSocket accepted a write. */
+   const gint64 until=g_get_monotonic_time()+1000000;
+   while(g_get_monotonic_time()<until && t->open) {
+      (void)rr_transport_poll(t->socket,10);
+      if(t->ptt_known && t->ptt==on)return false;
+   }
+   return true;
+}
+static bool ptt_get(rr_backend_t *b,rr_server_vfo_t *v) {
+   rr_vfo_t index=VFO_NONE;tci_backend_t *t=tci(b);
+   return t && vfo_index(v,&index) && t->open &&
+      t->ptt_known && t->ptt;
+}
+static void destroy(rr_backend_t *b) {
+   tci_backend_t *t=tci(b);
+   if(!t)return;
+   if(t->socket) {
+      rr_transport_close(t->socket);
+      for(unsigned i=0;i<100 &&
+          rr_transport_state(t->socket)!=RR_TRANSPORT_CLOSED;i++)
+         (void)rr_transport_poll(t->socket,10);
+      if(rr_transport_state(t->socket)==RR_TRANSPORT_CLOSED)
+         rr_transport_wss_release(t->socket);
+   }
+   g_free(t->url);g_free(t->pin);g_free(t->ca_file);g_free(t);
+   rr_backend_instance_set_data(b,NULL);
+}
+static const rr_backend_funcs_t api={
+   .create=create,.destroy=destroy,.idle=idle,
+   .poll_state=poll_state,.vfo_supported=vfo_supported,
+   .freq_set=freq_set,.freq_get=freq_get,
+   .mode_set=mode_set,.mode_get=mode_get,
+   .ptt_set=ptt_set,.ptt_get=ptt_get
+};
+static const rr_backend_type_t type={
+   .name="tci",.description="TCI WebSocket rig (ExpertSDR compatible)",
+   .uses_property_state=true,.api=&api
+};
+void rr_backend_tci_register(void) {
+   rr_backend_type_register(&type);
+}
