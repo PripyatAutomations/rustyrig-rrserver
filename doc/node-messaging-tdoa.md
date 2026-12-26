@@ -185,3 +185,78 @@ and reply correlation table, response timeout processing,
 resource snapshot/subscription integration, observable counters,
 and authenticated multi-node integration tests. CI/build not run for
 this slice.
+
+## RPC implementation follow-up: December 26, 2026
+
+A bounded RPC lifecycle broker is now compiled into rrserver. The pending
+request registry supports up to 256 concurrent calls, 100–60000 ms request
+timeouts, exact expected responder UUID, reply correlation/expiry matching,
+one-time completion, cancellation, and timeout events. A separate 1024-entry
+request replay table rejects reuses of an authenticated origin + correlation
+UUID until expiry, including freshly signed retransmissions. Expired calls
+are not re-sent or resumed after a partition/restart.
+
+`cluster.rpc.response` is emitted only for a matched, authenticated reply,
+with `origin`, `destination`, `correlation`, `status`, `body`,
+`authenticated`. `cluster.rpc.timeout` carries the correlation,
+destination, and timeout status. Additional RustyScript natives:
+`cluster.rpc.pending()`, `cluster.rpc.cancel(correlation_uuid)`,
+and `cluster.rpc.stats()`. Stats are snapshot-only, not broadcast.
+
+An opt-in C service registry provides named methods with per-caller
+authorization. It runs on the control thread and must never run heavy
+DSP or blocking network operations. No generic `execute` method exists.
+The first two services are read-only and use the server's authoritative
+local rig registry, not the cached cluster catalog:
+
+- `cluster.site.info` (empty request body): node UUID, current rig count.
+- `cluster.site.rigs` (optional decimal offset request body): up to eight
+  rig descriptors per page, `total`, `offset`, `next`. Descriptors
+  contain UUID, alias and room only; no live VFO/PTT or audio data.
+
+Both return UTF-8 JSON with `schema=1`, `kind=snapshot` and
+`observed_utc_ms`. Every page is a new observation, not a transactionally
+frozen catalog revision. The client should refresh if the catalog changes
+while paging.
+
+Receiver configuration defaults:
+
+```ini
+mesh.node-messages.enabled=false
+mesh.rpc.site-info.enabled=false
+mesh.rpc.site-info.allowed-nodes=
+mesh.rpc.inventory.enabled=false
+mesh.rpc.inventory.allowed-nodes=
+```
+
+An administrator enables node messaging on the destination, enables only
+the required RPC methods, and allows the calling rrserver UUIDs as a
+comma-separated list. Explicit `*` in the allowlist permits any
+*already enrolled and cryptographically authenticated* node; blank always
+denies. No RPC service is authorized solely by possessing a signed packet.
+
+A new shared graph test simulates two local graphs separated by a
+message-send callback: outbound trunk -> checked origin/topic ->
+remote inbound trunk -> consumer. Disconnect, incorrect origin and
+oversized payloads are checked by separate tests. A synchronous
+MESSAGE graph callback depth limit of 16 prevents unbounded local
+recursion; it is **not** a substitute for end-to-end trunk loop IDs and
+hop budgets.
+
+### Remaining end-to-end work
+
+Remote Trunk MESSAGE adapters are graph-native **primitives**, not yet a
+runtime-installed editor block binding. A proper implementation must extend
+the authoritative revisioned `rr_audio_route_document_t` and Local/Remote
+editor properties to persist destination node, endpoint, port identities,
+direction, and ACL. Activation must require valid saved wires and
+authorization; disconnect retains block identities/wiring without keeping
+an old grant active. The server owns the network event-loop adapter, not
+the DSP callback. New applications must not create a parallel hidden
+routing model.
+
+Real two- and three-node authenticated deployment tests remain mandatory,
+including mixed-version capability negotiation, link reconnection,
+replayed/expired messages, ACL failures, dispatch timeouts, no-PTT-on-failure,
+and bounded malformed input. The source commits have **not** been compiled
+in this environment; do not report successful CI or live mesh validation.
