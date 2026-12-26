@@ -1594,6 +1594,8 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       {"tci_pin_sha256", "tci.pin-sha256"},
       {"tci_audio_channels", "tci.audio-channels"},
       {"tci_tx_resample", "tci.tx-resample"},
+      {"tci_iq_enabled", "tci.iq-enabled"},
+      {"tci_iq_rate", "tci.iq-rate"},
       {"tci_insecure_remote", "tci.allow-insecure-remote"}
    };
    gchar *extra_values[G_N_ELEMENTS(extras)] = {0};
@@ -3522,6 +3524,12 @@ static bool rr_server_audio_rig_describe(rr_server_rig_t *radio, void *userdata)
    dict_add(item,"tci_audio_channels",tci_audio_channels);
    dict_add(item,"tci_tx_resample",
       rr_rig_config_get_bool(alias,"tci.tx-resample",true)?"true":"false");
+   dict_add(item,"tci_iq_enabled",
+      rr_rig_config_get_bool(alias,"tci.iq-enabled",true)?"true":"false");
+   char tci_iq_rate[12];
+   g_snprintf(tci_iq_rate,sizeof(tci_iq_rate),"%d",
+              rr_rig_config_get_int(alias,"tci.iq-rate",48000));
+   dict_add(item,"tci_iq_rate",tci_iq_rate);
    dict_add(item,"tci_insecure_remote",
             rr_rig_config_get_bool(alias,"tci.allow-insecure-remote",true)?
             "true":"false");
