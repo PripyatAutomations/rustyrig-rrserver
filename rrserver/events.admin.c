@@ -1891,6 +1891,8 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
          }
       }
       const gboolean active = restarted || live_added;
+      if(active && !rrserver_tci_listeners_reload())
+         Log(LOG_WARN,"tci.listener","Some listener endpoints could not be rebound after rig %s update",alias);
       if (active) {
          /* Re-seal the public +k indicator without serializing its value.
           * Joined clients get a new private MODE snapshot so the UI can
