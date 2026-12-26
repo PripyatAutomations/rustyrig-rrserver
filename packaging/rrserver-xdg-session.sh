@@ -6,6 +6,7 @@ set -eu
 [ -r /etc/rustyrig/rrserver.run-mode ] || exit 0
 read -r mode username < /etc/rustyrig/rrserver.run-mode || exit 0
 [ "$mode" = desktop ] && [ "$username" = "$(id -un)" ] || exit 0
+/usr/lib/rustyrig/rrserver-bootstrap-gate check desktop || exit 1
 # Never create a competing listener when a system init service owns rrserver.
 if [ -r /run/rustyrig/rrserver.pid ]; then
     pid=$(cat /run/rustyrig/rrserver.pid 2>/dev/null || true)
