@@ -1584,7 +1584,13 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       {"audio_rate", "audio.rate"},
       {"room_key", "room-key"}, {"flrig_ptt_max", "flrig.ptt-max-ms"},
       {"record_rx", "record.rx"}, {"record_tx", "record.tx"},
-      {"ptt_watchdog", "ptt.watchdog-ms"}
+      {"ptt_watchdog", "ptt.watchdog-ms"},
+      {"tci_listen_url", "tci.listen.url"},
+      {"tci_listen_cert", "tci.listen.cert-file"},
+      {"tci_listen_key", "tci.listen.key-file"},
+      {"tci_ca_file", "tci.ca-file"},
+      {"tci_pin_sha256", "tci.pin-sha256"},
+      {"tci_insecure_remote", "tci.allow-insecure-remote"}
    };
    gchar *extra_values[G_N_ELEMENTS(extras)] = {0};
    for (guint i = 0; ok && i < G_N_ELEMENTS(extras); i++)
@@ -1657,6 +1663,36 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
             ok = !strcmp(v, "true") || !strcmp(v, "false") || !strcmp(v, "inherit");
             break;
          case 12: ok = backend_stage_number(v, 1000, 300000); break;
+         case 13: { /* URL must be an exact bind endpoint, not userinfo. */
+            if(!*v)break;
+            GError *uri_error=NULL;
+            GUri *uri=g_uri_parse(v,G_URI_FLAGS_NONE,&uri_error);
+            const char *scheme=uri?g_uri_get_scheme(uri):NULL;
+            const char *host=uri?g_uri_get_host(uri):NULL;
+            GInetAddress *ip=host?g_inet_address_new_from_string(host):NULL;
+            const int port=uri?g_uri_get_port(uri):-1;
+            ok=uri && ip && g_inet_address_get_is_loopback(ip) &&
+               scheme && (!g_ascii_strcasecmp(scheme,"ws") ||
+                          !g_ascii_strcasecmp(scheme,"wss")) &&
+               port>=1024 && port<=65535 &&
+               !g_uri_get_userinfo(uri) && !g_uri_get_query(uri) &&
+               !g_uri_get_fragment(uri) &&
+               (!g_uri_get_path(uri) || !*g_uri_get_path(uri) ||
+                !strcmp(g_uri_get_path(uri),"/"));
+            if(ip)g_object_unref(ip);
+            if(uri)g_uri_unref(uri);
+            g_clear_error(&uri_error);
+            break;
+         }
+         case 14: case 15: case 16:
+            ok=strlen(v)<256 && (!*v || g_path_is_absolute(v));
+            break;
+         case 17: ok=strlen(v)==64u;
+            for(const char *p=v;ok && *p;p++)
+               if(!g_ascii_isxdigit(*p))ok=false;
+            ok=ok || !*v;
+            break;
+         case 18: ok=!strcmp(v,"true") || !strcmp(v,"false"); break;
          default: ok = false; break;
          }
          if (!ok) break;
@@ -1666,7 +1702,10 @@ static void admin_backend_stage(rrconn_t *client, dict *request) {
       const char *allowed[] = {"alias", "type", "device", "model", "baud", "tx_enabled", "vfos", "create",
                                "name", "reconnect_interval", "state_interval", "hamlib_timeout", "flrig_timeout",
                                "rx_independent", "audio_per_vfo", "audio_rate", "room_key", "flrig_ptt_max",
-                               "record_rx", "record_tx", "ptt_watchdog", "page"};
+                               "record_rx", "record_tx", "ptt_watchdog", "page",
+                               "tci_listen_url", "tci_listen_cert",
+                               "tci_listen_key", "tci_ca_file",
+                               "tci_pin_sha256", "tci_insecure_remote"};
       gsize count = 0;
       gchar **keys = g_key_file_get_keys(kf, "backend", &count, NULL);
       ok = keys && count <= G_N_ELEMENTS(allowed);
