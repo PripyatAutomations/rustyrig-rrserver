@@ -16,6 +16,7 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <glib.h>
+#include <gio/gio.h>
 #include <errno.h>
 #include <signal.h>
 #include <limits.h>
