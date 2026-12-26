@@ -109,6 +109,7 @@ extern unsigned rr_backend_ptt_watchdog_ms(const rr_backend_t *backend);
 extern void rr_backend_register_builtin_types(void);
 extern void rr_backend_yaesu_register(void);
 extern void rr_backend_flrig_register(void);
+extern void rr_backend_tci_register(void);
 /* True if flrig's independent TX safety latch is asserted. */
 extern bool rr_backend_flrig_tx_inhibited(const rr_backend_t *backend);
 typedef struct rr_flrig_diagnostics {
