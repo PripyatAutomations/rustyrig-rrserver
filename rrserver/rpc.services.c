@@ -15,26 +15,35 @@ static rr_rpc_service_registry_t *registry;
  * host's graph, confers a lock, or grants a new transport permission. The
  * destination graph must already contain a committed, correctly wired IN
  * block with this authenticated calling node's UUID. */
-static bool trunk_pair_ready(const char *origin,const char *endpoint) {
-   if(!cfg_get_bool("mesh.node-messages.enabled",false) ||
-      !cfg_get_bool("mesh.message-trunks.enabled",false) ||
-      !origin || !endpoint || !*endpoint || strlen(endpoint)>64u)
-      return false;
-   rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
-   if(!doc)return false;
-   bool ok=rrserver_audio_routing_sink_snapshot(doc) &&
-      rr_audio_route_message_peer_ready(doc,origin,endpoint,true);
-   g_free(doc);
-   return ok;
-}
+/* Read-only receiver-side graph readiness. "Wired" is not "live":
+ * neither a signed packet nor a saved wire proves the far end is online.
+ * No RPC may acquire either editor's lock or mutate either document. */
 static bool trunk_pair_probe(const char *origin,const char *method,
    const char *body,char *out,size_t capacity,void *unused) {
    (void)method;(void)unused;
-   if(!trunk_pair_ready(origin,body))return false;
-   const char *reply="{\"paired\":true,\"role\":\"remote-in\"}";
-   if(capacity<=strlen(reply))return false;
-   strcpy(out,reply);
-   return true;
+   if(!cfg_get_bool("mesh.node-messages.enabled",false) ||
+      !cfg_get_bool("mesh.message-trunks.enabled",false) ||
+      !origin || !g_uuid_string_is_valid(origin) ||
+      !body || !*body || strlen(body)>64u || !out)
+      return false;
+   rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
+   if(!doc)return false;
+   bool available=rrserver_audio_routing_sink_snapshot(doc);
+   bool rx=false,tx=false;
+   if(available) {
+      rx=rr_audio_route_message_peer_ready(doc,origin,body,true);
+      tx=rr_audio_route_message_peer_ready(doc,origin,body,false);
+   }
+   g_free(doc);
+   /* A peer not named in either half of the saved graph cannot inspect
+    * unrelated site topology. This still only authorizes a READ. */
+   if(!available || (!rx && !tx))return false;
+   int n=g_snprintf(out,capacity,
+      "{\"schema\":1,\"kind\":\"snapshot\",\"observed_utc_ms\":%llu,"
+      "\"rx_wired\":%s,\"tx_wired\":%s,\"live\":null}",
+      (unsigned long long)(g_get_real_time()/1000),
+      rx?"true":"false",tx?"true":"false");
+   return n>0 && (size_t)n<capacity;
 }
 static bool allowed(const char *origin,const char *method,void *unused) {
    (void)unused;
