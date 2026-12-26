@@ -38,7 +38,8 @@ static GHashTable *tci_tx_peers; /* UUID -> tci_backend_t*, under tci_tx_lock */
 typedef struct {
    rr_transport_t *socket;
    char *url,*pin,*ca_file;
-   guint receiver,audio_channels;
+   guint receiver,audio_channels,iq_rate;
+   bool iq_enabled,iq_started;
    rr_server_rig_t *owner; /* only borrowed for existing backend RX graph gate */
    gint64 retry_at;
    bool open,closing,ptt,ptt_known,tx_granted,tx_enabled,tx_resample_enabled;
@@ -264,6 +265,7 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
    if(ev==RR_TRANSPORT_EVENT_OPEN) {
       t->open=true;t->closing=false;t->tx_granted=false;
       t->iq_center_hz=0;t->iq_last_spectrum_us=0;
+      t->iq_started=false;
       g_atomic_int_set(&t->tx_ready,0);
       tci_tx_clear(t);
       /* The reference TCI implementations support 48 kHz, not 16 kHz.
@@ -288,6 +290,7 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
                  (int)MIN(length,sizeof(t->last_error)-1u),
                  data?(const char*)data:"");
       t->open=false;t->ptt_known=false;t->ptt=false;
+      t->iq_started=false;
       t->tx_granted=false;
       g_atomic_int_set(&t->tx_ready,0);
       tci_tx_clear(t);
@@ -296,6 +299,7 @@ static void received(rr_transport_t *socket,enum rr_transport_event ev,
    }
    if(ev==RR_TRANSPORT_EVENT_CLOSE) {
       t->open=false;t->closing=true;t->ptt_known=false;t->ptt=false;
+      t->iq_started=false;
       t->tx_granted=false;
       tci_tx_clear(t);
       memset(t->known,0,sizeof(t->known));
@@ -419,8 +423,11 @@ static bool create(rr_backend_t *b) {
    const char *ca=rr_backend_config_get(b,"tci.ca-file");
    int receiver=rr_backend_config_get_int(b,"tci.receiver",0);
    int audio_channels=rr_backend_config_get_int(b,"tci.audio-channels",1);
+   int iq_rate=rr_backend_config_get_int(b,"tci.iq-rate",48000);
    if(receiver<0 || receiver>7 ||
       (audio_channels!=1 && audio_channels!=2) ||
+      (iq_rate!=48000 && iq_rate!=96000 &&
+       iq_rate!=192000 && iq_rate!=384000) ||
       !tci_endpoint_valid(url,rr_backend_config_get_bool(
          b,"tci.allow-insecure-remote",true))) {
       rr_backend_log(b,LOG_WARN,"backend.tci",
@@ -433,6 +440,8 @@ static bool create(rr_backend_t *b) {
    t->ca_file=g_strdup(ca?ca:"");
    t->receiver=(guint)receiver;
    t->audio_channels=(guint)audio_channels;
+   t->iq_rate=(guint)iq_rate;
+   t->iq_enabled=rr_backend_config_get_bool(b,"tci.iq-enabled",true);
    t->tx_enabled=rr_backend_config_get_bool(b,"tci.tx-enabled",true);
    t->tx_resample_enabled=rr_backend_config_get_bool(b,"tci.tx-resample",true);
    t->owner=b->owner;
@@ -459,11 +468,32 @@ static bool create(rr_backend_t *b) {
    rr_backend_instance_set_data(b,t);
    return false;
 }
+/* Graph link determines whether the remote IQ source is actually
+ * required. An enabled backend does not secretly subscribe when the
+ * waterfall's IQ IN is unpatched. Refresh on the ordinary worker idle
+ * tick so editing the graph needs no client or server restart. */
+static void tci_iq_subscription(rr_backend_t *b,tci_backend_t *t) {
+   if(!t->open || !t->socket)return;
+   const bool demand=t->iq_enabled &&
+      rrserver_audio_routing_tci_waterfall(t->rig_uuid);
+   if(demand==t->iq_started)return;
+   char command[64];
+   if(demand) {
+      g_snprintf(command,sizeof(command),"iq_samplerate:%u;",t->iq_rate);
+      if(rr_transport_send_message(t->socket,command,strlen(command))!=
+          RR_TRANSPORT_OK)return;
+   }
+   g_snprintf(command,sizeof(command),demand?"iq_start:%u;":"iq_stop:%u;",
+              t->receiver);
+   if(rr_transport_send_message(t->socket,command,strlen(command))==
+       RR_TRANSPORT_OK)t->iq_started=demand;
+}
 static void idle(rr_backend_t *b) {
    tci_backend_t *t=tci(b);
    if(!t)return;
    if(t->socket) {
       (void)rr_transport_poll(t->socket,0);
+      if(t->open)tci_iq_subscription(b,t);
       if(t->closing || rr_transport_state(t->socket)==RR_TRANSPORT_CLOSED) {
          if(rr_transport_state(t->socket)==RR_TRANSPORT_CLOSED) {
             rr_transport_wss_release(t->socket);
