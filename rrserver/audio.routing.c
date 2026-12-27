@@ -249,6 +249,20 @@ static bool tone_processor_feed(tone_runtime_t *t,const float *pcm,size_t count)
    t->detected=t->valid && detected!=0.;
    return true;
 }
+/* A detector can finish several windows in one incoming PCM packet.
+ * Bound each host callback to the provider's next analysis boundary to
+ * preserve short CW KEY transitions and accurate monotonic timestamps. */
+static unsigned tone_samples_until_analysis(const tone_runtime_t *t) {
+   unsigned index=tone_rate_index(t->rate);
+   const rr_block_plugin_api_v1_t *api=tone_api_at(t,index);
+   double count=0.;
+   if(index>=3 || !api || !api->get_number || !t->instances[index] ||
+      !api->get_number(t->instances[index],
+                        "samples_until_analysis",&count) ||
+      !isfinite(count) || count<1. || count>48000.)
+      return 1u; /* Fail closed: do not skip boundaries. */
+   return (unsigned)count;
+}
 #else
 static void tone_dispose(tone_runtime_t *t) {g_free(t);}
 static bool tone_prepare_instance(tone_runtime_t *t,unsigned rate) {
@@ -530,6 +544,8 @@ void rrserver_audio_routing_tone_feed_bus(const char *uuid, rr_audio_tone_bus_t 
          unsigned to_analysis = t->dsp.filled < t->dsp.window ?
             t->dsp.window - t->dsp.filled : t->dsp.hop - t->dsp.since_analysis;
          n = MIN(n, to_analysis ? to_analysis : 1u);
+#else
+         n = MIN(n, tone_samples_until_analysis(t));
 #endif
          for (size_t k = 0; k < n; k++) {
             size_t at = (offset + k) * channels;
