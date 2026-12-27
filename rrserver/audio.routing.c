@@ -1008,7 +1008,7 @@ bool rrserver_audio_routing_apply(const char *text) {
 #ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
       rrserver_media_audio_route_epoch_end(false);
 #endif
-      for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES; i++) g_free(next_tones[i]);
+      for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES; i++) tone_dispose(next_tones[i]);
       rr_audio_graph_rate_transition_free(prepared);
       rr_compound_plan_free(next_ic);
       g_free(next);
