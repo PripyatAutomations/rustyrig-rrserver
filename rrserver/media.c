@@ -1478,10 +1478,11 @@ static bool graph_capture_start(void) {
          g_ptr_array_add(card->lanes, edge);
       }
       if (ok && card->software_generator)
-         Log(LOG_DEBUG, "audio.testgen",
-             "Graph generator %s prepared at %u Hz / %u ch; %u explicit RX cable(s); "
+         Log(card->generator.instance ? LOG_DEBUG : LOG_WARN, "audio.testgen",
+             "Graph generator %s %s at %u Hz / %u ch; %u explicit RX cable(s); "
              "level=%.1f%% frequency=%.1f Hz second=%.1f Hz sweep-end=%.1f Hz duration=%.2fs",
-             card->name, card->rate, card->channels, count,
+             card->name,card->generator.instance ? "module ready" : "MISSING (silent)",
+             card->rate, card->channels, count,
              card->generator_params[0]*100.,card->generator_params[1],
              card->generator_params[2],card->generator_params[3],
              card->generator_params[4]);
@@ -2850,6 +2851,20 @@ void rrserver_media_audio_shutdown(void) {
    }
    rrserver_serial_modem_pcm_set_output(NULL, NULL);
    graph_capture_stop();
+   /* Every generator lease is retired before collecting/unmapping modules.
+    * Stop the reactor watcher so shutdown cannot schedule a new handoff. */
+   if(graph_generator_reload_source) {
+      g_source_remove(graph_generator_reload_source);
+      graph_generator_reload_source=0;
+   }
+   if(graph_generator_watch) {
+      rrpb_watch_free(graph_generator_watch);
+      graph_generator_watch=NULL;
+   }
+   if(graph_generator_registry) {
+      rrpb_registry_free(graph_generator_registry);
+      graph_generator_registry=NULL;
+   }
    graph_sinks_stop();
    server_virtual_devices_shutdown();
    g_atomic_int_set(&server_audio_stopping, 1);
