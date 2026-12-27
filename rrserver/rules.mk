@@ -19,6 +19,18 @@ RRSERVER_HOST_AUDIO ?= yes
 # Core only loads the optional USB/ALSA notifier; it never links libudev.
 CFLAGS_RRSERVER += $(shell pkg-config --cflags gmodule-2.0)
 LDFLAGS_RRSERVER += $(shell pkg-config --libs gmodule-2.0)
+# All production routing tone DSP is provided by the replaceable patchbay
+# detector package. Standalone routing tests intentionally exercise only
+# the pure routing document and use their own test-mode DSP fixture.
+ifeq ($(shell pkg-config --exists librustyrig-patchbay && echo yes),yes)
+CFLAGS_RRSERVER += $(shell pkg-config --cflags librustyrig-patchbay)
+CFLAGS_RRSERVER += -DRRPB_MODULE_DIR='"$(shell pkg-config --variable=moduledir librustyrig-patchbay)"'
+LDFLAGS_RRSERVER += $(shell pkg-config --libs librustyrig-patchbay)
+else ifneq ($(filter clean distclean uninstall debclean,$(MAKECMDGOALS)),)
+# Package cleanup is allowed without developer SDKs.
+else
+$(error Production rrserver requires librustyrig-patchbay development SDK)
+endif
 CFLAGS_RRSERVER += -DRRSERVER
 rrserver := bin/rrserver
 rrserver_objs += gpio.host.o gpio.blocks.o
