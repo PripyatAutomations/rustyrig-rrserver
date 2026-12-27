@@ -196,6 +196,15 @@ static bool tone_stage_instances(tone_runtime_t *t) {
          !api->set_number(inst,"minimum_purity",t->config.purity)) {
          if(api && inst)api->destroy(inst);
          rrpb_lease_release(lease);
+         /* Never publish only one clock from a partially staged provider. */
+         for(unsigned j=0;j<i;j++) {
+            const rr_block_plugin_api_v1_t *old_api=tone_api_at(t,j);
+            if(old_api && t->instances[j])
+               old_api->destroy(t->instances[j]);
+            rrpb_lease_release(t->leases[j]);
+            t->leases[j]=NULL;
+            t->instances[j]=NULL;
+         }
          return false;
       }
       t->leases[i]=lease;
@@ -388,7 +397,9 @@ static gboolean tone_reload_tick(gpointer unused) {
    g_mutex_lock(&tone_lock);
    for(unsigned i=0;i<RR_AUDIO_ROUTE_MAX_TONES && !keying;i++)
       keying=tones[i] && tone_processor_valid(tones[i]) &&
-             tone_processor_detected(tones[i]);
+             tone_processor_detected(tones[i]) &&
+             tones[i]->last_us>0 &&
+             g_get_monotonic_time()-tones[i]->last_us<=100000;
    g_mutex_unlock(&tone_lock);
    if(keying) {
       g_mutex_unlock(&route_lock);
