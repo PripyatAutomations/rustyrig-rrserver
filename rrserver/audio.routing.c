@@ -278,16 +278,66 @@ static bool tone_stage(const rr_audio_route_document_t *doc, tone_runtime_t **ne
    }
    return true;
 }
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+/* Preserve live spectral history when a compatible generation is installed.
+ * This runs under the graph publication epoch and tone_lock. A failure in
+ * any clock's state loader retains the entire old detector generation. */
+static bool tone_migrate_generation(const tone_runtime_t *old,
+                                    tone_runtime_t *fresh) {
+   if(!old || !fresh)return false;
+   uint8_t *bytes=g_malloc(RR_BLOCK_PLUGIN_MAX_STATE_BYTES);
+   bool ok=bytes!=NULL;
+   for(unsigned i=0;ok && i<3;i++) {
+      const rr_block_plugin_api_v1_t *previous=tone_api_at(old,i);
+      const rr_block_plugin_api_v1_t *replacement=tone_api_at(fresh,i);
+      rr_block_plugin_state_v1_t state={
+         .capacity=RR_BLOCK_PLUGIN_MAX_STATE_BYTES,.bytes=bytes
+      };
+      ok=previous && replacement && old->instances[i] &&
+         fresh->instances[i] && previous->save_state &&
+         replacement->load_state &&
+         previous->save_state(old->instances[i],&state) &&
+         replacement->load_state(fresh->instances[i],&state);
+   }
+   g_free(bytes);
+   return ok;
+}
+#endif
 static void tone_commit(tone_runtime_t **next) {
    g_mutex_lock(&tone_lock);
    for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES && next[i]; i++) {
       for (unsigned j = 0; j < RR_AUDIO_ROUTE_MAX_TONES; j++) {
-         if (tones[j] && tone_same(&tones[j]->config, &next[i]->config)
+         if (tones[j] && tone_same(&tones[j]->config, &next[i]->config)) {
 #ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
-             && tones[j]->instances[0] && tones[j]->instances[1] &&
-                tones[j]->instances[2]
+            /* Missing providers can activate here. Older providers must
+             * never be discarded unless every clock migrates successfully. */
+            const bool old_ready=tones[j]->instances[0] &&
+                                 tones[j]->instances[1] &&
+                                 tones[j]->instances[2];
+            const bool new_ready=next[i]->instances[0] &&
+                                 next[i]->instances[1] &&
+                                 next[i]->instances[2];
+            const uint64_t old_gen=old_ready ?
+               rrpb_lease_module(tones[j]->leases[0])->generation : 0;
+            const uint64_t new_gen=new_ready ?
+               rrpb_lease_module(next[i]->leases[0])->generation : 0;
+            if(new_gen>old_gen &&
+               (!old_ready || tone_migrate_generation(tones[j],next[i]))) {
+               /* Fresh module is ready. Preserve server KEY/clock status;
+                * the DSP state has been imported by its provider. */
+               next[i]->last_us=tones[j]->last_us;
+               next[i]->sample_end_us=tones[j]->sample_end_us;
+               next[i]->edges=tones[j]->edges;
+               next[i]->rate=tones[j]->rate ? tones[j]->rate : 16000;
+               next[i]->valid=tones[j]->valid;
+               next[i]->detected=tones[j]->detected;
+               break;
+            }
+            if(new_gen>old_gen && old_ready)
+               Log(LOG_WARN,"audio.plugins",
+                   "Tone %s declined incompatible module state migration",
+                   next[i]->config.id);
 #endif
-           ) {
             tone_dispose(next[i]);
             next[i] = tones[j];
             tones[j] = NULL;
