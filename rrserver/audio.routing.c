@@ -112,9 +112,9 @@ typedef struct {
 #ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
    rr_audio_tone_detector_t dsp;
 #else
-   rrpb_lease *lease;
-   void *instance;
-   unsigned rate;
+   rrpb_lease *leases[3];
+   void *instances[3];
+   unsigned rate; /* Current clock; all three engines staged off PCM. */
    bool valid, detected;
 #endif
    gint64 last_us, sample_end_us;
@@ -141,51 +141,72 @@ static bool tone_registry_ready(void) {
                     "Rejected %u incompatible native tone module files",rejected);
    return true;
 }
+static unsigned tone_rate_index(unsigned rate) {
+   return rate==16000 ? 0u : rate==44100 ? 1u :
+          rate==48000 ? 2u : 3u;
+}
+static const rr_block_plugin_api_v1_t *tone_api_at(
+      const tone_runtime_t *t,unsigned index) {
+   return t && index<3 ? rrpb_lease_runtime(t->leases[index]) : NULL;
+}
 static void tone_dispose(tone_runtime_t *t) {
    if(!t)return;
-   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(t->lease);
-   if(api && t->instance)api->destroy(t->instance);
-   rrpb_lease_release(t->lease);
+   for(unsigned i=0;i<3;i++) {
+      const rr_block_plugin_api_v1_t *api=tone_api_at(t,i);
+      if(api && t->instances[i])api->destroy(t->instances[i]);
+      rrpb_lease_release(t->leases[i]);
+   }
    g_free(t);
 }
-static bool tone_prepare_instance(tone_runtime_t *t,unsigned rate) {
+/* The graph owner stages all supported detector clocks up front. Ingress
+ * never scans directories, constructs DSP state or allocates a module. */
+static bool tone_stage_instances(tone_runtime_t *t) {
    if(!t || !tone_registry_ready())return false;
-   rrpb_lease *lease=rrpb_registry_acquire(tone_registry,tone_type);
-   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(lease);
-   rr_block_plugin_instance_v1_t cfg={t->config.id,rate,1};
-   void *instance=api && api->create ? api->create(tone_type,&cfg) : NULL;
-   if(instance && api->set_number &&
-      api->set_number(instance,"frequency_hz",t->config.frequency_hz) &&
-      api->set_number(instance,"tolerance_hz",t->config.tolerance_hz) &&
-      api->set_number(instance,"minimum_dbfs",t->config.threshold_dbfs) &&
-      api->set_number(instance,"minimum_purity",t->config.purity)) {
-      const rr_block_plugin_api_v1_t *previous=rrpb_lease_runtime(t->lease);
-      if(previous && t->instance)previous->destroy(t->instance);
-      rrpb_lease_release(t->lease);
-      t->lease=lease;
-      t->instance=instance;
-      t->rate=rate;
-      t->valid=t->detected=false;
-      return true;
+   const unsigned rates[]={16000,44100,48000};
+   for(unsigned i=0;i<3;i++) {
+      rrpb_lease *lease=rrpb_registry_acquire(tone_registry,tone_type);
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(lease);
+      rr_block_plugin_instance_v1_t cfg={t->config.id,rates[i],1};
+      void *inst=api && api->create ? api->create(tone_type,&cfg) : NULL;
+      if(!inst || !api->set_number ||
+         !api->set_number(inst,"frequency_hz",t->config.frequency_hz) ||
+         !api->set_number(inst,"tolerance_hz",t->config.tolerance_hz) ||
+         !api->set_number(inst,"minimum_dbfs",t->config.threshold_dbfs) ||
+         !api->set_number(inst,"minimum_purity",t->config.purity)) {
+         if(api && inst)api->destroy(inst);
+         rrpb_lease_release(lease);
+         return false;
+      }
+      t->leases[i]=lease;
+      t->instances[i]=inst;
    }
-   if(api && instance)api->destroy(instance);
-   rrpb_lease_release(lease);
-   return false;
+   t->rate=16000;
+   return true;
+}
+static bool tone_prepare_instance(tone_runtime_t *t,unsigned rate) {
+   unsigned i=tone_rate_index(rate);
+   if(!t || i>=3 || !t->instances[i])return false;
+   t->rate=rate;
+   t->valid=t->detected=false;
+   return true;
 }
 static void tone_processor_reset(tone_runtime_t *t) {
-   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(t->lease);
-   if(api && t->instance && api->set_number)
-      (void)api->set_number(t->instance,"reset",1.);
+   unsigned i=tone_rate_index(t->rate);
+   const rr_block_plugin_api_v1_t *api=tone_api_at(t,i);
+   if(i<3 && api && t->instances[i] && api->set_number)
+      (void)api->set_number(t->instances[i],"reset",1.);
    t->valid=t->detected=false;
 }
 static bool tone_processor_feed(tone_runtime_t *t,const float *pcm,size_t count) {
-   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(t->lease);
+   unsigned i=tone_rate_index(t->rate);
+   const rr_block_plugin_api_v1_t *api=tone_api_at(t,i);
    float passthrough[320];
    double valid=0.,detected=0.;
-   if(!api || !t->instance || !api->process || !api->get_number ||
-      !api->process(t->instance,pcm,passthrough,count,0.f) ||
-      !api->get_number(t->instance,"valid",&valid) ||
-      !api->get_number(t->instance,"detected",&detected)) {
+   if(i>=3 || !api || !t->instances[i] || !api->process ||
+      !api->get_number ||
+      !api->process(t->instances[i],pcm,passthrough,count,0.f) ||
+      !api->get_number(t->instances[i],"valid",&valid) ||
+      !api->get_number(t->instances[i],"detected",&detected)) {
       t->valid=t->detected=false;
       return false;
    }
@@ -236,7 +257,12 @@ static bool tone_stage(const rr_audio_route_document_t *doc, tone_runtime_t **ne
    for (unsigned i = 0; i < doc->tone_count; i++) {
       next[i] = g_new0(tone_runtime_t, 1);
       next[i]->config = doc->tones[i];
-      if (!tone_prepare_instance(next[i],16000)) {
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+      const bool staged=tone_stage_instances(next[i]);
+#else
+      const bool staged=tone_prepare_instance(next[i],16000);
+#endif
+      if (!staged) {
          for (unsigned j = 0; j <= i; j++) {
             tone_dispose(next[j]);
          }
