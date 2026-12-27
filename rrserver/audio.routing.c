@@ -451,7 +451,7 @@ bool rrserver_audio_routing_key_edges(const char *uuid, gint64 now_us,
          g_mutex_lock(&tone_lock);
          for (unsigned j = 0; j < RR_AUDIO_ROUTE_MAX_TONES; ++j) {
             const tone_runtime_t *t = tones[j];
-            if (t && !strcmp(t->config.id, r->key_source + 5) && t->dsp.valid &&
+            if (t && !strcmp(t->config.id, r->key_source + 5) && tone_processor_valid(t) &&
                 t->last_us > 0 && now_us >= t->last_us && now_us - t->last_us <= 100000) {
                rr_cw_edge_history_read(&t->edges, key_graph_generation, t->last_us, cursor, batch);
                break;
