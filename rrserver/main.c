@@ -1342,6 +1342,7 @@ int main(int argc, char **argv) {
    }
    /* Native block replacements are watched from this running reactor\n    * context, never a transient admin/PCM worker thread. */
    rrserver_audio_routing_native_modules_start();
+   rrserver_media_native_generators_start();
    /* Application timers are transport independent. */
    guint app_timers[] = {
       g_timeout_add(1000, rr_timer_clock_cb, NULL),
