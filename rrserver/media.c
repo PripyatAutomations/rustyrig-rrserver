@@ -896,6 +896,96 @@ static gboolean graph_audio_clock_degraded;
 static guint graph_audio_max_gap_ms;
 static guint64 graph_audio_work_total_us, graph_audio_slow_work;
 static guint graph_audio_max_work_us;
+/* The capture graph owns stable IDs, clocks, routing and PTT policy.
+ * Only oscillator/noise state lives in the dynamically replaceable module. */
+#ifndef RRPB_MODULE_DIR
+#error "Server graph generators require a packaged patchbay module directory"
+#endif
+static rrpb_registry *graph_generator_registry;
+static rrpb_watch *graph_generator_watch;
+static guint graph_generator_reload_source;
+static gboolean graph_generator_reload_tick(gpointer unused);
+static const char *graph_generator_type(const char *name) {
+   static const char *const names[]={
+      "sine","two-tone","sweep","white","pink","silence"
+   };
+   static const char *const types[]={
+      "rr-core:generator/sine","rr-core:generator/two-tone",
+      "rr-core:generator/sweep","rr-core:generator/white",
+      "rr-core:generator/pink","rr-core:generator/silence"
+   };
+   if(!name || !g_str_has_prefix(name,"testgen:"))return NULL;
+   for(unsigned i=0;i<G_N_ELEMENTS(names);i++) {
+      const char *id=name+8;
+      size_t len=strlen(names[i]);
+      if(strncmp(id,names[i],len) || id[len]!=':')continue;
+      id+=len+1;
+      if(!*id || *id=='0')return NULL;
+      for(const char *p=id;*p;p++)
+         if(*p<'0' || *p>'9')return NULL;
+      return types[i];
+   }
+   return NULL;
+}
+static uint32_t graph_generator_seed(const char *id) {
+   uint32_t hash=UINT32_C(2166136261);
+   for(const unsigned char *p=(const unsigned char *)id;*p;p++)
+      hash=(hash^*p)*UINT32_C(16777619);
+   return hash;
+}
+static bool graph_generator_registry_ready(void) {
+   if(!graph_generator_registry)
+      graph_generator_registry=rrpb_registry_new(NULL);
+   if(!graph_generator_registry)return false;
+   unsigned rejected=0;
+   (void)rrpb_registry_scan(graph_generator_registry,RRPB_MODULE_DIR,&rejected);
+   if(rejected)Log(LOG_WARN,"audio.plugins",
+      "Rejected %u incompatible server generator modules",rejected);
+   return true;
+}
+static bool graph_generator_attach(rr_graph_capture_t *card) {
+   if(!card || !card->generator.type_id || !graph_generator_registry_ready())
+      return false;
+   rrpb_lease *lease=rrpb_registry_acquire(graph_generator_registry,
+                                            card->generator.type_id);
+   const rrpb_generator_api_v1 *api=rrpb_lease_generator(lease);
+   void *instance=api && api->create ?
+      api->create(card->generator.type_id,card->rate,card->channels,
+                  card->generator.seed):NULL;
+   const double *p=card->generator_params;
+   if(!instance || !api->configure ||
+      !api->configure(instance,p[0],p[1],p[2],p[3],p[4])) {
+      if(api && instance)api->destroy(instance);
+      rrpb_lease_release(lease);
+      return false;
+   }
+   card->generator.lease=lease;
+   card->generator.instance=instance;
+   return true;
+}
+static void graph_generator_modules_changed(unsigned loaded,unsigned rejected,
+                                            void *user) {
+   (void)user;
+   if(rejected)Log(LOG_WARN,"audio.plugins",
+      "Rejected %u installed server generator modules",rejected);
+   if(loaded && !graph_generator_reload_source)
+      graph_generator_reload_source=g_timeout_add_seconds(
+         1,graph_generator_reload_tick,NULL);
+}
+/* Called from the running server reactor context, never a PCM worker or
+ * administrative graph-save callback with a dormant main context. */
+void rrserver_media_native_generators_start(void) {
+   if(!graph_generator_registry_ready() || graph_generator_watch)return;
+   GError *error=NULL;
+   graph_generator_watch=rrpb_watch_new(
+       graph_generator_registry,RRPB_MODULE_DIR,
+       graph_generator_modules_changed,NULL,&error);
+   if(error) {
+      Log(LOG_WARN,"audio.plugins",
+          "Server generator module watcher unavailable: %s",error->message);
+      g_error_free(error);
+   }
+}
 void rrserver_media_host_audio_poll(void);
 static rr_server_audio_host_t *server_audio_host_get_locked(rr_server_rig_t *);
 static void server_audio_sync_rx_gains(rr_server_audio_host_t *);
