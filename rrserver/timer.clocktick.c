@@ -135,15 +135,17 @@ static void rr_cluster_health_minute(void) {
        current_us - last_report_us < 15 * 60 * G_USEC_PER_SEC)
       return;
    last_report_us = current_us;
+   const int level = unhealthy ? LOG_WARN : LOG_INFO;
+   const char *state = unhealthy ? "UNHEALTHY" : recovered ? "RECOVERED" : "HEALTHY";
    if (catalog_available) {
-      Log(LOG_INFO, "cluster.health",
-          "Cluster health (60s sample, 15m healthy reporting): authenticated_clients=%u "
+      Log(level, "cluster.health",
+          "Cluster health [%s] (60s sample, 15m healthy reporting): authenticated_clients=%u "
           "mesh_neighbors=%u online=%u offline=%u degraded=%u "
           "rtt_max_ms=%lld link_flaps=%u link_auth_errors=%u; "
           "catalog_entries=%llu pending_snapshots=%llu pending_acks=%llu "
           "ack_timeouts_last_%llus=%llu. "
           "Inspect Resource Explorer > Performance/Links for per-peer detail.",
-          sessions, neighbors.known, neighbors.online,
+          state, sessions, neighbors.known, neighbors.online,
           neighbors.known - neighbors.online, neighbors.degraded,
           neighbors.max_rtt_ms, neighbors.flaps, neighbors.auth_errors,
           (unsigned long long)catalog.catalog_entries,
@@ -152,12 +154,12 @@ static void rr_cluster_health_minute(void) {
           (unsigned long long)catalog.sample_seconds,
           (unsigned long long)catalog.ack_timeouts);
    } else {
-      Log(LOG_INFO, "cluster.health",
-          "Cluster health (60s sample, 15m healthy reporting): authenticated_clients=%u "
+      Log(level, "cluster.health",
+          "Cluster health [%s] (60s sample, 15m healthy reporting): authenticated_clients=%u "
           "mesh_neighbors=%u online=%u offline=%u degraded=%u "
           "rtt_max_ms=%lld link_flaps=%u link_auth_errors=%u; "
           "catalog counters not sampled yet.",
-          sessions, neighbors.known, neighbors.online,
+          state, sessions, neighbors.known, neighbors.online,
           neighbors.known - neighbors.online, neighbors.degraded,
           neighbors.max_rtt_ms, neighbors.flaps, neighbors.auth_errors);
    }
