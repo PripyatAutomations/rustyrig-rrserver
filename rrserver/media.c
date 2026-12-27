@@ -64,7 +64,9 @@ static void server_pcm_account_named(const char *name, const char *suffix, bool 
 #include <rrserver/globalstate.h>
 extern struct GlobalState rig;
 #include <rrserver/cfg.rig.h>
-#include <librustyrig/audio.test-generators.h>
+#include <rrpb/loader.h>
+#include <rrpb/handoff.h>
+#include <rrpb/watch.h>
 #include <rrserver/ptt.h>
 
 extern time_t now;
@@ -874,7 +876,8 @@ typedef struct {
    rr_audio_host_endpoint_t *native;
    bool observed_ready, first_pcm_logged;
    bool software_generator;
-   rr_testgen_t generator;
+   rrpb_live_generator generator; /* Pinned module execution, never builtin DSP. */
+   double generator_params[5];
    gint64 stats_at_us;
    guint64 pcm_buffers, nonzero_buffers, admitted_frames, rejected_frames;
 } rr_graph_capture_t;
@@ -1199,9 +1202,15 @@ static gboolean graph_audio_tick(gpointer unused) {
       }
       int16_t pcm[960 * 2];
       const unsigned frames = card->rate / 50u;
-      if (frames && frames <= 960 &&
-          rr_testgen_render(&card->generator, pcm, frames))
-         graph_capture_pcm(pcm, frames, card);
+      const rrpb_generator_api_v1 *api=rrpb_lease_generator(card->generator.lease);
+      if(frames && frames<=960 && card->channels<=2) {
+         /* Keep the saved graph producer alive but silent when its module
+          * is absent. Never execute a hidden builtin generator. */
+         if(!api || !card->generator.instance ||
+            !api->render(card->generator.instance,pcm,frames))
+            memset(pcm,0,frames*card->channels*sizeof(*pcm));
+         graph_capture_pcm(pcm,frames,card);
+      }
    }
    g_mutex_unlock(&graph_capture_lock);
    /* Includes time waiting for graph/host locks. No catch-up burst
@@ -1268,6 +1277,11 @@ static void graph_capture_retire(GPtrArray *old) {
       }
       g_mutex_unlock(&server_audio_lock);
       g_ptr_array_unref(card->lanes);
+      if(card->generator.instance) {
+         const rrpb_generator_api_v1 *api=rrpb_lease_generator(card->generator.lease);
+         if(api)api->destroy(card->generator.instance);
+      }
+      rrpb_lease_release(card->generator.lease);
       g_free(card);
    }
    /* One wired mic lane should be full-level, not half-level. Reset the
@@ -1319,19 +1333,23 @@ static bool graph_capture_start(void) {
       rr_audio_graph_pcm_device_key(card->name, card->pcm_key);
       card->rate = node->sample_rate_hz;
       card->channels = node->channels;
-      rr_testgen_kind_t generator_kind;
-      card->software_generator = rr_testgen_source_parse(card->name, &generator_kind);
-      const double *p = node->generator_params;
-      if (card->software_generator &&
-          (!rr_testgen_init(&card->generator, generator_kind,
-                            card->rate, card->channels) ||
-           (node->generator_configured &&
-            !rr_testgen_configure(&card->generator, p[0], p[1], p[2], p[3], p[4])))) {
-         Log(LOG_WARN, "audio.testgen", "Invalid generator format for %s",
-             card->name);
-         g_free(card);
-         ok = false;
-         break;
+      const char *generator_type=graph_generator_type(card->name);
+      card->software_generator=generator_type!=NULL;
+      if(card->software_generator) {
+         const double defaults[]={.10,
+            !strcmp(generator_type,"rr-core:generator/two-tone")?700.:1000.,
+            1900.,3000.,5.};
+         memcpy(card->generator_params,
+                node->generator_configured ? node->generator_params : defaults,
+                sizeof(card->generator_params));
+         card->generator.type_id=generator_type;
+         card->generator.rate=card->rate;
+         card->generator.channels=card->channels;
+         card->generator.seed=graph_generator_seed(card->name);
+         if(!graph_generator_attach(card))
+            Log(LOG_WARN,"audio.testgen",
+                "Graph generator %s has no compatible native module; output MISSING/silent",
+                card->name);
       }
       card->lanes = g_ptr_array_new_with_free_func(g_free);
       for (unsigned e = 0; e < doc->capture_edge_count; e++) {
@@ -1374,9 +1392,9 @@ static bool graph_capture_start(void) {
              "Graph generator %s prepared at %u Hz / %u ch; %u explicit RX cable(s); "
              "level=%.1f%% frequency=%.1f Hz second=%.1f Hz sweep-end=%.1f Hz duration=%.2fs",
              card->name, card->rate, card->channels, count,
-             card->generator.level * 100., card->generator.frequency,
-             card->generator.secondary_frequency, card->generator.sweep_end,
-             card->generator.sweep_seconds);
+             card->generator_params[0]*100.,card->generator_params[1],
+             card->generator_params[2],card->generator_params[3],
+             card->generator_params[4]);
       if (ok && !card->software_generator) {
          const char *device = NULL;
          const bool alsa = !strcmp(rr_audio_device_uri_backend(card->name, &device), "alsa");
