@@ -2915,7 +2915,6 @@ static void admin_access_requests(rrconn_t *client, dict *request) {
        * action executes modules or replaces a running graph callback. */
       if (!client->authenticated || !client->user) {
          ws_send_error(client,"Authentication required for plugin inventory");
-         dict_free(request);
          return;
       }
       const bool rescan=!strcmp(action,"block-plugins-rescan");
@@ -2926,7 +2925,6 @@ static void admin_access_requests(rrconn_t *client, dict *request) {
             rrserver_admin_send(client,"server-block-plugins","error",error);
             dict_free(error);
          }
-         dict_free(request);
          return;
       }
       if(rescan)
@@ -2955,7 +2953,6 @@ static void admin_access_requests(rrconn_t *client, dict *request) {
          dict_free(end);
       }
       if(inventory)g_ptr_array_unref(inventory);
-      dict_free(request);
       return;
    }
    if (!strcmp(action, "pipeline-inventory")) {
