@@ -380,6 +380,9 @@ static void ptt_log_stop(rrconn_t *talker, rr_vfo_t vfo, const char *reason) {
 }
 
 static bool accounting_locked, accounting_stop_pending;
+bool rr_ptt_any_active(void) {
+   return rig.ptt || whos_talking() != NULL;
+}
 bool rr_ptt_accounting_locked(void) {
    return accounting_locked;
 }
