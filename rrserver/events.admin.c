@@ -1,4 +1,5 @@
 #include <librustyrig/audio.graph.h>
+#include <librustyrig/block.plugin.discovery.h>
 //
 // rrserver/events.admin.c: admin event listeners from
 // librrprotocol
@@ -2907,6 +2908,56 @@ static void admin_access_requests(rrconn_t *client, dict *request) {
       dict_free(request);
       return;
    }
+   if (!strcmp(action,"block-plugins-list") ||
+       !strcmp(action,"block-plugins-rescan")) {
+      /* Inventory is scoped to this authenticated server. Only its owner
+       * may trigger a filesystem rescan; listing is read-only. Neither
+       * action executes modules or replaces a running graph callback. */
+      if (!client->authenticated || !client->user) {
+         ws_send_error(client,"Authentication required for plugin inventory");
+         dict_free(request);
+         return;
+      }
+      const bool rescan=!strcmp(action,"block-plugins-rescan");
+      if (rescan && !admin_actor_has_priv(client,"owner|superadmin")) {
+         dict *error=dict_new();
+         if(error) {
+            dict_add(error,"message","Owner privilege required to rescan server plugins");
+            rrserver_admin_send(client,"server-block-plugins","error",error);
+            dict_free(error);
+         }
+         dict_free(request);
+         return;
+      }
+      if(rescan)
+         rr_block_plugin_catalog_rescan();
+      GPtrArray *inventory=rr_block_plugin_catalog_snapshot();
+      rrserver_admin_send(client,"server-block-plugins","begin",NULL);
+      for(guint i=0;inventory && i<inventory->len;i++) {
+         const rr_block_plugin_inventory_item_t *item=g_ptr_array_index(inventory,i);
+         dict *row=dict_new();
+         if(!row)break;
+         char version[64];
+         g_snprintf(version,sizeof(version),"%u.%u.%u",
+                    item->major,item->minor,item->patch);
+         dict_add(row,"name",item->slug);
+         dict_add(row,"version",version);
+         dict_add(row,"state","discovered");
+         /* Do not disclose absolute server filesystem paths. */
+         rrserver_admin_send(client,"server-block-plugins","row",row);
+         dict_free(row);
+      }
+      dict *end=dict_new();
+      if(end) {
+         dict_add_uint(end,"count",inventory?inventory->len:0);
+         dict_add(end,"scan",rescan?"manual":"cached");
+         rrserver_admin_send(client,"server-block-plugins","end",end);
+         dict_free(end);
+      }
+      if(inventory)g_ptr_array_unref(inventory);
+      dict_free(request);
+      return;
+   }
    if (!strcmp(action, "pipeline-inventory")) {
       /* The read-only worker list is visible to every authenticated client.
        * Starting, stopping or reconfiguring any pipeline remains privileged. */
@@ -5411,7 +5462,8 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
     * The dispatcher owns the request and frees it exactly once. */
    if (!strncmp(action, "access-request-", 15) ||
        g_str_has_prefix(action,"audio-routing-lock-") || !strcmp(action, "routing-get") || !strcmp(action, "routing-put") || !strcmp(action, "audio-routing-get") ||
-       !strcmp(action, "audio-routing-put") || !strcmp(action, "audio-routing-property-get") || !strcmp(action, "audio-routing-property-put") || !strcmp(action, "audio-routing-property-list") || !strcmp(action, "pipeline-inventory") ||
+       !strcmp(action, "audio-routing-put") || !strcmp(action, "audio-routing-property-get") || !strcmp(action, "audio-routing-property-put") || !strcmp(action, "audio-routing-property-list") || !strcmp(action, "pipeline-inventory") || !strcmp(action,"block-plugins-list") ||
+       !strcmp(action,"block-plugins-rescan") ||
        !strcmp(action, "rig-backend-stage") || !strcmp(action, "rig-backend-probe")) {
       admin_access_requests(client, request);
       dict_free(request);
