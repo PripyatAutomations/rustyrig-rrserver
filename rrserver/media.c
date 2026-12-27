@@ -1513,22 +1513,19 @@ typedef struct {
    rr_graph_capture_t **cards;
    size_t count;
 } graph_generator_handoff_ctx;
+/* The owning reactor holds graph_capture_lock from inventory snapshot
+ * through handoff completion, including the preflight that inspects leases.
+ * No concurrent graph refresh can free a card before preflight starts.
+ * The PCM worker is already quiescent on this lock. */
 static bool graph_generator_suspend(void *user) {
-   if(rr_ptt_any_active() || g_atomic_int_get(&server_audio_stopping))
-      return false;
-   g_mutex_lock(&graph_capture_lock);
-   if(rr_ptt_any_active() || g_atomic_int_get(&server_audio_stopping)) {
-      g_mutex_unlock(&graph_capture_lock);
-      return false;
-   }
    (void)user;
-   return true;
+   return !rr_ptt_any_active() &&
+          !g_atomic_int_get(&server_audio_stopping);
 }
 static void graph_generator_resume(void *user) {
    graph_generator_handoff_ctx *ctx=user;
    for(size_t i=0;i<ctx->count;i++)
       ctx->cards[i]->generator=ctx->states[i];
-   g_mutex_unlock(&graph_capture_lock);
 }
 /* Watch callback posts this onto the reactor context; no scanner, loader,
  * allocation or state migration ever runs on the 20 ms PCM worker. */
@@ -1551,7 +1548,8 @@ static gboolean graph_generator_reload_tick(gpointer unused) {
       ctx.cards[ctx.count]=c;
       ctx.states[ctx.count++]=c->generator;
    }
-   g_mutex_unlock(&graph_capture_lock);
+   /* Keep the inventory lock until the handoff has completely committed
+    * or rolled back. Taking a bare pointer snapshot was unsafe here. */
    int swapped=0;
    char *error=NULL;
    if(ctx.count) {
@@ -1571,8 +1569,7 @@ static gboolean graph_generator_reload_tick(gpointer unused) {
    g_free(ctx.states);
    g_free(ctx.cards);
    /* Previously unavailable providers can activate without deleting the
-    * saved graph block or its existing audio wires. */
-   g_mutex_lock(&graph_capture_lock);
+    * saved graph block or its existing audio wires. Inventory remains locked. */
    for(guint i=0;graph_captures && i<graph_captures->len;i++) {
       rr_graph_capture_t *c=g_ptr_array_index(graph_captures,i);
       if(c->software_generator && !c->generator.instance &&
