@@ -1526,6 +1526,90 @@ static bool graph_capture_start(void) {
    g_mutex_unlock(&graph_capture_lock);
    return true;
 }
+/* The generator handoff API operates on a contiguous set of live states.
+ * Cards stay host-owned; copy the committed leases back BEFORE releasing the
+ * PCM capture lock, otherwise the next audio tick could use a retired DSO. */
+typedef struct {
+   rrpb_live_generator *states;
+   rr_graph_capture_t **cards;
+   size_t count;
+} graph_generator_handoff_ctx;
+static bool graph_generator_suspend(void *user) {
+   if(rr_ptt_any_active() || g_atomic_int_get(&server_audio_stopping))
+      return false;
+   g_mutex_lock(&graph_capture_lock);
+   if(rr_ptt_any_active() || g_atomic_int_get(&server_audio_stopping)) {
+      g_mutex_unlock(&graph_capture_lock);
+      return false;
+   }
+   (void)user;
+   return true;
+}
+static void graph_generator_resume(void *user) {
+   graph_generator_handoff_ctx *ctx=user;
+   for(size_t i=0;i<ctx->count;i++)
+      ctx->cards[i]->generator=ctx->states[i];
+   g_mutex_unlock(&graph_capture_lock);
+}
+/* Watch callback posts this onto the reactor context; no scanner, loader,
+ * allocation or state migration ever runs on the 20 ms PCM worker. */
+static gboolean graph_generator_reload_tick(gpointer unused) {
+   (void)unused;
+   if(rr_ptt_any_active() || g_atomic_int_get(&server_audio_stopping))
+      return G_SOURCE_CONTINUE;
+   size_t count=0,missing=0;
+   g_mutex_lock(&graph_capture_lock);
+   for(guint i=0;graph_captures && i<graph_captures->len;i++) {
+      const rr_graph_capture_t *c=g_ptr_array_index(graph_captures,i);
+      if(c->software_generator && c->generator.instance)count++;
+   }
+   graph_generator_handoff_ctx ctx={0};
+   ctx.states=g_new0(rrpb_live_generator,count ? count:1);
+   ctx.cards=g_new0(rr_graph_capture_t *,count ? count:1);
+   for(guint i=0;graph_captures && i<graph_captures->len;i++) {
+      rr_graph_capture_t *c=g_ptr_array_index(graph_captures,i);
+      if(!c->software_generator || !c->generator.instance)continue;
+      ctx.cards[ctx.count]=c;
+      ctx.states[ctx.count++]=c->generator;
+   }
+   g_mutex_unlock(&graph_capture_lock);
+   int swapped=0;
+   char *error=NULL;
+   if(ctx.count) {
+      rrpb_graph_barrier barrier={
+         .suspend=graph_generator_suspend,
+         .resume=graph_generator_resume,.user=&ctx
+      };
+      swapped=rrpb_generator_handoff(graph_generator_registry,
+                                     ctx.states,ctx.count,&barrier,&error);
+   }
+   if(swapped<0) {
+      Log(LOG_WARN,"audio.plugins",
+          "Server generator hot replacement rolled back: %s",
+          error ? error : "unknown error");
+   }
+   g_free(error);
+   g_free(ctx.states);
+   g_free(ctx.cards);
+   /* Previously unavailable providers can activate without deleting the
+    * saved graph block or its existing audio wires. */
+   g_mutex_lock(&graph_capture_lock);
+   for(guint i=0;graph_captures && i<graph_captures->len;i++) {
+      rr_graph_capture_t *c=g_ptr_array_index(graph_captures,i);
+      if(c->software_generator && !c->generator.instance &&
+         graph_generator_attach(c))
+         missing++;
+   }
+   g_mutex_unlock(&graph_capture_lock);
+   if(swapped>0 || missing)
+      Log(LOG_INFO,"audio.plugins",
+          "Server generator modules refreshed: %d upgraded, %zu missing activated",
+          swapped,missing);
+   if(graph_generator_registry)
+      (void)rrpb_registry_collect(graph_generator_registry);
+   graph_generator_reload_source=0;
+   return G_SOURCE_REMOVE;
+}
 static void graph_capture_poll_locked(void) {
    /* Called exclusively by the 20 ms capture executor. */
    for (guint i = 0; graph_captures && i < graph_captures->len; i++) {
