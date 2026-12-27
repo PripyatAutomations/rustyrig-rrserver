@@ -21,6 +21,8 @@ bool rrserver_audio_routing_port_at(unsigned index, rrserver_audio_port_descript
 const char *rrserver_audio_routing_default(void);
 bool rrserver_audio_routing_parse(const char *text, rrserver_audio_route_t *out, char *error, size_t error_size);
 bool rrserver_audio_routing_apply(const char *text);
+/* Register native module watch on the reactor thread, not admin callbacks. */
+void rrserver_audio_routing_native_modules_start(void);
 /* Admin/core-thread snapshot of prepared IC backend hosts belonging to
  * the active graph epoch. Each host has an independent instance-qualified
  * path. The inventory does NOT imply process launch, PCM availability or
