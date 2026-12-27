@@ -82,6 +82,7 @@ void rrserver_script_shutdown(void);
 #include <rrserver/acl.h>
 #include <rrserver/media.direct.h>
 #include <rrserver/media.h>
+#include "audio.routing.h"
 #include <rrserver/sdr.local.h>
 #include <rrserver/relay.h>
 /* Factory reset needs the installer-selected run mode before main starts. */
@@ -1339,6 +1340,8 @@ int main(int argc, char **argv) {
           "One or more server audio paths could not start; native capture/playback "
           "and fwdsp failures are reported separately under routing/audio.device");
    }
+   /* Native block replacements are watched from this running reactor\n    * context, never a transient admin/PCM worker thread. */
+   rrserver_audio_routing_native_modules_start();
    /* Application timers are transport independent. */
    guint app_timers[] = {
       g_timeout_add(1000, rr_timer_clock_cb, NULL),
