@@ -25,6 +25,7 @@
 #include <rrserver/rig.registry.h>
 #include <rrserver/rig.properties.h>
 #include <rrserver/globalstate.h>
+#include <rrserver/ptt.h>
 extern struct GlobalState rig;
 #endif
 #ifdef USE_SQLITE
@@ -339,7 +340,7 @@ static void tone_commit(tone_runtime_t **next) {
    /* Preflight every unchanged node before publishing any new generation.
     * A single incompatible DSP snapshot rejects the whole hot upgrade,
     * while normal graph edits may still apply without replacing old code. */
-   bool upgrade_ok=!rig.ptt;
+   bool upgrade_ok=!rr_ptt_any_active();
    bool imported[RR_AUDIO_ROUTE_MAX_TONES]={0};
    if(upgrade_ok) {
       for(unsigned i=0;i<RR_AUDIO_ROUTE_MAX_TONES && next[i];i++) {
@@ -421,10 +422,10 @@ static void tone_commit(tone_runtime_t **next) {
  * detector is asserted. Keep retrying until both become inactive. */
 static gboolean tone_reload_tick(gpointer unused) {
    (void)unused;
-   if(rig.ptt)return G_SOURCE_CONTINUE;
+   if(rr_ptt_any_active())return G_SOURCE_CONTINUE;
    rrserver_media_audio_route_epoch_begin();
    g_mutex_lock(&route_lock);
-   bool keying=rig.ptt;
+   bool keying=rr_ptt_any_active();
    g_mutex_lock(&tone_lock);
    for(unsigned i=0;i<RR_AUDIO_ROUTE_MAX_TONES && !keying;i++)
       keying=tones[i] && tone_processor_valid(tones[i]) &&
