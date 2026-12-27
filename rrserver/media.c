@@ -905,28 +905,6 @@ static rrpb_registry *graph_generator_registry;
 static rrpb_watch *graph_generator_watch;
 static guint graph_generator_reload_source;
 static gboolean graph_generator_reload_tick(gpointer unused);
-static const char *graph_generator_type(const char *name) {
-   static const char *const names[]={
-      "sine","two-tone","sweep","white","pink","silence"
-   };
-   static const char *const types[]={
-      "rr-core:generator/sine","rr-core:generator/two-tone",
-      "rr-core:generator/sweep","rr-core:generator/white",
-      "rr-core:generator/pink","rr-core:generator/silence"
-   };
-   if(!name || !g_str_has_prefix(name,"testgen:"))return NULL;
-   for(unsigned i=0;i<G_N_ELEMENTS(names);i++) {
-      const char *id=name+8;
-      size_t len=strlen(names[i]);
-      if(strncmp(id,names[i],len) || id[len]!=':')continue;
-      id+=len+1;
-      if(!*id || *id=='0')return NULL;
-      for(const char *p=id;*p;p++)
-         if(*p<'0' || *p>'9')return NULL;
-      return types[i];
-   }
-   return NULL;
-}
 static uint32_t graph_generator_seed(const char *id) {
    uint32_t hash=UINT32_C(2166136261);
    for(const unsigned char *p=(const unsigned char *)id;*p;p++)
@@ -1423,7 +1401,7 @@ static bool graph_capture_start(void) {
       rr_audio_graph_pcm_device_key(card->name, card->pcm_key);
       card->rate = node->sample_rate_hz;
       card->channels = node->channels;
-      const char *generator_type=graph_generator_type(card->name);
+      const char *generator_type=rrpb_generator_type_from_source(card->name);
       card->software_generator=generator_type!=NULL;
       if(card->software_generator) {
          const double defaults[]={.10,
