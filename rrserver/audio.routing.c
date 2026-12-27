@@ -335,6 +335,41 @@ static bool tone_migrate_generation(const tone_runtime_t *old,
 #endif
 static void tone_commit(tone_runtime_t **next) {
    g_mutex_lock(&tone_lock);
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+   /* Preflight every unchanged node before publishing any new generation.
+    * A single incompatible DSP snapshot rejects the whole hot upgrade,
+    * while normal graph edits may still apply without replacing old code. */
+   bool upgrade_ok=!rig.ptt;
+   bool imported[RR_AUDIO_ROUTE_MAX_TONES]={0};
+   if(upgrade_ok) {
+      for(unsigned i=0;i<RR_AUDIO_ROUTE_MAX_TONES && next[i];i++) {
+         for(unsigned j=0;j<RR_AUDIO_ROUTE_MAX_TONES;j++) {
+            if(!tones[j] || !tone_same(&tones[j]->config,&next[i]->config))
+               continue;
+            const bool old_ready=tones[j]->instances[0] &&
+                                 tones[j]->instances[1] &&
+                                 tones[j]->instances[2];
+            const bool new_ready=next[i]->instances[0] &&
+                                 next[i]->instances[1] &&
+                                 next[i]->instances[2];
+            const uint64_t old_gen=old_ready ?
+               rrpb_lease_module(tones[j]->leases[0])->generation : 0;
+            const uint64_t new_gen=new_ready ?
+               rrpb_lease_module(next[i]->leases[0])->generation : 0;
+            if(new_gen>old_gen && old_ready) {
+               if(!tone_migrate_generation(tones[j],next[i])) {
+                  upgrade_ok=false;
+                  Log(LOG_WARN,"audio.plugins",
+                      "Tone generation handoff aborted: state of %s incompatible",
+                      next[i]->config.id);
+               } else imported[i]=true;
+            }
+            break;
+         }
+         if(!upgrade_ok)break;
+      }
+   }
+#endif
    for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES && next[i]; i++) {
       for (unsigned j = 0; j < RR_AUDIO_ROUTE_MAX_TONES; j++) {
          if (tones[j] && tone_same(&tones[j]->config, &next[i]->config)) {
@@ -351,8 +386,8 @@ static void tone_commit(tone_runtime_t **next) {
                rrpb_lease_module(tones[j]->leases[0])->generation : 0;
             const uint64_t new_gen=new_ready ?
                rrpb_lease_module(next[i]->leases[0])->generation : 0;
-            if(new_gen>old_gen &&
-               (!old_ready || tone_migrate_generation(tones[j],next[i]))) {
+            if(upgrade_ok && new_gen>old_gen &&
+               (!old_ready || imported[i])) {
                /* Fresh module is ready. Preserve server KEY/clock status;
                 * the DSP state has been imported by its provider. */
                next[i]->last_us=tones[j]->last_us;
@@ -363,10 +398,6 @@ static void tone_commit(tone_runtime_t **next) {
                next[i]->detected=tones[j]->detected;
                break;
             }
-            if(new_gen>old_gen && old_ready)
-               Log(LOG_WARN,"audio.plugins",
-                   "Tone %s declined incompatible module state migration",
-                   next[i]->config.id);
 #endif
             tone_dispose(next[i]);
             next[i] = tones[j];
