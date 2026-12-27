@@ -11,6 +11,7 @@
 #include <librustyrig/audio.processors.h>
 #else
 #include <rrpb/loader.h>
+#include <rrpb/watch.h>
 #endif
 #include <librustyrig/tci.graph.h>
 #include <librustyrig/message.route.h>
@@ -131,6 +132,16 @@ static uint64_t tone_epoch;
 #error "Server tone execution requires the packaged patchbay module directory"
 #endif
 static rrpb_registry *tone_registry;
+static rrpb_watch *tone_watch;
+static guint tone_reload_source;
+static gboolean tone_reload_tick(gpointer unused);
+static void tone_modules_changed(unsigned added,unsigned rejected,void *user) {
+   (void)user;
+   if(rejected)Log(LOG_WARN,"audio.plugins",
+      "Rejected %u new server tone module generation(s)",rejected);
+   if(added && !tone_reload_source)
+      tone_reload_source=g_timeout_add_seconds(1,tone_reload_tick,NULL);
+}
 static const char *tone_type="rr-core:dsp/tone-detector";
 static bool tone_registry_ready(void) {
    if(!tone_registry)tone_registry=rrpb_registry_new(NULL);
@@ -139,6 +150,16 @@ static bool tone_registry_ready(void) {
    (void)rrpb_registry_scan(tone_registry,RRPB_MODULE_DIR,&rejected);
    if(rejected)Log(LOG_WARN,"audio.plugins",
                     "Rejected %u incompatible native tone module files",rejected);
+   if(!tone_watch) {
+      GError *error=NULL;
+      tone_watch=rrpb_watch_new(tone_registry,RRPB_MODULE_DIR,
+                               tone_modules_changed,NULL,&error);
+      if(error) {
+         Log(LOG_WARN,"audio.plugins",
+             "Server tone module watch unavailable: %s",error->message);
+         g_error_free(error);
+      }
+   }
    return true;
 }
 static unsigned tone_rate_index(unsigned rate) {
@@ -354,6 +375,44 @@ static void tone_commit(tone_runtime_t **next) {
    }
    g_mutex_unlock(&tone_lock);
 }
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+/* Monitor callbacks only enqueue this core-context transaction. Never run
+ * a module loader on the PCM callback, and never swap while PTT or a KEY
+ * detector is asserted. Keep retrying until both become inactive. */
+static gboolean tone_reload_tick(gpointer unused) {
+   (void)unused;
+   if(rig.ptt)return G_SOURCE_CONTINUE;
+   rrserver_media_audio_route_epoch_begin();
+   g_mutex_lock(&route_lock);
+   bool keying=rig.ptt;
+   g_mutex_lock(&tone_lock);
+   for(unsigned i=0;i<RR_AUDIO_ROUTE_MAX_TONES && !keying;i++)
+      keying=tones[i] && tone_processor_valid(tones[i]) &&
+             tone_processor_detected(tones[i]);
+   g_mutex_unlock(&tone_lock);
+   if(keying) {
+      g_mutex_unlock(&route_lock);
+      rrserver_media_audio_route_epoch_end(false);
+      return G_SOURCE_CONTINUE;
+   }
+   tone_runtime_t *prepared[RR_AUDIO_ROUTE_MAX_TONES]={0};
+   bool ready=route_doc && tone_stage(route_doc,prepared);
+   if(ready)tone_commit(prepared);
+   g_mutex_unlock(&route_lock);
+   rrserver_media_audio_route_epoch_end(false);
+   if(!ready) {
+      for(unsigned i=0;i<RR_AUDIO_ROUTE_MAX_TONES;i++)
+         tone_dispose(prepared[i]);
+      Log(LOG_WARN,"audio.plugins",
+          "Server tone module update failed staging; old generation retained");
+   } else if(tone_registry) {
+      /* All PCM and KEY readers have exited the prior module generation. */
+      (void)rrpb_registry_collect(tone_registry);
+   }
+   tone_reload_source=0;
+   return G_SOURCE_REMOVE;
+}
+#endif
 bool rrserver_audio_routing_tone_demand(const char *uuid) {
    if (!uuid || !*uuid) {
       return false;
