@@ -7,7 +7,11 @@
 #include "build_config.h"
 #endif
 #include "audio.routing.h"
+#ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
 #include <librustyrig/audio.processors.h>
+#else
+#include <rrpb/loader.h>
+#endif
 #include <librustyrig/tci.graph.h>
 #include <librustyrig/message.route.h>
 #include <librustyrig/compound.graph.h>
@@ -105,13 +109,119 @@ rr_ag_rate_transition_t *rrserver_audio_routing_active_rate_transition_ref(void)
  * an administrator applies the graph. Unchanged rows retain their state. */
 typedef struct {
    rr_audio_route_tone_t config;
+#ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
    rr_audio_tone_detector_t dsp;
+#else
+   rrpb_lease *lease;
+   void *instance;
+   unsigned rate;
+   bool valid, detected;
+#endif
    gint64 last_us, sample_end_us;
    rr_cw_edge_history_t edges;
 } tone_runtime_t;
 static GMutex tone_lock;
 static tone_runtime_t *tones[RR_AUDIO_ROUTE_MAX_TONES];
 static uint64_t tone_epoch;
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+/* All module execution is headless. The tone lock pins each leased
+ * generation throughout processing, status reads and graph publication.
+ * KEY history and TX authority deliberately remain in rrserver. */
+#ifndef RRPB_MODULE_DIR
+#error "Server tone execution requires the packaged patchbay module directory"
+#endif
+static rrpb_registry *tone_registry;
+static const char *tone_type="rr-core:dsp/tone-detector";
+static bool tone_registry_ready(void) {
+   if(!tone_registry)tone_registry=rrpb_registry_new(NULL);
+   if(!tone_registry)return false;
+   unsigned rejected=0;
+   (void)rrpb_registry_scan(tone_registry,RRPB_MODULE_DIR,&rejected);
+   if(rejected)Log(LOG_WARN,"audio.plugins",
+                    "Rejected %u incompatible native tone module files",rejected);
+   return true;
+}
+static void tone_dispose(tone_runtime_t *t) {
+   if(!t)return;
+   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(t->lease);
+   if(api && t->instance)api->destroy(t->instance);
+   rrpb_lease_release(t->lease);
+   g_free(t);
+}
+static bool tone_prepare_instance(tone_runtime_t *t,unsigned rate) {
+   if(!t || !tone_registry_ready())return false;
+   rrpb_lease *lease=rrpb_registry_acquire(tone_registry,tone_type);
+   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(lease);
+   rr_block_plugin_instance_v1_t cfg={t->config.id,rate,1};
+   void *instance=api && api->create ? api->create(tone_type,&cfg) : NULL;
+   if(instance && api->set_number &&
+      api->set_number(instance,"frequency_hz",t->config.frequency_hz) &&
+      api->set_number(instance,"tolerance_hz",t->config.tolerance_hz) &&
+      api->set_number(instance,"minimum_dbfs",t->config.threshold_dbfs) &&
+      api->set_number(instance,"minimum_purity",t->config.purity)) {
+      const rr_block_plugin_api_v1_t *previous=rrpb_lease_runtime(t->lease);
+      if(previous && t->instance)previous->destroy(t->instance);
+      rrpb_lease_release(t->lease);
+      t->lease=lease;
+      t->instance=instance;
+      t->rate=rate;
+      t->valid=t->detected=false;
+      return true;
+   }
+   if(api && instance)api->destroy(instance);
+   rrpb_lease_release(lease);
+   return false;
+}
+static void tone_processor_reset(tone_runtime_t *t) {
+   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(t->lease);
+   if(api && t->instance && api->set_number)
+      (void)api->set_number(t->instance,"reset",1.);
+   t->valid=t->detected=false;
+}
+static bool tone_processor_feed(tone_runtime_t *t,const float *pcm,size_t count) {
+   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(t->lease);
+   float passthrough[320];
+   double valid=0.,detected=0.;
+   if(!api || !t->instance || !api->process || !api->get_number ||
+      !api->process(t->instance,pcm,passthrough,count,0.f) ||
+      !api->get_number(t->instance,"valid",&valid) ||
+      !api->get_number(t->instance,"detected",&detected)) {
+      t->valid=t->detected=false;
+      return false;
+   }
+   t->valid=valid!=0.;
+   t->detected=t->valid && detected!=0.;
+   return true;
+}
+#else
+static void tone_dispose(tone_runtime_t *t) {g_free(t);}
+static bool tone_prepare_instance(tone_runtime_t *t,unsigned rate) {
+   return rr_audio_tone_detector_set(&t->dsp,rate,t->config.frequency_hz,
+              t->config.tolerance_hz,t->config.threshold_dbfs,t->config.purity);
+}
+static void tone_processor_reset(tone_runtime_t *t) {
+   rr_audio_tone_detector_reset(&t->dsp);
+}
+static bool tone_processor_feed(tone_runtime_t *t,const float *pcm,size_t count) {
+   (void)rr_audio_tone_detector_process(&t->dsp,pcm,count);
+   return true;
+}
+#endif
+static bool tone_processor_valid(const tone_runtime_t *t) {
+#ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
+   return t->dsp.valid;
+#else
+   return t->valid;
+#endif
+}
+static bool tone_processor_detected(const tone_runtime_t *t) {
+#ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
+   return t->dsp.detected;
+#else
+   return t->detected;
+#endif
+}
+
 
 static void tone_edges_reset(tone_runtime_t *t) {
    rr_cw_edge_history_reset(&t->edges, ++tone_epoch);
@@ -126,10 +236,9 @@ static bool tone_stage(const rr_audio_route_document_t *doc, tone_runtime_t **ne
    for (unsigned i = 0; i < doc->tone_count; i++) {
       next[i] = g_new0(tone_runtime_t, 1);
       next[i]->config = doc->tones[i];
-      if (!rr_audio_tone_detector_set(&next[i]->dsp, 16000, doc->tones[i].frequency_hz,
-                                    doc->tones[i].tolerance_hz, doc->tones[i].threshold_dbfs, doc->tones[i].purity)) {
+      if (!tone_prepare_instance(next[i],16000)) {
          for (unsigned j = 0; j <= i; j++) {
-            g_free(next[j]);
+            tone_dispose(next[j]);
          }
          return false;
       }
@@ -141,7 +250,7 @@ static void tone_commit(tone_runtime_t **next) {
    for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES && next[i]; i++) {
       for (unsigned j = 0; j < RR_AUDIO_ROUTE_MAX_TONES; j++) {
          if (tones[j] && tone_same(&tones[j]->config, &next[i]->config)) {
-            g_free(next[i]);
+            tone_dispose(next[i]);
             next[i] = tones[j];
             tones[j] = NULL;
             break;
@@ -149,7 +258,7 @@ static void tone_commit(tone_runtime_t **next) {
       }
    }
    for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES; i++) {
-      g_free(tones[i]);
+      tone_dispose(tones[i]);
       tones[i] = next[i];
       if (tones[i] && !tones[i]->edges.epoch) {
          tone_edges_reset(tones[i]);
@@ -175,7 +284,7 @@ void rrserver_audio_routing_tone_reset(const char *uuid) {
    for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES; i++) {
       tone_runtime_t *t = tones[i];
       if (t && (!uuid || !g_ascii_strcasecmp(t->config.source_rig, uuid))) {
-         rr_audio_tone_detector_reset(&t->dsp);
+         tone_processor_reset(t);
          tone_edges_reset(t);
          t->last_us = 0;
       }
@@ -199,11 +308,14 @@ void rrserver_audio_routing_tone_feed_bus(const char *uuid, rr_audio_tone_bus_t 
       if (!t || t->config.source_bus != bus || g_ascii_strcasecmp(t->config.source_rig, uuid)) {
          continue;
       }
+#ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
       if (t->dsp.rate != rate) {
+#else
+      if (t->rate != rate) {
+#endif
          t->last_us = 0;
          tone_edges_reset(t);
-         if (!rr_audio_tone_detector_set(&t->dsp, rate, t->config.frequency_hz,
-                t->config.tolerance_hz, t->config.threshold_dbfs, t->config.purity)) {
+         if (!tone_prepare_instance(t,rate)) {
             continue;
          }
       }
@@ -213,25 +325,27 @@ void rrserver_audio_routing_tone_feed_bus(const char *uuid, rr_audio_tone_bus_t 
        * missing blocks or a substantial clock discontinuity. */
       if (t->last_us && (now_us < t->last_us || now_us - t->last_us > 100000 ||
           end_us - now_us > 40000 || now_us - end_us > 40000)) {
-         rr_audio_tone_detector_reset(&t->dsp);
+         tone_processor_reset(t);
          tone_edges_reset(t);
          end_us = now_us;
       }
       for (size_t offset = 0; offset < frames;) {
          float mono[320];
          size_t n = MIN(frames - offset, G_N_ELEMENTS(mono));
+#ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
          unsigned to_analysis = t->dsp.filled < t->dsp.window ?
             t->dsp.window - t->dsp.filled : t->dsp.hop - t->dsp.since_analysis;
          n = MIN(n, to_analysis ? to_analysis : 1u);
+#endif
          for (size_t k = 0; k < n; k++) {
             size_t at = (offset + k) * channels;
             mono[k] = channels == 1 ? pcm[at] / 32768.f : ((int32_t)pcm[at] + pcm[at + 1]) / 65536.f;
          }
-         rr_audio_tone_detector_process(&t->dsp, mono, n);
+         (void)tone_processor_feed(t,mono,n);
          offset += n;
-         if (t->dsp.valid) {
+         if (tone_processor_valid(t)) {
             gint64 at_us = end_us - (gint64)(frames - offset) * 1000000 / rate;
-            rr_cw_edge_history_observe(&t->edges, at_us, t->dsp.detected);
+            rr_cw_edge_history_observe(&t->edges, at_us, tone_processor_detected(t));
          }
       }
       t->sample_end_us = end_us;
@@ -256,9 +370,9 @@ size_t rrserver_audio_routing_tone_status_all(gint64 now_us, rrserver_tone_statu
       }
       rrserver_tone_status_t *row = &out[count++];
       g_strlcpy(row->id, t->config.id, sizeof(row->id));
-      row->valid = t->dsp.valid && t->last_us > 0 && now_us >= t->last_us &&
+      row->valid = tone_processor_valid(t) && t->last_us > 0 && now_us >= t->last_us &&
          now_us - t->last_us <= 100000;
-      row->detected = row->valid && t->dsp.detected;
+      row->detected = row->valid && tone_processor_detected(t);
    }
    g_mutex_unlock(&tone_lock);
    return count;
@@ -277,8 +391,8 @@ bool rrserver_audio_routing_tone_status(const char *id, gint64 now_us, bool *val
       const tone_runtime_t *t = tones[i];
       if (t && !strcmp(t->config.id, id)) {
          found = true;
-         *valid = t->dsp.valid && t->last_us > 0 && now_us >= t->last_us && now_us - t->last_us <= 100000;
-         *detected = *valid && t->dsp.detected;
+         *valid = tone_processor_valid(t) && t->last_us > 0 && now_us >= t->last_us && now_us - t->last_us <= 100000;
+         *detected = *valid && tone_processor_detected(t);
          break;
       }
    }
