@@ -12,6 +12,8 @@ extern void rrserver_media_record_ptt(rr_vfo_t vfo, bool ptt, rrconn_t *talker, 
 extern bool rrserver_media_activate_ptt(rr_vfo_t vfo, rrconn_t *talker);
 extern void rrserver_media_recording_tick(void);
 extern bool rrserver_media_audio_init(void);
+/* Install native generator module watcher on the running reactor context. */
+extern void rrserver_media_native_generators_start(void);
 /* Drain native capture on the server core tick; never from host PCM worker. */
 extern void rrserver_media_host_audio_poll(void);
 /* Rebuild physical Pulse/PipeWire workers after a validated device choice.
