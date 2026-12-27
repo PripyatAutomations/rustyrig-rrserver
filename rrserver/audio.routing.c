@@ -151,17 +151,21 @@ static bool tone_registry_ready(void) {
    (void)rrpb_registry_scan(tone_registry,RRPB_MODULE_DIR,&rejected);
    if(rejected)Log(LOG_WARN,"audio.plugins",
                     "Rejected %u incompatible native tone module files",rejected);
-   if(!tone_watch) {
-      GError *error=NULL;
-      tone_watch=rrpb_watch_new(tone_registry,RRPB_MODULE_DIR,
-                               tone_modules_changed,NULL,&error);
-      if(error) {
-         Log(LOG_WARN,"audio.plugins",
-             "Server tone module watch unavailable: %s",error->message);
-         g_error_free(error);
-      }
-   }
    return true;
+}
+/* Only invoke from rrserver's GLib reactor/main thread. Applying a graph
+ * may occur on an admin thread whose thread-default context never runs.
+ * A watcher created there would silently miss all future package writes. */
+void rrserver_audio_routing_native_modules_start(void) {
+   if(!tone_registry_ready() || tone_watch)return;
+   GError *error=NULL;
+   tone_watch=rrpb_watch_new(tone_registry,RRPB_MODULE_DIR,
+                            tone_modules_changed,NULL,&error);
+   if(error) {
+      Log(LOG_WARN,"audio.plugins",
+          "Server native module watch unavailable: %s",error->message);
+      g_error_free(error);
+   }
 }
 static unsigned tone_rate_index(unsigned rate) {
    return rate==16000 ? 0u : rate==44100 ? 1u :
