@@ -263,10 +263,17 @@ static bool tone_stage(const rr_audio_route_document_t *doc, tone_runtime_t **ne
       const bool staged=tone_prepare_instance(next[i],16000);
 #endif
       if (!staged) {
-         for (unsigned j = 0; j <= i; j++) {
+#ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
+         for (unsigned j = 0; j <= i; j++)
             tone_dispose(next[j]);
-         }
          return false;
+#else
+         /* Keep the node and saved KEY wire as MISSING, never substitute
+          * a legacy detector or reject an otherwise valid routing graph. */
+         Log(LOG_WARN,"audio.plugins",
+             "Tone %s has no compatible native detector; KEY remains invalid LOW",
+             next[i]->config.id);
+#endif
       }
    }
    return true;
@@ -275,7 +282,12 @@ static void tone_commit(tone_runtime_t **next) {
    g_mutex_lock(&tone_lock);
    for (unsigned i = 0; i < RR_AUDIO_ROUTE_MAX_TONES && next[i]; i++) {
       for (unsigned j = 0; j < RR_AUDIO_ROUTE_MAX_TONES; j++) {
-         if (tones[j] && tone_same(&tones[j]->config, &next[i]->config)) {
+         if (tones[j] && tone_same(&tones[j]->config, &next[i]->config)
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+             && tones[j]->instances[0] && tones[j]->instances[1] &&
+                tones[j]->instances[2]
+#endif
+           ) {
             tone_dispose(next[i]);
             next[i] = tones[j];
             tones[j] = NULL;
