@@ -50,7 +50,7 @@ void timer_profile_dump_fn(void *arg) {
    rrserver_performance_sample();
 }
 
-/* A single low-noise cluster summary per minute. This reads the same
+/* Sample cluster health every minute; report healthy state every 15 minutes. This reads the same
  * authenticated neighbor and catalog samples as Resource Explorer. It
  * neither walks the network nor emits any new probes or announcements. */
 typedef struct {
@@ -89,6 +89,9 @@ static void rr_cluster_health_neighbor(const char *subject, const char *site,
 
 static void rr_cluster_health_minute(void) {
    static gint64 previous_us;
+   static gint64 last_report_us;
+   static unsigned previous_flaps, previous_auth_errors;
+   static bool was_unhealthy, have_previous_counters;
    const gint64 current_us = g_get_monotonic_time();
    if (!previous_us) {
       previous_us = current_us;
@@ -99,6 +102,7 @@ static void rr_cluster_health_minute(void) {
    }
    previous_us = current_us;
    if (!cfg_get_bool("log.health-summary", true)) {
+      last_report_us = 0;
       return;
    }
 
@@ -112,9 +116,28 @@ static void rr_cluster_health_minute(void) {
    }
    rr_catalog_profile_info_t catalog = {0};
    const bool catalog_available = rr_relay_catalog_profile_summary(&catalog);
+   const unsigned offline = neighbors.known - neighbors.online;
+   /* Cumulative flaps/auth errors are not themselves persistent faults:
+    * notify on an increase, not for the entire daemon lifetime. */
+   const bool new_link_fault = have_previous_counters &&
+      (neighbors.flaps > previous_flaps ||
+       neighbors.auth_errors > previous_auth_errors);
+   previous_flaps = neighbors.flaps;
+   previous_auth_errors = neighbors.auth_errors;
+   have_previous_counters = true;
+   const bool unhealthy = offline || neighbors.degraded || new_link_fault ||
+      (catalog_available && catalog.ack_timeouts);
+   const bool recovered = was_unhealthy && !unhealthy;
+   was_unhealthy = unhealthy;
+   /* Preserve the 60s sampling cadence and fresh Resource Explorer data,
+    * without 60s INFO spam in an otherwise healthy cluster. */
+   if (!unhealthy && !recovered && last_report_us &&
+       current_us - last_report_us < 15 * 60 * G_USEC_PER_SEC)
+      return;
+   last_report_us = current_us;
    if (catalog_available) {
       Log(LOG_INFO, "cluster.health",
-          "Cluster health/60s (local view): authenticated_clients=%u "
+          "Cluster health (60s sample, 15m healthy reporting): authenticated_clients=%u "
           "mesh_neighbors=%u online=%u offline=%u degraded=%u "
           "rtt_max_ms=%lld link_flaps=%u link_auth_errors=%u; "
           "catalog_entries=%llu pending_snapshots=%llu pending_acks=%llu "
@@ -130,7 +153,7 @@ static void rr_cluster_health_minute(void) {
           (unsigned long long)catalog.ack_timeouts);
    } else {
       Log(LOG_INFO, "cluster.health",
-          "Cluster health/60s (local view): authenticated_clients=%u "
+          "Cluster health (60s sample, 15m healthy reporting): authenticated_clients=%u "
           "mesh_neighbors=%u online=%u offline=%u degraded=%u "
           "rtt_max_ms=%lld link_flaps=%u link_auth_errors=%u; "
           "catalog counters not sampled yet.",
