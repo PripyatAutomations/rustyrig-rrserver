@@ -15,6 +15,7 @@
 #include <rrserver/receiver.public.h>
 #include <rrserver/link.h>
 #include <librustyaxe/reactor.glib.h>
+#include <librustyrig/block.plugin.discovery.h>
 #include <rrserver/mesh.native.listener.h>
 #include <rrserver/mesh.enroll.h>
 #include <librrprotocol/crypto.h>
@@ -1048,6 +1049,11 @@ int main(int argc, char **argv) {
    char *logfile = cfg_get_path("log.file");
    logger_set_security_floor(true);
    logger_init((logfile ? logfile : "-"), false);
+   /* Initial scan is inventory-only: no plugin code executes and no
+    * saved graph, PTT output or active audio route is modified. */
+   guint native_plugins=rr_block_plugin_catalog_rescan();
+   Log(LOG_INFO,"block.plugins","Discovered %u native versioned module candidates at startup",
+       native_plugins);
 
    if (logfile) {
       free(logfile);
