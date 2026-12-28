@@ -15,6 +15,12 @@ int main(void) {
    assert(!rrgpio_provider_line("/dev/gpiochip", 0, &line) && errno == EINVAL);
    errno = 0;
    assert(!rrgpio_provider_claim("/dev/ttyUSB0", 0, true, false, false, "test") && errno == EINVAL);
+   errno=0;
+   assert(!rrgpio_provider_claim_bias("/dev/gpiochip0",0,true,false,false,
+                                      RRGPIO_BIAS_PULL_UP,"test") && errno==EINVAL);
+   errno=0;
+   assert(!rrgpio_provider_claim_bias("/dev/gpiochip0",0,false,false,false,
+                                      (rrgpio_bias_t)99,"test") && errno==EINVAL);
    /* A machine without a GPIO controller is a valid test host. */
    for (unsigned i = 0; i < 128 && rrgpio_provider_chip(i, &chip); i++)
       assert(chip.lines > 0 && chip.path[0]);
