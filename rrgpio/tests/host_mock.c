@@ -55,6 +55,9 @@ int main(void) {
    assert(!rrgpio_host_claim_line_bias(c.path,2,false,false,false,
                                        RRGPIO_BIAS_PULL_UP,"test") && errno==ENOTSUP);
    assert(claims==1);
+   errno=0;
+   assert(!rrgpio_host_reconfigure_line(handle,false,false,false,
+                                        RRGPIO_BIAS_PULL_UP) && errno==ENOTSUP);
    assert(rrgpio_host_read_line(handle)==1);
    assert(rrgpio_host_write_line(handle,true));
    assert(rrgpio_host_release_line(handle) && releases==1);
