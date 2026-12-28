@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-#include <rrgpio/provider.h>
+#include "../inc/rrgpio/provider.h"
+#if !defined(RRGPIO_PROVIDER_ABI) || RRGPIO_PROVIDER_ABI != 3u
+#error "GPIO provider must be compiled with the matching source-tree ABI v3 headers"
+#endif
 #include <gpiod.h>
 #include <glob.h>
 #include <errno.h>
