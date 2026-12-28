@@ -8,7 +8,7 @@
 /* Versioned, process-local GPIO provider ABI; not an authenticated wire API.
  * Client and server hosts must authorize and serialize writes separately.
  * All numbers are chip-relative offsets, never physical header pin numbers. */
-#define RRGPIO_PROVIDER_ABI 1u
+#define RRGPIO_PROVIDER_ABI 2u
 #define RRGPIO_PATH_MAX 256u
 #define RRGPIO_NAME_MAX 128u
 typedef struct {
@@ -33,6 +33,9 @@ bool rrgpio_provider_chip(unsigned index, rrgpio_chip_info *out);
 bool rrgpio_provider_line(const char *chip_path, unsigned offset, rrgpio_line_info *out);
 
 /* Process-local lease API. No network commands or script access are implied. */
+rrgpio_line *rrgpio_provider_claim_bias(const char *chip, unsigned offset, bool output,
+                                       bool active_low, bool safe, rrgpio_bias_t bias,
+                                       const char *consumer);
 rrgpio_line *rrgpio_provider_claim(const char *chip, unsigned offset, bool output,
                                    bool active_low, bool safe, const char *consumer);
 #endif
