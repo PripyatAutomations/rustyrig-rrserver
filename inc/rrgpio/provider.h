@@ -8,7 +8,7 @@
 /* Versioned, process-local GPIO provider ABI; not an authenticated wire API.
  * Client and server hosts must authorize and serialize writes separately.
  * All numbers are chip-relative offsets, never physical header pin numbers. */
-#define RRGPIO_PROVIDER_ABI 2u
+#define RRGPIO_PROVIDER_ABI 3u
 #define RRGPIO_PATH_MAX 256u
 #define RRGPIO_NAME_MAX 128u
 typedef struct {
