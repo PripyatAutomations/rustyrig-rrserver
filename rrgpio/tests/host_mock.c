@@ -49,6 +49,10 @@ int main(void) {
    assert(rrgpio_host_line(c.path,2,&li) && li.offset==2);
    rrgpio_line *handle=rrgpio_host_claim_line(c.path,2,true,false,false,"test");
    assert(handle && claims==1);
+   errno=0;
+   assert(!rrgpio_host_claim_line_bias(c.path,2,false,false,false,
+                                       RRGPIO_BIAS_PULL_UP,"test") && errno==ENOTSUP);
+   assert(claims==1);
    assert(rrgpio_host_read_line(handle)==1);
    assert(rrgpio_host_write_line(handle,true));
    assert(rrgpio_host_release_line(handle) && releases==1);
