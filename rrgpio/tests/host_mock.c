@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* No device files needed: exercise the in-process provider ABI boundary. */
-#include <rrgpio/host.h>
+#include "../../inc/rrgpio/host.h"
 #include <assert.h>
 #include <errno.h>
 #include <string.h>
