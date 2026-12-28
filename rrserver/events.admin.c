@@ -5662,6 +5662,28 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
             rrserver_admin_send(client,"server-gpio","changed",NULL);
          }
          dict_free(arg);
+      } else if (!strcmp(action,"gpio-update")) {
+         dict *arg=json2dict(dict_get(request,"talk.data",""));
+         const char *name=arg?dict_get(arg,"name",""):"";
+         const char *label=arg?dict_get(arg,"pin_label",""):"";
+         const char *bias_text=arg?dict_get(arg,"bias","0"):"0";
+         char *end=NULL;
+         errno=0;
+         unsigned long bias_number=strtoul(bias_text,&end,10);
+         bool valid=arg && *name && *label && *bias_text &&
+                    g_ascii_isdigit(*bias_text) && end && !*end && !errno &&
+                    bias_number<=RRGPIO_BIAS_DISABLED &&
+                    !(dict_get_bool(arg,"output",false) && bias_number);
+         if(!valid || !rr_gpio_blocks_update(masterdb,name,label,
+                dict_get_bool(arg,"output",false),
+                dict_get_bool(arg,"active_low",false),
+                dict_get_bool(arg,"safe",false),(rrgpio_bias_t)bias_number))
+            ws_send_error(client,"GPIO pin reconfiguration rejected: %s",strerror(valid?errno:EINVAL));
+         else {
+            Log(LOG_AUDIT,"hardware.gpio","user=%s reconfigured %s",client->chatname,name);
+            rrserver_admin_send(client,"server-gpio","changed",NULL);
+         }
+         dict_free(arg);
       } else if (!strcmp(action,"gpio-pin-label")) {
          dict *arg=json2dict(dict_get(request,"talk.data",""));
          const char *name=arg?dict_get(arg,"name",""):"";
