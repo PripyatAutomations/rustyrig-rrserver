@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #ifndef RUSTYRIG_GPIO_HOST_ABI3_H
 #define RUSTYRIG_GPIO_HOST_ABI3_H
+/* Suppress older installed ABI headers after this source-tree header loads. */
+#ifndef RRGPIO_HOST_H
+#define RRGPIO_HOST_H 1
+#endif
 #include "provider.h"
 #include <stdbool.h>
 /* In-process provider ABI; rrserver owns mapping, persistence and leases.
