@@ -441,6 +441,66 @@ void rr_gpio_blocks_foreach(rr_hardware_t *hardware,rr_gpio_block_visitor_t fn,v
       fn(&info,user);
    }
 }
+/* Settings update is one logical, revision-safe operation on the claimed
+ * line. In particular do not release/reclaim a line or rename its stable ID:
+ * that would drop the physical lease and/or break existing GPIO cables.
+ * libgpiod v2 reconfigure is atomic per line; SQLite is rolled back on any
+ * failure and the prior kernel configuration restored on DB failure. */
+bool rr_gpio_blocks_update(sqlite3 *db,const char *name,const char *label,
+                           bool output,bool active_low,bool safe,rrgpio_bias_t bias) {
+   gpio_block_t *b=find_block(name);
+   if(!db || !b || !online(b) || !label || !*label ||
+      strlen(label)>=sizeof(b->pin_label) || !g_utf8_validate(label,-1,NULL) ||
+      bias>RRGPIO_BIAS_DISABLED || (output && bias)) {
+      errno=EINVAL;return false;
+   }
+   for(const unsigned char *p=(const unsigned char *)label;*p;p++)
+      if(*p<32u || *p==127u) {errno=EINVAL;return false;}
+   /* An existing control wire must never suddenly write to an input. */
+   if(!output && linked_target(name)) {errno=EBUSY;return false;}
+   drain_worker();
+   if(!sql_exec(db,"BEGIN IMMEDIATE")) {errno=EIO;return false;}
+   sqlite3_stmt *st=NULL;
+   bool ok=sqlite3_prepare_v2(db,
+      "UPDATE server_gpio_blocks SET pin_label=?,output=?,active_low=?,safe=?,bias=? "
+      "WHERE name=?",-1,&st,NULL)==SQLITE_OK;
+   if(ok) {
+      sqlite3_bind_text(st,1,label,-1,SQLITE_TRANSIENT);
+      sqlite3_bind_int(st,2,output);
+      sqlite3_bind_int(st,3,active_low);
+      sqlite3_bind_int(st,4,safe);
+      sqlite3_bind_int(st,5,bias);
+      sqlite3_bind_text(st,6,name,-1,SQLITE_TRANSIENT);
+      ok=sqlite3_step(st)==SQLITE_DONE && sqlite3_changes(db)==1;
+   }
+   sqlite3_finalize(st);
+   if(!ok) {
+      (void)sql_exec(db,"ROLLBACK");errno=EIO;return false;
+   }
+   const bool changed=b->output!=output || b->active_low!=active_low ||
+                      b->safe!=safe || b->bias!=bias;
+   const bool old_output=b->output,old_active_low=b->active_low,old_safe=b->safe;
+   const rrgpio_bias_t old_bias=b->bias;
+   if(changed && !rr_gpio_reconfigure_line(b->device,output,active_low,safe,bias)) {
+      const int failure=errno;
+      (void)sql_exec(db,"ROLLBACK");errno=failure;return false;
+   }
+   if(!sql_exec(db,"COMMIT")) {
+      (void)sql_exec(db,"ROLLBACK");
+      if(changed && !rr_gpio_reconfigure_line(b->device,old_output,
+                                  old_active_low,old_safe,old_bias))
+         Log(LOG_CRIT,"hardware.gpio","GPIO %s: cannot restore hardware after SQLite failure",name);
+      errno=EIO;return false;
+   }
+   b->output=output;b->active_low=active_low;b->safe=safe;b->bias=bias;
+   g_strlcpy(b->pin_label,label,sizeof(b->pin_label));
+   g_atomic_int_set(&b->observed,0);
+   g_atomic_int_set(&b->value,-1);
+   g_atomic_int_set(&b->fault,0);
+   Log(LOG_AUDIT,"hardware.gpio","Updated line %s:%u direction=%s bias=%u safe=%u",
+       b->chip,b->offset,output?"out":"in",(unsigned)bias,(unsigned)safe);
+   return true;
+}
 /* Display alias does not alter electrical identity, saved wire endpoints or
  * the exclusive GPIO lease. Require printable, bounded UTF-8. */
 bool rr_gpio_blocks_set_pin_label(sqlite3 *db,const char *name,const char *label) {
