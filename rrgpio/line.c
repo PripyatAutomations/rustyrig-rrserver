@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-#include <rrgpio/line.h>
+#include "../inc/rrgpio/line.h"
 #include <errno.h>
 #include <stdlib.h>
 #ifdef USE_GPIO
