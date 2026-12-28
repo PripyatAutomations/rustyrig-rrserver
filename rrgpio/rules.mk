@@ -10,7 +10,7 @@ extra_clean += $(rrgpio_objects) bin/rustyrig-server-gpiod.so
 $(BUILD_DIR)/rrgpio/%.o: rrgpio/%.c inc/rrgpio/provider.h inc/rrgpio/line.h $(BUILD_HEADERS) $(OBJECT_ORDER_ONLY)
 	@mkdir -p $(dir $@)
 	@echo "[compile] $< => $@"
-	@$(CC) $(MEDIA_CFLAGS) $(RRGPIO_CFLAGS) -DUSE_GPIO -fPIC -c -o $@ $<
+	@$(CC) -I$(CURDIR)/inc $(MEDIA_CFLAGS) $(RRGPIO_CFLAGS) -DUSE_GPIO -fPIC -c -o $@ $<
 bin/rustyrig-server-gpiod.so: $(rrgpio_objects)
 	@mkdir -p bin
 	@echo "[link] $@"
