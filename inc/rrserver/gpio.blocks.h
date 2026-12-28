@@ -28,6 +28,9 @@ bool rr_gpio_blocks_add(sqlite3 *database, rr_hardware_t *hardware,
                         const char *name, const char *chip, const char *device_class, unsigned offset,
                         bool output, bool active_low, bool safe);
 bool rr_gpio_blocks_remove(sqlite3 *database, rr_hardware_t *hardware, const char *name);
+bool rr_gpio_blocks_update(sqlite3 *database,const char *name,
+                           const char *pin_label,bool output,bool active_low,
+                           bool safe,rrgpio_bias_t bias);
 bool rr_gpio_blocks_set_pin_label(sqlite3 *database,const char *name,const char *label);
 bool rr_gpio_blocks_move(sqlite3 *database,const char *name,double x,double y);
 void rr_gpio_blocks_foreach(rr_hardware_t *hardware, rr_gpio_block_visitor_t visitor, void *user);
