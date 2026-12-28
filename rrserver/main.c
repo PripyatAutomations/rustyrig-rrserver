@@ -5,6 +5,8 @@
 //
 // SPDX-License-Identifier: GPL-2.0-only
 //
+/* Load the source-tree GPIO ABI first, before indirect system headers. */
+#include "../inc/rrgpio/host.h"
 #include "build_config.h" /* Server profile feature flags. */
 #include "hardware.watch.h"
 #include <librrprotocol/http.h>
@@ -69,7 +71,6 @@ void rrserver_script_shutdown(void);
 #include <librustyaxe/cfg.modules.h>
 #include <librustyaxe/audio.host.h>
 #include <rrserver/gpio.h>
-#include "../inc/rrgpio/host.h"
 #include <rrserver/gpio.blocks.h>
 #include <rrserver/cfg.radio.h>
 #include <rrserver/si5351.h>
