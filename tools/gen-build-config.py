@@ -14,7 +14,7 @@ args = parser.parse_args()
 
 config = json.loads(Path(args.config or f"config/{args.profile}.config.json").read_text())
 version = Path(".version").read_text().strip()
-match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc\d+)?", version)
+match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-(?:pre|rc)\d*)?", version)
 if not match:
     parser.error(f"Invalid project version {version!r}")
 major, minor = map(int, match.groups()[:2])
