@@ -9,8 +9,9 @@ struct rrgpio_line {
    unsigned offset;
    bool output, safe;
 };
-rrgpio_line *rrgpio_line_claim(const char *path, unsigned offset, bool output, bool active_low, bool safe, const char *consumer) {
-   if (!path || !*path || !consumer || !*consumer) {
+rrgpio_line *rrgpio_line_claim_bias(const char *path, unsigned offset, bool output, bool active_low, bool safe,
+                                   rrgpio_bias_t bias, const char *consumer) {
+   if (!path || !*path || !consumer || !*consumer || bias>RRGPIO_BIAS_DISABLED || (output && bias)) {
       errno = EINVAL;
       return NULL;
    }
@@ -26,7 +27,10 @@ rrgpio_line *rrgpio_line_claim(const char *path, unsigned offset, bool output, b
    if (ok) {
       gpiod_request_config_set_consumer(request, consumer);
       gpiod_line_settings_set_active_low(settings, active_low);
-      ok = gpiod_line_settings_set_direction(settings, output ? GPIOD_LINE_DIRECTION_OUTPUT : GPIOD_LINE_DIRECTION_INPUT) == 0 &&
+      enum gpiod_line_bias gpio_bias = bias == RRGPIO_BIAS_PULL_UP ? GPIOD_LINE_BIAS_PULL_UP :
+          bias == RRGPIO_BIAS_PULL_DOWN ? GPIOD_LINE_BIAS_PULL_DOWN :
+          bias == RRGPIO_BIAS_DISABLED ? GPIOD_LINE_BIAS_DISABLED : GPIOD_LINE_BIAS_AS_IS;
+      ok = gpiod_line_settings_set_bias(settings, gpio_bias) == 0 && gpiod_line_settings_set_direction(settings, output ? GPIOD_LINE_DIRECTION_OUTPUT : GPIOD_LINE_DIRECTION_INPUT) == 0 &&
            gpiod_line_settings_set_output_value(settings, safe ? GPIOD_LINE_VALUE_ACTIVE : GPIOD_LINE_VALUE_INACTIVE) == 0 &&
            gpiod_line_config_add_line_settings(config, &offset, 1, settings) == 0;
       if (ok) {
@@ -54,6 +58,10 @@ rrgpio_line *rrgpio_line_claim(const char *path, unsigned offset, bool output, b
    line->output = output;
    line->safe = safe;
    return line;
+}
+rrgpio_line *rrgpio_line_claim(const char *path, unsigned offset, bool output,
+                               bool active_low, bool safe, const char *consumer) {
+   return rrgpio_line_claim_bias(path,offset,output,active_low,safe,RRGPIO_BIAS_DEFAULT,consumer);
 }
 bool rrgpio_line_release(rrgpio_line *line) {
    if (!line) {
