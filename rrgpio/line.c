@@ -63,6 +63,35 @@ rrgpio_line *rrgpio_line_claim(const char *path, unsigned offset, bool output,
                                bool active_low, bool safe, const char *consumer) {
    return rrgpio_line_claim_bias(path,offset,output,active_low,safe,RRGPIO_BIAS_DEFAULT,consumer);
 }
+bool rrgpio_line_reconfigure(rrgpio_line *line,bool output,bool active_low,
+                             bool safe,rrgpio_bias_t bias) {
+   if (!line || !line->request || bias>RRGPIO_BIAS_DISABLED || (output && bias)) {
+      errno=EINVAL; return false;
+   }
+   struct gpiod_line_settings *settings=gpiod_line_settings_new();
+   struct gpiod_line_config *config=gpiod_line_config_new();
+   bool ok=settings && config;
+   if(ok) {
+      const enum gpiod_line_bias gpio_bias=bias==RRGPIO_BIAS_PULL_UP?GPIOD_LINE_BIAS_PULL_UP:
+         bias==RRGPIO_BIAS_PULL_DOWN?GPIOD_LINE_BIAS_PULL_DOWN:
+         bias==RRGPIO_BIAS_DISABLED?GPIOD_LINE_BIAS_DISABLED:GPIOD_LINE_BIAS_AS_IS;
+      gpiod_line_settings_set_active_low(settings,active_low);
+      ok=gpiod_line_settings_set_bias(settings,gpio_bias)==0 &&
+         gpiod_line_settings_set_direction(settings,output?
+              GPIOD_LINE_DIRECTION_OUTPUT:GPIOD_LINE_DIRECTION_INPUT)==0 &&
+         gpiod_line_settings_set_output_value(settings,safe?
+              GPIOD_LINE_VALUE_ACTIVE:GPIOD_LINE_VALUE_INACTIVE)==0 &&
+         gpiod_line_config_add_line_settings(config,&line->offset,1,settings)==0 &&
+         gpiod_line_request_reconfigure_lines(line->request,config)==0;
+   }
+   const int saved=errno;
+   if(config)gpiod_line_config_free(config);
+   if(settings)gpiod_line_settings_free(settings);
+   if(!ok) { errno=saved?saved:EIO; return false; }
+   line->output=output;
+   line->safe=safe;
+   return true;
+}
 bool rrgpio_line_release(rrgpio_line *line) {
    if (!line) {
       errno = EINVAL;
@@ -123,6 +152,11 @@ rrgpio_line *rrgpio_line_claim(const char *path, unsigned offset, bool output, b
    (void)consumer;
    errno = ENOTSUP;
    return NULL;
+}
+bool rrgpio_line_reconfigure(rrgpio_line *line,bool output,bool active_low,
+                             bool safe,rrgpio_bias_t bias) {
+   (void)line;(void)output;(void)active_low;(void)safe;(void)bias;
+   errno=ENOTSUP; return false;
 }
 bool rrgpio_line_release(rrgpio_line *line) {
    (void)line;
