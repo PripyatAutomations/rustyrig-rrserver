@@ -68,6 +68,12 @@ bool rrgpio_line_reconfigure(rrgpio_line *line,bool output,bool active_low,
    if (!line || !line->request || bias>RRGPIO_BIAS_DISABLED || (output && bias)) {
       errno=EINVAL; return false;
    }
+   /* Quiesce an asserted output to its previous safe logical level
+    * before changing polarity or direction. Never silently leave an
+    * energized relay while switching the GPIO into an input. */
+   if(line->output && gpiod_line_request_set_value(line->request,line->offset,
+          line->safe?GPIOD_LINE_VALUE_ACTIVE:GPIOD_LINE_VALUE_INACTIVE)<0)
+      return false;
    struct gpiod_line_settings *settings=gpiod_line_settings_new();
    struct gpiod_line_config *config=gpiod_line_config_new();
    bool ok=settings && config;
