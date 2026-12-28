@@ -22,6 +22,7 @@ typedef struct {
    unsigned offset;
    double x, y;
    bool output, active_low, safe;
+   rrgpio_bias_t bias;
    rr_hardware_device_t *device;
    gint value, observed, fault, pending;
 } gpio_block_t;
@@ -77,7 +78,8 @@ static gboolean ensure_table(sqlite3 *db) {
          "name TEXT PRIMARY KEY, chip TEXT NOT NULL, offset INTEGER NOT NULL,"
          "device_class TEXT NOT NULL DEFAULT 'gpio',"
          "output INTEGER NOT NULL, active_low INTEGER NOT NULL, safe INTEGER NOT NULL,"
-         "x REAL NOT NULL DEFAULT 120, y REAL NOT NULL DEFAULT 200)"))
+         "x REAL NOT NULL DEFAULT 120, y REAL NOT NULL DEFAULT 200,"
+         "bias INTEGER NOT NULL DEFAULT 0)"))
       return FALSE;
    /* Upgrade the early provider-only schema without destroying configurations. */
    sqlite3_stmt *st=NULL;
@@ -104,6 +106,14 @@ static gboolean ensure_table(sqlite3 *db) {
          if (!ok) return FALSE;
       }
    }
+   found=FALSE;
+   if (sqlite3_prepare_v2(db,"PRAGMA table_info(server_gpio_blocks)",-1,&st,NULL)!=SQLITE_OK)
+      return FALSE;
+   while (sqlite3_step(st)==SQLITE_ROW)
+      if (!g_strcmp0((const char *)sqlite3_column_text(st,1),"bias")) found=TRUE;
+   sqlite3_finalize(st);
+   if (!found && !sql_exec(db,"ALTER TABLE server_gpio_blocks ADD COLUMN bias INTEGER NOT NULL DEFAULT 0"))
+      return FALSE;
    return TRUE;
 }
 static gboolean valid_class(const char *name) {
@@ -202,8 +212,8 @@ static void drain_worker(void) {
    }
 }
 static bool activate(rr_hardware_t *hardware,gpio_block_t *b) {
-   if (!hardware || !rr_gpio_add_line(hardware,b->id,b->chip,b->offset,
-                                      b->output,b->active_low,b->safe)) return false;
+   if (!hardware || !rr_gpio_add_line_bias(hardware,b->id,b->chip,b->offset,
+                                      b->output,b->active_low,b->safe,b->bias)) return false;
    b->device=rr_hardware_find(hardware,b->id);
    if (!b->device || !rr_hardware_claim(b->device,GPIO_OWNER)) {
       if (b->device) (void)rr_hardware_remove(hardware,b->id);
@@ -215,14 +225,14 @@ static bool activate(rr_hardware_t *hardware,gpio_block_t *b) {
    return true;
 }
 static gpio_block_t *new_block(const char *name,const char *chip,const char *device_class,unsigned offset,
-                               bool output,bool active_low,bool safe) {
+                               bool output,bool active_low,bool safe,rrgpio_bias_t bias) {
    gpio_block_t *b=g_new0(gpio_block_t,1);
    g_strlcpy(b->name,name,sizeof(b->name));
    g_snprintf(b->id,sizeof(b->id),"gpio:%s",name);
    g_strlcpy(b->chip,chip,sizeof(b->chip));
    g_strlcpy(b->device_class,device_class?device_class:"gpio",sizeof(b->device_class));
    b->x=120.;b->y=200.;
-   b->offset=offset; b->output=output; b->active_low=active_low; b->safe=safe;
+   b->offset=offset; b->output=output; b->active_low=active_low; b->safe=safe; b->bias=bias;
    g_atomic_int_set(&b->value,-1);
    return b;
 }
@@ -235,7 +245,7 @@ bool rr_gpio_blocks_restore(sqlite3 *db,rr_hardware_t *hardware) {
    if (!ensure_table(db)) return false;
    prepare();
    sqlite3_stmt *st=NULL;
-   const char *sql="SELECT name,chip,offset,output,active_low,safe,device_class,x,y FROM server_gpio_blocks ORDER BY name";
+   const char *sql="SELECT name,chip,offset,output,active_low,safe,device_class,x,y,bias FROM server_gpio_blocks ORDER BY name";
    if (sqlite3_prepare_v2(db,sql,-1,&st,NULL)!=SQLITE_OK) return false;
    while (sqlite3_step(st)==SQLITE_ROW) {
       const char *name=(const char *)sqlite3_column_text(st,0);
@@ -243,13 +253,16 @@ bool rr_gpio_blocks_restore(sqlite3 *db,rr_hardware_t *hardware) {
       int number=sqlite3_column_int(st,2);
       if (!gpio_name_valid(name) || !chip || strlen(chip)>=256 ||
           !valid_class((const char *)sqlite3_column_text(st,6)) ||
-          number<0 || (block_list && block_list->len>=MAX_GPIO_BLOCKS)) {
+          number<0 || sqlite3_column_int(st,9)<0 || sqlite3_column_int(st,9)>RRGPIO_BIAS_DISABLED ||
+          (sqlite3_column_int(st,3) && sqlite3_column_int(st,9)) ||
+          (block_list && block_list->len>=MAX_GPIO_BLOCKS)) {
          Log(LOG_WARN,"hardware.gpio","Invalid stored GPIO block; refusing to activate");
          continue;
       }
       if (find_block(name)) continue;
       gpio_block_t *b=new_block(name,chip,(const char *)sqlite3_column_text(st,6),(unsigned)number,
-           sqlite3_column_int(st,3)!=0,sqlite3_column_int(st,4)!=0,sqlite3_column_int(st,5)!=0);
+           sqlite3_column_int(st,3)!=0,sqlite3_column_int(st,4)!=0,sqlite3_column_int(st,5)!=0,
+           (rrgpio_bias_t)sqlite3_column_int(st,9));
       b->x=sqlite3_column_double(st,7);
       b->y=sqlite3_column_double(st,8);
       if (!isfinite(b->x) || !isfinite(b->y) || b->x<0 || b->y<0 ||
@@ -288,10 +301,11 @@ bool rr_gpio_blocks_restore(sqlite3 *db,rr_hardware_t *hardware) {
    sqlite3_finalize(st);
    return true;
 }
-bool rr_gpio_blocks_add(sqlite3 *db,rr_hardware_t *hardware,const char *name,
-                        const char *chip,const char *device_class,unsigned offset,bool output,bool active_low,bool safe) {
+bool rr_gpio_blocks_add_bias(sqlite3 *db,rr_hardware_t *hardware,const char *name,
+                        const char *chip,const char *device_class,unsigned offset,bool output,bool active_low,bool safe,rrgpio_bias_t bias) {
    if (!ensure_table(db) || !gpio_name_valid(name) || !chip ||
        !rrgpio_host_available() || !valid_class(device_class) || find_block(name) ||
+       bias>RRGPIO_BIAS_DISABLED || (output && bias) ||
        (block_list && block_list->len>=MAX_GPIO_BLOCKS)) {
       errno=EINVAL; return false;
    }
@@ -307,7 +321,7 @@ bool rr_gpio_blocks_add(sqlite3 *db,rr_hardware_t *hardware,const char *name,
       errno=EBUSY; return false;
    }
    prepare();
-   gpio_block_t *b=new_block(name,canonical,device_class,offset,output,active_low,safe);
+   gpio_block_t *b=new_block(name,canonical,device_class,offset,output,active_low,safe,bias);
    b->x=120.+(block_list->len%5u)*320.;
    b->y=200.+(block_list->len/5u)*250.;
    free(canonical);
@@ -316,7 +330,7 @@ bool rr_gpio_blocks_add(sqlite3 *db,rr_hardware_t *hardware,const char *name,
       return false;
    }
    sqlite3_stmt *st=NULL;
-   const char *sql="INSERT INTO server_gpio_blocks(name,chip,offset,output,active_low,safe,device_class,x,y) VALUES(?,?,?,?,?,?,?,?,?)";
+   const char *sql="INSERT INTO server_gpio_blocks(name,chip,offset,output,active_low,safe,device_class,x,y,bias) VALUES(?,?,?,?,?,?,?,?,?,?)";
    bool ok=sqlite3_prepare_v2(db,sql,-1,&st,NULL)==SQLITE_OK;
    if (ok) {
       sqlite3_bind_text(st,1,b->name,-1,SQLITE_TRANSIENT);
@@ -328,6 +342,7 @@ bool rr_gpio_blocks_add(sqlite3 *db,rr_hardware_t *hardware,const char *name,
       sqlite3_bind_text(st,7,b->device_class,-1,SQLITE_TRANSIENT);
       sqlite3_bind_double(st,8,b->x);
       sqlite3_bind_double(st,9,b->y);
+      sqlite3_bind_int(st,10,b->bias);
       ok=sqlite3_step(st)==SQLITE_DONE;
    }
    sqlite3_finalize(st);
@@ -343,6 +358,12 @@ bool rr_gpio_blocks_add(sqlite3 *db,rr_hardware_t *hardware,const char *name,
    Log(LOG_AUDIT,"hardware.gpio","Created GPIO block %s %s:%u direction=%s safe=%u",
        b->name,b->chip,b->offset,b->output?"output":"input",b->safe);
    return true;
+}
+bool rr_gpio_blocks_add(sqlite3 *db,rr_hardware_t *hardware,const char *name,
+                        const char *chip,const char *device_class,unsigned offset,
+                        bool output,bool active_low,bool safe) {
+   return rr_gpio_blocks_add_bias(db,hardware,name,chip,device_class,offset,output,active_low,
+                                  safe,RRGPIO_BIAS_DEFAULT);
 }
 bool rr_gpio_blocks_remove(sqlite3 *db,rr_hardware_t *hardware,const char *name) {
    gpio_block_t *b=find_block(name);
@@ -384,7 +405,7 @@ void rr_gpio_blocks_foreach(rr_hardware_t *hardware,rr_gpio_block_visitor_t fn,v
    if (!fn) return;
    if (block_list) for (guint i=0;i<block_list->len;i++) {
       gpio_block_t *b=g_ptr_array_index(block_list,i);
-      rr_gpio_block_info_t info={.id=b->name,.chip=b->chip,.offset=b->offset,
+      rr_gpio_block_info_t info={.id=b->name,.chip=b->chip,.offset=b->offset,.bias=b->bias,
           .output=b->output,.active_low=b->active_low,.safe=b->safe,
           .x=b->x,.y=b->y,
           .online=online(b),.observed=g_atomic_int_get(&b->observed),
