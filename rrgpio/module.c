@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Optional libgpiod-v2 module. No GPIO is claimed just by loading.
  * Registration uses a stable table; the host owns configured block leases. */
-#include <rrgpio/host.h>
+#include "../inc/rrgpio/host.h"
+#if !defined(RRGPIO_PROVIDER_ABI) || RRGPIO_PROVIDER_ABI != 3u
+#error "GPIO module requires matching source-tree ABI v3 headers"
+#endif
 #include <librustyaxe/core.h>
 __attribute__((weak)) rr_module_event_t modexports[] = {{0}};
 static const rrgpio_host_driver gpio_driver = {
