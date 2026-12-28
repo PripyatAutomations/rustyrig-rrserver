@@ -4,5 +4,8 @@
 #ifndef RRSERVER_GPIO_PRIVATE_H
 #define RRSERVER_GPIO_PRIVATE_H
 #include <rrserver/gpio.h>
+#include <rrgpio/line.h>
+bool rr_gpio_add_line_bias(rr_hardware_t *, const char *id, const char *path, unsigned offset,
+                           bool output, bool active_low, bool safe, rrgpio_bias_t bias);
 bool rr_gpio_add_line(rr_hardware_t *, const char *id, const char *path, unsigned offset, bool output, bool active_low, bool safe);
 #endif
