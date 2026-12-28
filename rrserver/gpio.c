@@ -14,6 +14,7 @@ typedef struct {
    char *path;
    unsigned offset;
    bool output, active_low, safe;
+   rrgpio_bias_t bias;
    rrgpio_line *request;
 } gpio_line_t;
 
@@ -37,8 +38,8 @@ static void line_destroy(void *data) {
 }
 static bool line_claim(void *data, const char *owner) {
    gpio_line_t *line = data;
-   line->request = rrgpio_host_claim_line(line->path, line->offset,
-                       line->output, line->active_low, line->safe, owner);
+   line->request = rrgpio_host_claim_line_bias(line->path, line->offset,
+                       line->output, line->active_low, line->safe, line->bias, owner);
    return line->request != NULL;
 }
 static const rr_hardware_driver_t gpio_api = {line_claim, line_release, line_destroy};
@@ -67,8 +68,9 @@ bool rr_gpio_discover(rr_hardware_t *registry) {
    return ok;
 }
 
-bool rr_gpio_add_line(rr_hardware_t *registry, const char *id, const char *path,
-                      unsigned offset, bool output, bool active_low, bool safe) {
+bool rr_gpio_add_line_bias(rr_hardware_t *registry, const char *id, const char *path,
+                      unsigned offset, bool output, bool active_low, bool safe, rrgpio_bias_t bias) {
+   if (bias>RRGPIO_BIAS_DISABLED || (output && bias)) { errno=EINVAL; return false; }
    if (!rrgpio_host_available()) {
       errno=ENOTSUP;
       return false;
@@ -93,7 +95,7 @@ bool rr_gpio_add_line(rr_hardware_t *registry, const char *id, const char *path,
    }
    gpio_line_t *line=g_new0(gpio_line_t,1);
    *line=(gpio_line_t){.path=g_strdup(path),.offset=offset,
-                      .output=output,.active_low=active_low,.safe=safe};
+                      .output=output,.active_low=active_low,.safe=safe,.bias=bias};
    rr_hardware_spec_t spec={.id=id,.path=path,.parent=path,
        .kind=output?"gpio-output":"gpio-input",
        .driver="gpiod-line",.api=&gpio_api,.data=line};
@@ -101,6 +103,10 @@ bool rr_gpio_add_line(rr_hardware_t *registry, const char *id, const char *path,
    line_destroy(line);
    errno=EINVAL;
    return false;
+}
+bool rr_gpio_add_line(rr_hardware_t *registry, const char *id, const char *path,
+                      unsigned offset, bool output, bool active_low, bool safe) {
+   return rr_gpio_add_line_bias(registry,id,path,offset,output,active_low,safe,RRGPIO_BIAS_DEFAULT);
 }
 static gpio_line_t *claimed_line(const rr_hardware_device_t *device) {
    if (!device || strcmp(rr_hardware_driver(device),"gpiod-line") ||
