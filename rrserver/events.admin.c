@@ -5655,6 +5655,9 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
                          dict_get_bool(arg,"safe",false),(rrgpio_bias_t)bias_number);
          if (!ok) ws_send_error(client,"GPIO configuration rejected: %s",strerror(errno));
          else {
+            const char *label=arg?dict_get(arg,"pin_label",""):"";
+            if (label && *label && !rr_gpio_blocks_set_pin_label(masterdb,name,label))
+               ws_send_error(client,"GPIO created but pin label rejected: %s",strerror(errno));
             Log(LOG_AUDIT,"hardware.gpio","user=%s configured %s",client->chatname,name);
             rrserver_admin_send(client,"server-gpio","changed",NULL);
          }
