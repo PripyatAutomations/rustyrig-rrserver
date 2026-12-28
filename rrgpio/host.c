@@ -31,6 +31,16 @@ bool rrgpio_host_line(const char *path,unsigned offset,rrgpio_line_info *out) {
    }
    return driver->line(path,offset,out);
 }
+rrgpio_line *rrgpio_host_claim_line_bias(const char *chip,unsigned offset,bool output,
+                                       bool active_low,bool safe,rrgpio_bias_t bias,
+                                       const char *consumer) {
+   if (!driver || bias > RRGPIO_BIAS_DISABLED || (bias && !driver->claim_bias)) {
+      errno=ENOTSUP;
+      return NULL;
+   }
+   return driver->claim_bias ? driver->claim_bias(chip,offset,output,active_low,safe,bias,consumer) :
+                               driver->claim(chip,offset,output,active_low,safe,consumer);
+}
 rrgpio_line *rrgpio_host_claim_line(const char *chip,unsigned offset,bool output,
                                    bool active_low,bool safe,const char *consumer) {
    if (!driver) {
