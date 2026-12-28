@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <sqlite3.h>
 #include <rrserver/hardware.h>
+#include <rrgpio/line.h>
 
 /* A GPIO control block is a server-owned, configured exclusive line.
  * UI-only discovery never claims a device. Script/wire operations address
@@ -12,12 +13,16 @@
 typedef struct {
    const char *id, *chip, *owner, *source, *device_class;
    unsigned offset;
+   rrgpio_bias_t bias;
    double x, y; /* server-owned patchbay location */
    bool output, active_low, safe, online, observed, fault;
    int value; /* logical 0/1 when observed, otherwise -1 */
 } rr_gpio_block_info_t;
 typedef void (*rr_gpio_block_visitor_t)(const rr_gpio_block_info_t *, void *);
 bool rr_gpio_blocks_restore(sqlite3 *database, rr_hardware_t *hardware);
+bool rr_gpio_blocks_add_bias(sqlite3 *database, rr_hardware_t *hardware,
+                             const char *name, const char *chip, const char *device_class,
+                             unsigned offset, bool output, bool active_low, bool safe, rrgpio_bias_t bias);
 bool rr_gpio_blocks_add(sqlite3 *database, rr_hardware_t *hardware,
                         const char *name, const char *chip, const char *device_class, unsigned offset,
                         bool output, bool active_low, bool safe);
