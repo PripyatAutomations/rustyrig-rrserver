@@ -3,7 +3,7 @@
 #define RRGPIO_PROVIDER_H
 #include <stdbool.h>
 #include <stddef.h>
-#include <rrgpio/line.h>
+#include "line.h"
 
 /* Versioned, process-local GPIO provider ABI; not an authenticated wire API.
  * Client and server hosts must authorize and serialize writes separately.
