@@ -72,6 +72,18 @@ bool rrgpio_provider_line(const char *path, unsigned offset, rrgpio_line_info *o
    gpiod_chip_close(chip);
    return info != NULL;
 }
+rrgpio_line *rrgpio_provider_claim_bias(const char *chip, unsigned offset, bool output,
+                                    bool active_low, bool safe, rrgpio_bias_t bias,
+                                    const char *consumer) {
+   if (!chip_path(chip) || bias>RRGPIO_BIAS_DISABLED || (output && bias)) {
+      errno=EINVAL;
+      return NULL;
+   }
+   rrgpio_line_info info;
+   if (!rrgpio_provider_line(chip,offset,&info)) return NULL;
+   if (info.used) { errno=EBUSY; return NULL; }
+   return rrgpio_line_claim_bias(chip,offset,output,active_low,safe,bias,consumer);
+}
 rrgpio_line *rrgpio_provider_claim(const char *chip, unsigned offset, bool output,
                                     bool active_low, bool safe, const char *consumer) {
    if (!chip_path(chip)) {
