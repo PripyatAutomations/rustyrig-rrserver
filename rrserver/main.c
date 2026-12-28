@@ -69,7 +69,7 @@ void rrserver_script_shutdown(void);
 #include <librustyaxe/cfg.modules.h>
 #include <librustyaxe/audio.host.h>
 #include <rrserver/gpio.h>
-#include <rrgpio/host.h>
+#include "../inc/rrgpio/host.h"
 #include <rrserver/gpio.blocks.h>
 #include <rrserver/cfg.radio.h>
 #include <rrserver/si5351.h>
