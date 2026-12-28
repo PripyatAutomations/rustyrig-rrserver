@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-#ifndef RRGPIO_PROVIDER_H
-#define RRGPIO_PROVIDER_H
+#ifndef RUSTYRIG_GPIO_PROVIDER_ABI3_H
+#define RUSTYRIG_GPIO_PROVIDER_ABI3_H
 #include <stdbool.h>
 #include <stddef.h>
 #include "line.h"
