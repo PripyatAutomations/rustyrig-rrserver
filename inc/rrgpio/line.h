@@ -6,6 +6,10 @@
 /* GTK-free libgpiod v2 line lease. This API is shared by rrclient/rrserver;
  * only the host executing the graph opens its own /dev/gpiochip lines. */
 typedef struct rrgpio_line rrgpio_line;
+typedef enum { RRGPIO_BIAS_DEFAULT=0, RRGPIO_BIAS_PULL_UP=1,
+               RRGPIO_BIAS_PULL_DOWN=2, RRGPIO_BIAS_DISABLED=3 } rrgpio_bias_t;
+rrgpio_line *rrgpio_line_claim_bias(const char *chip, unsigned offset, bool output, bool active_low,
+                                    bool safe, rrgpio_bias_t bias, const char *consumer);
 rrgpio_line *rrgpio_line_claim(const char *chip, unsigned offset, bool output, bool active_low, bool safe, const char *consumer);
 /* Restore the logical safe state before releasing an output. The handle is
  * retained on failure so the owner can retry or log a hardware fault. */
