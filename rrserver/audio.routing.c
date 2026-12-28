@@ -7,10 +7,8 @@
 #include "build_config.h"
 #endif
 #include "audio.routing.h"
-#ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
-#include <librustyrig/audio.processors.h>
-#else
 #include <rrpb/loader.h>
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
 #include <rrpb/watch.h>
 #endif
 #include <librustyrig/tci.graph.h>
@@ -111,21 +109,16 @@ rr_ag_rate_transition_t *rrserver_audio_routing_active_rate_transition_ref(void)
  * an administrator applies the graph. Unchanged rows retain their state. */
 typedef struct {
    rr_audio_route_tone_t config;
-#ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
-   rr_audio_tone_detector_t dsp;
-#else
    rrpb_lease *leases[3];
    void *instances[3];
    unsigned rate; /* Current clock; all three engines staged off PCM. */
    bool valid, detected;
-#endif
    gint64 last_us, sample_end_us;
    rr_cw_edge_history_t edges;
 } tone_runtime_t;
 static GMutex tone_lock;
 static tone_runtime_t *tones[RR_AUDIO_ROUTE_MAX_TONES];
 static uint64_t tone_epoch;
-#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
 /* All module execution is headless. The tone lock pins each leased
  * generation throughout processing, status reads and graph publication.
  * KEY history and TX authority deliberately remain in rrserver. */
@@ -133,6 +126,7 @@ static uint64_t tone_epoch;
 #error "Server tone execution requires the packaged patchbay module directory"
 #endif
 static rrpb_registry *tone_registry;
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
 static rrpb_watch *tone_watch;
 static guint tone_reload_source;
 static gboolean tone_reload_tick(gpointer unused);
@@ -143,6 +137,7 @@ static void tone_modules_changed(unsigned added,unsigned rejected,void *user) {
    if(added && !tone_reload_source)
       tone_reload_source=g_timeout_add_seconds(1,tone_reload_tick,NULL);
 }
+#endif
 static const char *tone_type="rr-core:dsp/tone-detector";
 static bool tone_registry_ready(void) {
    if(!tone_registry)tone_registry=rrpb_registry_new(NULL);
@@ -153,6 +148,7 @@ static bool tone_registry_ready(void) {
                     "Rejected %u incompatible native tone module files",rejected);
    return true;
 }
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
 /* Only invoke from rrserver's GLib reactor/main thread. Applying a graph
  * may occur on an admin thread whose thread-default context never runs.
  * A watcher created there would silently miss all future package writes. */
@@ -167,6 +163,7 @@ void rrserver_audio_routing_native_modules_start(void) {
       g_error_free(error);
    }
 }
+#endif
 static unsigned tone_rate_index(unsigned rate) {
    return rate==16000 ? 0u : rate==44100 ? 1u :
           rate==48000 ? 2u : 3u;
@@ -237,11 +234,13 @@ static bool tone_processor_feed(tone_runtime_t *t,const float *pcm,size_t count)
    const rr_block_plugin_api_v1_t *api=tone_api_at(t,i);
    float passthrough[320];
    double valid=0.,detected=0.;
-   if(i>=3 || !api || !t->instances[i] || !api->process ||
-      !api->get_number ||
-      !api->process(t->instances[i],pcm,passthrough,count,0.f) ||
+   if(i>=3 || !api || !api->get_number ||
+      count>G_N_ELEMENTS(passthrough) ||
+      !rrpb_pcm_process(t->leases[i],t->instances[i],pcm,passthrough,
+                       count,0.f,NULL,0) ||
       !api->get_number(t->instances[i],"valid",&valid) ||
-      !api->get_number(t->instances[i],"detected",&detected)) {
+      !api->get_number(t->instances[i],"detected",&detected) ||
+      !isfinite(valid) || !isfinite(detected)) {
       t->valid=t->detected=false;
       return false;
    }
@@ -263,35 +262,12 @@ static unsigned tone_samples_until_analysis(const tone_runtime_t *t) {
       return 1u; /* Fail closed: do not skip boundaries. */
    return (unsigned)count;
 }
-#else
-static void tone_dispose(tone_runtime_t *t) {g_free(t);}
-static bool tone_prepare_instance(tone_runtime_t *t,unsigned rate) {
-   return rr_audio_tone_detector_set(&t->dsp,rate,t->config.frequency_hz,
-              t->config.tolerance_hz,t->config.threshold_dbfs,t->config.purity);
-}
-static void tone_processor_reset(tone_runtime_t *t) {
-   rr_audio_tone_detector_reset(&t->dsp);
-}
-static bool tone_processor_feed(tone_runtime_t *t,const float *pcm,size_t count) {
-   (void)rr_audio_tone_detector_process(&t->dsp,pcm,count);
-   return true;
-}
-#endif
 static bool tone_processor_valid(const tone_runtime_t *t) {
-#ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
-   return t->dsp.valid;
-#else
    return t->valid;
-#endif
 }
 static bool tone_processor_detected(const tone_runtime_t *t) {
-#ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
-   return t->dsp.detected;
-#else
    return t->detected;
-#endif
 }
-
 
 static void tone_edges_reset(tone_runtime_t *t) {
    rr_cw_edge_history_reset(&t->edges, ++tone_epoch);
@@ -306,23 +282,12 @@ static bool tone_stage(const rr_audio_route_document_t *doc, tone_runtime_t **ne
    for (unsigned i = 0; i < doc->tone_count; i++) {
       next[i] = g_new0(tone_runtime_t, 1);
       next[i]->config = doc->tones[i];
-#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
-      const bool staged=tone_stage_instances(next[i]);
-#else
-      const bool staged=tone_prepare_instance(next[i],16000);
-#endif
-      if (!staged) {
-#ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
-         for (unsigned j = 0; j <= i; j++)
-            tone_dispose(next[j]);
-         return false;
-#else
+      if (!tone_stage_instances(next[i])) {
          /* Keep the node and saved KEY wire as MISSING, never substitute
           * a legacy detector or reject an otherwise valid routing graph. */
          Log(LOG_WARN,"audio.plugins",
              "Tone %s has no compatible native detector; KEY remains invalid LOW",
              next[i]->config.id);
-#endif
       }
    }
    return true;
@@ -516,11 +481,7 @@ void rrserver_audio_routing_tone_feed_bus(const char *uuid, rr_audio_tone_bus_t 
       if (!t || t->config.source_bus != bus || g_ascii_strcasecmp(t->config.source_rig, uuid)) {
          continue;
       }
-#ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
-      if (t->dsp.rate != rate) {
-#else
       if (t->rate != rate) {
-#endif
          t->last_us = 0;
          tone_edges_reset(t);
          if (!tone_prepare_instance(t,rate)) {
@@ -540,13 +501,7 @@ void rrserver_audio_routing_tone_feed_bus(const char *uuid, rr_audio_tone_bus_t 
       for (size_t offset = 0; offset < frames;) {
          float mono[320];
          size_t n = MIN(frames - offset, G_N_ELEMENTS(mono));
-#ifdef RR_AUDIO_ROUTING_STANDALONE_TEST
-         unsigned to_analysis = t->dsp.filled < t->dsp.window ?
-            t->dsp.window - t->dsp.filled : t->dsp.hop - t->dsp.since_analysis;
-         n = MIN(n, to_analysis ? to_analysis : 1u);
-#else
          n = MIN(n, tone_samples_until_analysis(t));
-#endif
          for (size_t k = 0; k < n; k++) {
             size_t at = (offset + k) * channels;
             mono[k] = channels == 1 ? pcm[at] / 32768.f : ((int32_t)pcm[at] + pcm[at + 1]) / 65536.f;
