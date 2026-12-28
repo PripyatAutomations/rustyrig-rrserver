@@ -11,6 +11,7 @@ typedef struct {
    bool (*line)(const char *,unsigned,rrgpio_line_info *);
    rrgpio_line *(*claim)(const char *,unsigned,bool,bool,bool,const char *);
    rrgpio_line *(*claim_bias)(const char *,unsigned,bool,bool,bool,rrgpio_bias_t,const char *);
+   bool (*reconfigure)(rrgpio_line *,bool,bool,bool,rrgpio_bias_t);
    int (*read)(const rrgpio_line *);
    bool (*write)(rrgpio_line *,bool);
    bool (*release)(rrgpio_line *);
@@ -26,6 +27,8 @@ rrgpio_line *rrgpio_host_claim_line_bias(const char *chip,unsigned offset,bool o
                                        const char *consumer);
 rrgpio_line *rrgpio_host_claim_line(const char *chip,unsigned offset,bool output,
                                    bool active_low,bool safe,const char *consumer);
+bool rrgpio_host_reconfigure_line(rrgpio_line *,bool output,bool active_low,
+                                  bool safe,rrgpio_bias_t bias);
 int rrgpio_host_read_line(const rrgpio_line *);
 bool rrgpio_host_write_line(rrgpio_line *,bool);
 bool rrgpio_host_release_line(rrgpio_line *);
