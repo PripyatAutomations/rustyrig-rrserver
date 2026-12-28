@@ -405,6 +405,7 @@ static void admin_gpio_block_row_as(const rr_gpio_block_info_t *info,
    dict_add_bool(row,"output",info->output);
    dict_add_bool(row,"active_low",info->active_low);
    dict_add_bool(row,"safe",info->safe);
+   dict_add_int(row,"bias",info->bias);
    dict_add_bool(row,"online",info->online);
    dict_add_bool(row,"observed",info->observed);
    dict_add_bool(row,"fault",info->fault);
@@ -5640,10 +5641,17 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
          unsigned long number=strtoul(offset,&last,10);
          bool valid=arg && *name && *chip && *offset && g_ascii_isdigit(*offset) &&
                     last && !*last && !errno && number<=UINT_MAX;
-         bool ok=valid && rr_gpio_blocks_add(masterdb,rig.hardware,name,chip,dict_get(arg,"device_class","gpio"),(unsigned)number,
+         const char *bias_text=arg?dict_get(arg,"bias","0"):"0";
+         char *bias_end=NULL;
+         errno=0;
+         unsigned long bias_number=strtoul(bias_text,&bias_end,10);
+         valid=valid && *bias_text && bias_end && !*bias_end && !errno &&
+               bias_number<=RRGPIO_BIAS_DISABLED &&
+               !(dict_get_bool(arg,"output",false) && bias_number);
+         bool ok=valid && rr_gpio_blocks_add_bias(masterdb,rig.hardware,name,chip,dict_get(arg,"device_class","gpio"),(unsigned)number,
                          dict_get_bool(arg,"output",false),
                          dict_get_bool(arg,"active_low",false),
-                         dict_get_bool(arg,"safe",false));
+                         dict_get_bool(arg,"safe",false),(rrgpio_bias_t)bias_number);
          if (!ok) ws_send_error(client,"GPIO configuration rejected: %s",strerror(errno));
          else {
             Log(LOG_AUDIT,"hardware.gpio","user=%s configured %s",client->chatname,name);
