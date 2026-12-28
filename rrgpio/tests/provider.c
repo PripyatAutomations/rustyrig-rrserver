@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-#include <rrgpio/provider.h>
+#include "../../inc/rrgpio/provider.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
