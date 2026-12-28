@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #ifndef RUSTYRIG_GPIO_PROVIDER_ABI3_H
 #define RUSTYRIG_GPIO_PROVIDER_ABI3_H
+/* Suppress older installed ABI headers after this source-tree header loads. */
+#ifndef RRGPIO_PROVIDER_H
+#define RRGPIO_PROVIDER_H 1
+#endif
 #include <stdbool.h>
 #include <stddef.h>
 #include "line.h"
