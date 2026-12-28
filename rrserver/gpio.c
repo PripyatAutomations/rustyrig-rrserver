@@ -129,6 +129,17 @@ bool rr_gpio_write(const rr_hardware_device_t *device,bool active) {
    return rrgpio_host_write_line(line->request,active);
 }
 
+bool rr_gpio_reconfigure_line(const rr_hardware_device_t *device,bool output,
+                              bool active_low,bool safe,rrgpio_bias_t bias) {
+   gpio_line_t *line=claimed_line(device);
+   if(!line || bias>RRGPIO_BIAS_DISABLED || (output && bias)) {
+      errno=EINVAL;return false;
+   }
+   if(!rrgpio_host_reconfigure_line(line->request,output,active_low,safe,bias))
+      return false;
+   line->output=output;line->active_low=active_low;line->safe=safe;line->bias=bias;
+   return true;
+}
 bool rr_gpio_metadata(const rr_hardware_device_t *device, unsigned *offset,
                       bool *output, bool *active_low, bool *safe) {
    if (!device || strcmp(rr_hardware_driver(device),"gpiod-line")) return false;
