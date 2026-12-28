@@ -33,8 +33,10 @@ static int read_line(const rrgpio_line *h) {return h?1:-1;}
 static bool write_line(rrgpio_line *h,bool value) {return h && value;}
 static bool release_line(rrgpio_line *h) { releases++;return h!=NULL; }
 static void destroy_line(rrgpio_line *h) {(void)h;}
-static const rrgpio_host_driver drv={RRGPIO_PROVIDER_ABI,chip,line,claim,
-                                     read_line,write_line,release_line,destroy_line};
+static const rrgpio_host_driver drv={
+   .abi=RRGPIO_PROVIDER_ABI,.chip=chip,.line=line,.claim=claim,
+   .read=read_line,.write=write_line,.release=release_line,.destroy=destroy_line
+};
 int main(void) {
    assert(!rrgpio_host_available());
    assert(!rrgpio_host_chip(0,NULL) && errno==ENOTSUP);
