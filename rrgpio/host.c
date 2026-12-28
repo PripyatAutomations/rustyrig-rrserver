@@ -49,6 +49,14 @@ rrgpio_line *rrgpio_host_claim_line(const char *chip,unsigned offset,bool output
    }
    return driver->claim(chip,offset,output,active_low,safe,consumer);
 }
+bool rrgpio_host_reconfigure_line(rrgpio_line *line,bool output,bool active_low,
+                                  bool safe,rrgpio_bias_t bias) {
+   if (!driver || !driver->reconfigure) { errno=ENOTSUP; return false; }
+   if (!line || bias>RRGPIO_BIAS_DISABLED || (output && bias)) {
+      errno=EINVAL; return false;
+   }
+   return driver->reconfigure(line,output,active_low,safe,bias);
+}
 int rrgpio_host_read_line(const rrgpio_line *line) {
    if (!driver) {
       errno=ENOTSUP;
