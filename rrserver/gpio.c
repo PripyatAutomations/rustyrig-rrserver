@@ -8,7 +8,7 @@
 #include <glib.h>
 #include <librustyaxe/core.h>
 #include <rrserver/gpio.private.h>
-#include <rrgpio/host.h>
+#include "../inc/rrgpio/host.h"
 
 typedef struct {
    char *path;
