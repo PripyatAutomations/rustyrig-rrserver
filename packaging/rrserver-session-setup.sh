@@ -83,13 +83,27 @@ if [ "$mode" = desktop ]; then
             echo "Could not disable system service; refusing duplicate server" >&2; exit 1;
         }
     fi
-    # Upgrades from packages that omitted the SysV init script have no
-    # registered rrserver service. There is nothing to disable in that case.
-    # The new package installs /etc/init.d/rrserver before postinst runs.
-    if [ -f /etc/init.d/rrserver ] &&
-       command -v update-rc.d >/dev/null 2>&1; then
+    # An init script being present does NOT mean that a SysV service has
+    # been registered: dh_installinit --no-enable can leave a fresh desktop
+    # installation with no /etc/rc?.d links at all. Devuan's update-rc.d
+    # treats "disable" in that state as a fatal error (and aborts dpkg).
+    # Only S* links actually enable service startup; absent S links means
+    # desktop mode is already disabled and must be an idempotent success.
+    sysv_enabled=false
+    for sysv_link in /etc/rc?.d/S[0-9][0-9]rrserver; do
+        if [ -L "$sysv_link" ] || [ -e "$sysv_link" ]; then
+            sysv_enabled=true
+            break
+        fi
+    done
+    if [ "$sysv_enabled" = true ]; then
+        if ! command -v update-rc.d >/dev/null 2>&1; then
+            echo "Cannot disable enabled SysV rrserver: update-rc.d is unavailable" >&2
+            exit 1
+        fi
         update-rc.d rrserver disable || {
-            echo "Could not disable boot-time SysV service" >&2; exit 1;
+            echo "Could not disable boot-time SysV service" >&2
+            exit 1
         }
     fi
 fi
