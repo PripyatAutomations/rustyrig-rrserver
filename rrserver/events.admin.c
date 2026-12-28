@@ -399,6 +399,7 @@ static void admin_gpio_block_row_as(const rr_gpio_block_info_t *info,
    dict_add(row,"owner",info->owner?info->owner:"");
    dict_add(row,"source",info->source?info->source:"");
    dict_add(row,"device_class",info->device_class?info->device_class:"gpio");
+   dict_add(row,"pin_label",info->pin_label?info->pin_label:info->id);
    dict_add_int(row,"offset",info->offset);
    dict_add_double(row,"x",info->x);
    dict_add_double(row,"y",info->y);
@@ -5657,6 +5658,14 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
             Log(LOG_AUDIT,"hardware.gpio","user=%s configured %s",client->chatname,name);
             rrserver_admin_send(client,"server-gpio","changed",NULL);
          }
+         dict_free(arg);
+      } else if (!strcmp(action,"gpio-pin-label")) {
+         dict *arg=json2dict(dict_get(request,"talk.data",""));
+         const char *name=arg?dict_get(arg,"name",""):"";
+         const char *label=arg?dict_get(arg,"pin_label",""):"";
+         if (!rr_gpio_blocks_set_pin_label(masterdb,name,label))
+            ws_send_error(client,"GPIO pin label rejected: %s",strerror(errno));
+         else rrserver_admin_send(client,"server-gpio","changed",NULL);
          dict_free(arg);
       } else if (!strcmp(action,"gpio-remove")) {
          const char *name=dict_get(request,"talk.data","");
