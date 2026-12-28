@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-#ifndef RRGPIO_LINE_H
-#define RRGPIO_LINE_H
+#ifndef RUSTYRIG_GPIO_LINE_ABI3_H
+#define RUSTYRIG_GPIO_LINE_ABI3_H
 #include <stdbool.h>
 #include <stdint.h>
 /* GTK-free libgpiod v2 line lease. This API is shared by rrclient/rrserver;
