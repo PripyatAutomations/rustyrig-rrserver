@@ -328,7 +328,7 @@ endif
 ${BUILD_DIR}/rrserver/gpio.host.o: rrgpio/host.c inc/rrgpio/host.h inc/rrgpio/provider.h
 	@mkdir -p $(dir $@)
 	@echo "[compile] $< => $@"
-	@${CC} ${CFLAGS_RRSERVER} ${CFLAGS} ${CFLAGS_WARN} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $<
+	@${CC} -I$(CURDIR)/inc ${CFLAGS_RRSERVER} ${CFLAGS} ${CFLAGS_WARN} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $<
 
 # Compiler-generated dependency files must not be remade by implicit
 # linking rules, and clean targets must never load them.
