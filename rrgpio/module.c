@@ -9,6 +9,7 @@ static const rrgpio_host_driver gpio_driver = {
    .chip = rrgpio_provider_chip,
    .line = rrgpio_provider_line,
    .claim = rrgpio_provider_claim,
+   .claim_bias = rrgpio_provider_claim_bias,
    .read = rrgpio_line_read,
    .write = rrgpio_line_write,
    .release = rrgpio_line_release,
