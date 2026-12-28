@@ -24,6 +24,14 @@ test-gpio-provider: bin/rustyrig-server-gpiod.so
 endif
 endif
 
+# Header-guard regression test works even when USE_GPIO=false.
+.PHONY: test-gpio-header-guards
+test-gpio-header-guards:
+	@mkdir -p $(BUILD_DIR)/rrgpio
+	@echo "[compile] GPIO ABI v3 legacy header-guard regression"
+	@$(CC) -std=c11 -I$(CURDIR)/inc -o $(BUILD_DIR)/rrgpio/test-header-guards rrgpio/tests/abi3_header_guard.c
+	@$(BUILD_DIR)/rrgpio/test-header-guards
+
 # Mock ABI smoke test requires no physical GPIO controller or libgpiod SDK.
 .PHONY: test-gpio-host
 test-gpio-host:
