@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <sqlite3.h>
 #include <rrserver/hardware.h>
-#include <rrgpio/line.h>
+#include "../rrgpio/line.h"
 
 /* A GPIO control block is a server-owned, configured exclusive line.
  * UI-only discovery never claims a device. Script/wire operations address
