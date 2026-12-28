@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Deliberately tiny: all configured GPIO line ownership lives in rrserver's
  * rr_hardware registry. Do not introduce a second block/lease registry. */
-#include <rrgpio/host.h>
+#include "../inc/rrgpio/host.h"
+#if !defined(RRGPIO_PROVIDER_ABI) || RRGPIO_PROVIDER_ABI != 3u
+#error "GPIO host requires source-tree provider ABI v3 headers"
+#endif
 #include <errno.h>
 static const rrgpio_host_driver *driver;
 bool rrgpio_host_register(const rrgpio_host_driver *api) {
