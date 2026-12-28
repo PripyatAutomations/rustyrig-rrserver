@@ -108,6 +108,12 @@ bool rrgpio_line_write(rrgpio_line *line, bool active) {
 struct rrgpio_line {
    int unused;
 };
+rrgpio_line *rrgpio_line_claim_bias(const char *path, unsigned offset, bool output,
+                                   bool active_low, bool safe, rrgpio_bias_t bias,
+                                   const char *consumer) {
+   (void)bias;
+   return rrgpio_line_claim(path,offset,output,active_low,safe,consumer);
+}
 rrgpio_line *rrgpio_line_claim(const char *path, unsigned offset, bool output, bool active_low, bool safe, const char *consumer) {
    (void)path;
    (void)offset;
