@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-#ifndef RRGPIO_HOST_H
-#define RRGPIO_HOST_H
+#ifndef RUSTYRIG_GPIO_HOST_ABI3_H
+#define RUSTYRIG_GPIO_HOST_ABI3_H
 #include "provider.h"
 #include <stdbool.h>
 /* In-process provider ABI; rrserver owns mapping, persistence and leases.
