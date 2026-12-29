@@ -32,6 +32,13 @@ bool rr_mesh_seal_identity_public(uint8_t pub[32]) {
    memcpy(pub,local_public,32);
    return true;
 }
+bool rr_mesh_seal_identity_decrypt(const void *aad,size_t aad_len,
+                                  const uint8_t *sealed,size_t sealed_len,
+                                  uint8_t *plain,size_t cap,size_t *written) {
+   if(!local_public_b64)return false;
+   return rr_mesh_seal_decrypt(local_private,aad,aad_len,sealed,sealed_len,
+                               plain,cap,written);
+}
 static bool exact_io(int fd,uint8_t *data,size_t n,bool write_data) {
    size_t done=0;
    while(done<n) {
