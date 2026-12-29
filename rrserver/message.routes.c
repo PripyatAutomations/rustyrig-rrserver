@@ -591,7 +591,21 @@ bool rrserver_message_routes_rpc_request(const char *id,
                  wire,strlen(wire),receive,&ctx)>0 && ctx.accepted>0;
             if(ok)
                g_strlcpy(correlation,request->correlation,37);
-            else rrserver_rpc_pending_remove(request->correlation);
+            else {
+               /* Enqueue is not delivery. Report a correlated local failure
+                * only after removing the pending request so reentrant script
+                * handlers may safely submit another operation. */
+               rrserver_rpc_pending_remove(request->correlation);
+               dict *failure=dict_new();
+               if(failure) {
+                  dict_add(failure,"client",id);
+                  dict_add(failure,"peer",binding.remote_node);
+                  dict_add(failure,"correlation",request->correlation);
+                  dict_add(failure,"reason","send-failed");
+                  event_emit_dict("routing.server.rpc.failed",NULL,failure);
+                  dict_free(failure);
+               }
+            }
          }
       }
       g_free(nonce);
