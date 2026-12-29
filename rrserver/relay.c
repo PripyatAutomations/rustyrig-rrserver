@@ -1986,6 +1986,22 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
          Log(LOG_WARN, "mesh.control", "Rejected unsigned or forged command from %s", origin);
          goto done;
       }
+      const char *encryption=dict_get(d,"relay.encryption","");
+      if(*encryption) {
+         if(strcmp(encryption,"rse1"))goto done;
+         dict *decrypted=relay_seal_open(d,origin,dest,kind,id,username);
+         if(!decrypted) {
+            Log(LOG_WARN,"mesh.security",
+                "Rejected sealed remote request from %s: decrypt/identity failed",origin);
+            goto done;
+         }
+         dict_free(d);
+         d=decrypted;
+         dict_add_bool(d,"relay.sealed",true);
+      } else {
+         if(*dict_get(d,"relay.ciphertext",""))goto done;
+         dict_del(d,"relay.sealed"); /* client cannot assert confidentiality */
+      }
       rr_relay_strip_catalog_identity(d);
       dict_del(d, "identity.destination");
       dict_del(d, "identity.username");
