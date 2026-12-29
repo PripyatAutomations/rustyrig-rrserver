@@ -113,6 +113,7 @@ rrserver_objs += help.o			# support for help menus from filesystem, if available
 # User-agent bans are owned by librrprotocol (shared HTTP/native TLS policy).
 rrserver_objs += i2c.o			# Support for i2c bus devices
 rrserver_objs += identity.o
+rrserver_objs += mesh.seal.o # Persistent X25519 E2E sealed mesh transport
 rrserver_objs += revocation.o
 rrserver_objs += link.o		        # Authenticated server-link sessions
 rrserver_objs += link.admin.o
