@@ -151,6 +151,16 @@ test-rrserver-rpc-pending:
 	   $(shell pkg-config --libs glib-2.0 librustyrig) -o "${BUILD_DIR}/rrserver/test-rpc-pending"
 	@"${BUILD_DIR}/rrserver/test-rpc-pending"
 
+# OpenSSL-backed sealed-payload primitive. Keep this opt-in test separate
+# from the running mesh until signed key discovery and fail-closed wiring land.
+.PHONY: test-rrserver-mesh-seal
+test-rrserver-mesh-seal:
+	@mkdir -p "${BUILD_DIR}/rrserver"
+	@${CC} ${CFLAGS} $(shell pkg-config --cflags openssl) -Irrserver \
+	   rrserver/mesh.seal.c rrserver/tests/mesh.seal.c \
+	   $(shell pkg-config --libs openssl) -o "${BUILD_DIR}/rrserver/test-mesh-seal"
+	@"${BUILD_DIR}/rrserver/test-mesh-seal"
+
 rrserver_objs += rpc.pending.o # Bounded RPC request tracking, origin validation and deadlines
 rrserver_objs += rpc.services.o # Registered per-origin authorized RPC services
 rrserver_objs += message.routes.o # MESSAGE graph runtime, never an audio callback
