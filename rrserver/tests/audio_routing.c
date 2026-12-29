@@ -247,6 +247,16 @@ static void server_ic_plan_test(void) {
    g_free(snapshot);
    g_free(doc);
 }
+typedef struct {unsigned suspend,resume;} ic_test_barrier_t;
+static bool ic_test_suspend(void *user) {
+   ic_test_barrier_t *b=user;
+   b->suspend++;
+   return true;
+}
+static void ic_test_resume(void *user) {
+   ic_test_barrier_t *b=user;
+   b->resume++;
+}
 static void server_ic_native_manifest_test(void) {
    rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
    rr_compound_catalog_t *catalog=rr_compound_catalog_new();
@@ -313,6 +323,23 @@ static void server_ic_native_manifest_test(void) {
    assert(si.status==RR_SERVER_IC_MODULE_MISSING &&
       sj.status==RR_SERVER_IC_MODULE_MISSING);
    assert(!rrserver_audio_routing_ic_stage_at(staged,4,&sj));
+   /* Missing modules are never swapped over existing ones. The host
+    * barrier still resumes exactly once after a rejected migration. */
+   rrserver_ic_native_stage_t *replacement=
+      rrserver_audio_routing_ic_stage_modules();
+   assert(replacement && rrserver_audio_routing_ic_stage_count(replacement)==4);
+   ic_test_barrier_t steps={0};
+   rrpb_graph_barrier barrier={.suspend=ic_test_suspend,
+      .resume=ic_test_resume,.user=&steps};
+   assert(!rrserver_audio_routing_ic_stage_transfer_state(
+      staged,staged,&barrier));
+   assert(!steps.suspend && !steps.resume);
+   assert(!rrserver_audio_routing_ic_stage_transfer_state(
+      staged,replacement,NULL));
+   assert(!steps.suspend && !steps.resume);
+   assert(!rrserver_audio_routing_ic_stage_transfer_state(
+      staged,replacement,&barrier));
+   assert(steps.suspend==1 && steps.resume==1);
    uint64_t epoch=0;
    rr_compound_plan_t *owned=rrserver_audio_routing_ic_plan_snapshot(&epoch);
    assert(owned && epoch==rrserver_audio_routing_generation());
@@ -337,6 +364,10 @@ static void server_ic_native_manifest_test(void) {
    assert(rrserver_audio_routing_ic_stage_generation(staged)!=
       rrserver_audio_routing_generation());
    assert(!rrserver_audio_routing_ic_stage_current(staged));
+   assert(!rrserver_audio_routing_ic_stage_transfer_state(
+      staged,replacement,&barrier));
+   assert(steps.suspend==1 && steps.resume==1);
+   rrserver_audio_routing_ic_stage_free(replacement);
    assert(!rrserver_audio_routing_ic_stage_current(NULL));
    rrserver_audio_routing_ic_stage_free(staged);
    rrserver_audio_routing_ic_stage_free(NULL);
