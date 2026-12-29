@@ -413,7 +413,8 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
    }
    const bool rpc_service=!strcmp(node->plugin_id,RR_AUDIO_ROUTE_RPC_SERVICE_PLUGIN);
    const bool rpc_client=!strcmp(node->plugin_id,RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN);
-   if(rpc_service && pin==RR_MSG_PORT_REQUEST && !ctx->reply_only) {
+   if(rpc_service && pin==RR_MSG_PORT_REQUEST && !ctx->reply_only &&
+      cfg_get_bool("mesh.node-messages.enabled",false)) {
       /* This is the existing host registry. Mesh trust is established by
        * the caller's authenticated link, never an origin field in the RPC. */
       if(!ctx->origin || !g_uuid_string_is_valid(ctx->origin))return FALSE;
@@ -441,7 +442,8 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
       if(delivered && answer.accepted)ctx->accepted++;
       return delivered && answer.accepted;
    }
-   if(rpc_client && pin==RR_MSG_PORT_REPLY && !ctx->reply_only) {
+   if(rpc_client && pin==RR_MSG_PORT_REPLY && !ctx->reply_only &&
+      cfg_get_bool("mesh.node-messages.enabled",false)) {
       /* Only a response matching a locally tracked request and the signed
        * peer identity may become a script event. */
       if(!ctx->incoming || !ctx->origin ||
