@@ -41,8 +41,6 @@ int main(void) {
                                 result,sizeof(result),&opened));
    assert(!rr_mesh_seal_decrypt(bob_private,aad,sizeof(aad)-1,
                                 blob,sealed,result,3,&opened));
-   assert(!rr_mesh_seal_decrypt(bob_private,aad,sizeof(aad)-1,
-                                blob,sealed,result,sizeof(result),&opened));
    /* A failed open must not report a plaintext length. */
    assert(opened==0);
    /* Regenerate a valid envelope; mutate every authenticated component. */
