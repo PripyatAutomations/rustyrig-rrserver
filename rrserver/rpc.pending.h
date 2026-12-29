@@ -57,6 +57,10 @@ bool rrserver_rpc_request_mark_secure(const char *origin,
                                       const char *correlation,bool secure);
 bool rrserver_rpc_request_is_secure(const char *origin,
                                     const char *correlation);
+/* For script replies: require a live, authenticated admitted request and
+ * return its mandatory encryption mode. Unknown/expired is not plaintext. */
+bool rrserver_rpc_request_security(const char *origin,
+   const char *correlation,uint64_t now_utc_ms,bool *secure);
 typedef struct {
    uint64_t outbound_registered, outbound_completed;
    uint64_t outbound_rejected, outbound_expired;
