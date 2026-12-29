@@ -1216,12 +1216,27 @@ bool rrserver_audio_routing_apply(const char *text) {
       g_free(next);
       return false;
    }
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+   rrpb_slew_graph *next_slew=NULL;
+   /* A graph containing a Slew Limiter cannot activate without its native
+    * provider. Stage all instances and wiring before publishing anything. */
+   next_slew=server_slew_prepare(next);
+   if(!next_slew) {
+      rr_audio_graph_rate_transition_free(prepared);
+      rr_compound_plan_free(next_ic);
+      g_free(next);
+      return false;
+   }
+#endif
    tone_runtime_t *next_tones[RR_AUDIO_ROUTE_MAX_TONES] = {0};
    if (!tone_stage(next, next_tones)) {
       Log(LOG_WARN, "audio.graph", "Rejected PCM graph: tone detector state could not be prepared; active graph unchanged");
       rr_audio_graph_rate_transition_free(prepared);
       rr_compound_plan_free(next_ic);
       g_free(next);
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+      rrpb_slew_graph_free(next_slew);
+#endif
       return false;
    }
 #ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
@@ -1239,6 +1254,9 @@ bool rrserver_audio_routing_apply(const char *text) {
       rr_audio_graph_rate_transition_free(prepared);
       rr_compound_plan_free(next_ic);
       g_free(next);
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+      rrpb_slew_graph_free(next_slew);
+#endif
       return false;
    }
    rr_audio_route_document_t *old = route_doc;
@@ -1247,6 +1265,13 @@ bool rrserver_audio_routing_apply(const char *text) {
 #endif
    rr_ag_rate_transition_t *old_rate = active_rate_transition;
    rr_compound_plan_t *old_ic = active_ic_plan;
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+   rrpb_slew_graph *old_slew=server_slew;
+   server_slew=next_slew;
+   if(!server_cv_values)
+      server_cv_values=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,g_free);
+   else g_hash_table_remove_all(server_cv_values);
+#endif
    route_doc = next;
    active_rate_transition = prepared;
    active_ic_plan = next_ic;
@@ -1257,6 +1282,9 @@ bool rrserver_audio_routing_apply(const char *text) {
    rrserver_media_audio_route_epoch_end(true);
    if (physical_changed)
       rrserver_media_audio_schedule_graph_io_refresh();
+#endif
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+   rrpb_slew_graph_free(old_slew);
 #endif
    g_free(old);
    rr_audio_graph_rate_transition_free(old_rate);
