@@ -1309,7 +1309,8 @@ struct rrserver_ic_native_stage {
 };
 static bool server_ic_class_compatible(const rr_compound_plan_t *plan,
    const rr_compound_plan_node_t *node,
-   const rr_block_plugin_api_v1_t *api,uint32_t *rate_hz) {
+   const rr_block_plugin_api_v1_t *api,uint32_t *rate_hz,
+   bool *pending_clock) {
    if(!plan || !node || !api || !api->classes || !api->create ||
       !api->process || !api->destroy)return false;
    const rr_block_plugin_class_v1_t *cls=NULL;
@@ -1319,7 +1320,7 @@ static bool server_ic_class_compatible(const rr_compound_plan_t *plan,
          cls=&api->classes[i];break;
       }
    if(!cls || (cls->port_count && !cls->ports))return false;
-   uint32_t fixed_rate=0;
+   if(pending_clock)*pending_clock=false;
    unsigned declared=0, inputs=0, outputs=0;
    for(size_t i=0;i<rr_compound_plan_port_count(plan);i++) {
       const rr_compound_plan_port_t *p=rr_compound_plan_port(plan,i);
@@ -1329,10 +1330,6 @@ static bool server_ic_class_compatible(const rr_compound_plan_t *plan,
       /* The v1 single-input processor ABI is mono float PCM only.
        * Never guess control, MESSAGE, stereo or native IQ conversions. */
       if(p->signal_type!=3u || !p->pin[0])return false;
-      if(p->rate_hz) {
-         if(fixed_rate && fixed_rate!=p->rate_hz)return false;
-         fixed_rate=p->rate_hz;
-      }
       bool found=false;
       for(uint32_t j=0;j<cls->port_count;j++) {
          const rr_block_plugin_port_v1_t *port=&cls->ports[j];
@@ -1347,11 +1344,20 @@ static bool server_ic_class_compatible(const rr_compound_plan_t *plan,
     * multiport class requires rrpb_multiport_process and cannot safely
     * masquerade as this callback shape. */
    if(declared!=2 || inputs!=1 || outputs!=1 ||
-      cls->port_count!=2 ||
-      !fixed_rate || fixed_rate<cls->rate_min ||
-      fixed_rate>cls->rate_max)return false;
-   /* AUTO rate (0) is held inactive until the graph clock is negotiated.
-    * No hidden resampler or default 48 kHz clock is introduced. */
+      cls->port_count!=2)return false;
+   uint32_t fixed_rate=0;
+   const rr_compound_clock_status_t clock=
+      rr_compound_plan_pcm_clock(plan,node->path,&fixed_rate);
+   if(clock==RR_COMPOUND_CLOCK_UNKNOWN) {
+      if(pending_clock)*pending_clock=true;
+      if(rate_hz)*rate_hz=0;
+      return true;
+   }
+   if(clock!=RR_COMPOUND_CLOCK_RESOLVED ||
+      fixed_rate<cls->rate_min || fixed_rate>cls->rate_max)
+      return false;
+   /* No hidden resampler; infer a clock only from explicit typed wires
+    * and pins. The host must still quiesce before applying clock changes. */
    if(rate_hz)*rate_hz=fixed_rate;
    return true;
 }
@@ -1397,8 +1403,14 @@ rrserver_ic_native_stage_t *rrserver_audio_routing_ic_stage_modules(void) {
       if(!b->lease)continue;
       b->info.status=RR_SERVER_IC_MODULE_INCOMPATIBLE;
       const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(b->lease);
-      if(!server_ic_class_compatible(plan,n,api,&b->info.rate_hz))
+      bool pending_clock=false;
+      if(!server_ic_class_compatible(plan,n,api,
+            &b->info.rate_hz,&pending_clock))
          continue;
+      if(pending_clock) {
+         b->info.status=RR_SERVER_IC_MODULE_WAITING_CLOCK;
+         continue;
+      }
       rr_block_plugin_instance_v1_t cfg={
          .instance_id=b->info.instance_path,
          .rate=b->info.rate_hz,.channels=1};
