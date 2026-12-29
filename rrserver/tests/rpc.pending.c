@@ -126,9 +126,23 @@ int main(void) {
    assert(rrserver_rpc_request_admit(peer,secure_id,12000,10000));
    assert(rrserver_rpc_request_mark_secure(peer,secure_id,true));
    assert(rrserver_rpc_request_is_secure(peer,secure_id));
+   bool must_encrypt=false;
+   assert(rrserver_rpc_request_security(peer,secure_id,10001,&must_encrypt));
+   assert(must_encrypt);
+   assert(!rrserver_rpc_request_security(peer,secure_id,12000,&must_encrypt));
+   assert(!must_encrypt);
+   assert(!rrserver_rpc_request_security(peer,
+      "55555555-5555-4555-8555-555555555555",10001,&must_encrypt));
+   assert(!must_encrypt);
    assert(!rrserver_rpc_request_mark_secure(peer,secure_id,false));
    assert(rrserver_rpc_request_admit(peer,secure_id,12000,10001));
    assert(rrserver_rpc_request_mark_secure(peer,secure_id,true));
+   const char *plain_id="66666666-6666-4666-8666-666666666666";
+   assert(rrserver_rpc_request_admit(peer,plain_id,13000,10000));
+   assert(!rrserver_rpc_request_security(peer,plain_id,10001,&must_encrypt));
+   assert(rrserver_rpc_request_mark_secure(peer,plain_id,false));
+   assert(rrserver_rpc_request_security(peer,plain_id,10001,&must_encrypt));
+   assert(!must_encrypt);
    rrserver_rpc_pending_clear();
    return 0;
 }
