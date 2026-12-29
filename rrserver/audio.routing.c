@@ -1303,6 +1303,7 @@ typedef struct {
 } server_ic_staged_primitive_t;
 struct rrserver_ic_native_stage {
    uint64_t generation;
+   rr_compound_plan_t *plan; /* owned, same epoch as all module leases */
    size_t count;
    server_ic_staged_primitive_t *blocks;
 };
@@ -1360,6 +1361,7 @@ rrserver_ic_native_stage_t *rrserver_audio_routing_ic_stage_modules(void) {
    rrserver_ic_native_stage_t *stage=g_new0(rrserver_ic_native_stage_t,1);
    if(!stage) {rr_compound_plan_free(plan);return NULL;}
    stage->generation=epoch;
+   stage->plan=plan;
    if(!plan)return stage;
    const size_t count=rr_compound_plan_node_count(plan);
    for(size_t i=0;i<count;i++) {
@@ -1370,7 +1372,7 @@ rrserver_ic_native_stage_t *rrserver_audio_routing_ic_stage_modules(void) {
    if(stage->count)stage->blocks=g_try_malloc0_n(
       stage->count,sizeof(*stage->blocks));
    if(stage->count && !stage->blocks) {
-      rr_compound_plan_free(plan);
+      rr_compound_plan_free(stage->plan);
       g_free(stage);
       return NULL;
    }
@@ -1405,8 +1407,19 @@ rrserver_ic_native_stage_t *rrserver_audio_routing_ic_stage_modules(void) {
       b->instance=api->create(n->plugin_id,&cfg);
       if(b->instance)b->info.status=RR_SERVER_IC_MODULE_READY;
    }
-   rr_compound_plan_free(plan);
    return stage;
+}
+const rr_compound_plan_t *rrserver_audio_routing_ic_stage_plan(
+   const rrserver_ic_native_stage_t *stage) {
+   return stage?stage->plan:NULL;
+}
+bool rrserver_audio_routing_ic_stage_complete(
+   const rrserver_ic_native_stage_t *stage) {
+   if(!stage)return false;
+   for(size_t i=0;i<stage->count;i++)
+      if(stage->blocks[i].info.status!=RR_SERVER_IC_MODULE_READY ||
+         !stage->blocks[i].instance)return false;
+   return true;
 }
 uint64_t rrserver_audio_routing_ic_stage_generation(
    const rrserver_ic_native_stage_t *stage) {
@@ -1496,6 +1509,7 @@ void rrserver_audio_routing_ic_stage_free(
       rrpb_lease_release(b->lease);
    }
    g_free(stage->blocks);
+   rr_compound_plan_free(stage->plan);
    g_free(stage);
 }
 rr_compound_plan_t *rrserver_audio_routing_ic_plan_snapshot(
