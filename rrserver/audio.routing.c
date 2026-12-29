@@ -1304,8 +1304,10 @@ typedef struct {
 struct rrserver_ic_native_stage {
    uint64_t generation;
    rr_compound_plan_t *plan; /* owned, same epoch as all module leases */
-   size_t count;
+   size_t count, schedule_count;
    server_ic_staged_primitive_t *blocks;
+   size_t *schedule; /* indices into blocks[], topologically sorted */
+   bool topology_ok;
 };
 static bool server_ic_class_compatible(const rr_compound_plan_t *plan,
    const rr_compound_plan_node_t *node,
@@ -1360,6 +1362,61 @@ static bool server_ic_class_compatible(const rr_compound_plan_t *plan,
     * and pins. The host must still quiesce before applying clock changes. */
    if(rate_hz)*rate_hz=fixed_rate;
    return true;
+}
+/* Build a deterministic schedule over the staged mono-PCM primitives.
+ * A PCM wire must connect two recognized native blocks and cannot
+ * cross a hidden provider boundary. Cycles are rejected, not recursively
+ * processed on an audio callback. All arrays are control-thread owned. */
+static bool server_ic_stage_schedule(rrserver_ic_native_stage_t *stage) {
+   if(!stage || !stage->plan)return true;
+   const size_t count=stage->count;
+   if(rr_compound_plan_node_count(stage->plan)!=count)return false;
+   size_t *degree=g_try_malloc0_n(count?count:1,sizeof(size_t));
+   bool *selected=g_try_malloc0_n(count?count:1,sizeof(bool));
+   stage->schedule=g_try_malloc0_n(count?count:1,sizeof(size_t));
+   if(!degree || !selected || !stage->schedule) {
+      g_free(degree);g_free(selected);return false;
+   }
+   const size_t wire_count=rr_compound_plan_wire_count(stage->plan);
+   bool ok=true;
+   for(size_t i=0;ok && i<wire_count;i++) {
+      const rr_compound_plan_wire_t *w=
+         rr_compound_plan_wire(stage->plan,i);
+      size_t source=count,target=count;
+      for(size_t j=0;j<count;j++) {
+         if(!strcmp(w->source,stage->blocks[j].info.instance_path))
+            source=j;
+         if(!strcmp(w->target,stage->blocks[j].info.instance_path))
+            target=j;
+      }
+      if(source==count || target==count || w->signal_type!=3u)
+         ok=false;
+      else degree[target]++;
+   }
+   for(size_t i=0;ok && i<count;i++) {
+      size_t found=count;
+      for(size_t n=0;n<count;n++)
+         if(!selected[n] && !degree[n]) {found=n;break;}
+      if(found==count) {ok=false;break;}
+      selected[found]=true;
+      stage->schedule[stage->schedule_count++]=found;
+      for(size_t j=0;j<wire_count;j++) {
+         const rr_compound_plan_wire_t *w=
+            rr_compound_plan_wire(stage->plan,j);
+         if(strcmp(w->source,stage->blocks[found].info.instance_path))
+            continue;
+         for(size_t k=0;k<count;k++)
+            if(!strcmp(w->target,stage->blocks[k].info.instance_path)) {
+               if(degree[k])degree[k]--;
+               else ok=false;
+               break;
+            }
+         if(!ok)break;
+      }
+   }
+   g_free(degree);g_free(selected);
+   if(!ok)stage->schedule_count=0;
+   return ok;
 }
 rrserver_ic_native_stage_t *rrserver_audio_routing_ic_stage_modules(void) {
    uint64_t epoch=0;
@@ -1419,6 +1476,7 @@ rrserver_ic_native_stage_t *rrserver_audio_routing_ic_stage_modules(void) {
       b->instance=api->create(n->plugin_id,&cfg);
       if(b->instance)b->info.status=RR_SERVER_IC_MODULE_READY;
    }
+   stage->topology_ok=server_ic_stage_schedule(stage);
    return stage;
 }
 const rr_compound_plan_t *rrserver_audio_routing_ic_stage_plan(
@@ -1427,10 +1485,23 @@ const rr_compound_plan_t *rrserver_audio_routing_ic_stage_plan(
 }
 bool rrserver_audio_routing_ic_stage_complete(
    const rrserver_ic_native_stage_t *stage) {
-   if(!stage)return false;
+   if(!stage || !stage->topology_ok ||
+      stage->schedule_count!=stage->count)return false;
    for(size_t i=0;i<stage->count;i++)
       if(stage->blocks[i].info.status!=RR_SERVER_IC_MODULE_READY ||
          !stage->blocks[i].instance)return false;
+   return true;
+}
+size_t rrserver_audio_routing_ic_stage_schedule_count(
+   const rrserver_ic_native_stage_t *stage) {
+   return stage && stage->topology_ok?stage->schedule_count:0;
+}
+bool rrserver_audio_routing_ic_stage_schedule_at(
+   const rrserver_ic_native_stage_t *stage,size_t index,
+   rrserver_ic_module_status_info_t *out) {
+   if(!stage || !stage->topology_ok || !out ||
+      index>=stage->schedule_count)return false;
+   *out=stage->blocks[stage->schedule[index]].info;
    return true;
 }
 uint64_t rrserver_audio_routing_ic_stage_generation(
@@ -1522,6 +1593,7 @@ void rrserver_audio_routing_ic_stage_free(
       if(b->instance && api && api->destroy)api->destroy(b->instance);
       rrpb_lease_release(b->lease);
    }
+   g_free(stage->schedule);
    g_free(stage->blocks);
    rr_compound_plan_free(stage->plan);
    g_free(stage);
