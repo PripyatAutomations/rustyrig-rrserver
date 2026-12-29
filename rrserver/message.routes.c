@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "message.routes.h"
 #include "audio.routing.h"
+#include "rpc.services.h"
+#include "rpc.pending.h"
 #include <rrserver/relay.h>
 #include <rrserver/link.h>
 #include <rrserver/globalstate.h>
@@ -368,9 +370,14 @@ char *rrserver_message_routes_status_batch(void) {
 }
 typedef struct {
    const rr_audio_route_document_t *doc;
+   const rr_audio_graph_t *graph;
    const char *origin;
    unsigned accepted;
    bool incoming;
+   /* An RPC reply caused by an authenticated incoming request must leave
+    * only toward that very peer, even if the saved graph has more cables. */
+   const char *reply_to_peer;
+   bool reply_only;
    uint64_t generation;
 } route_context_t;
 static const rr_audio_route_addon_t *lookup(const rr_audio_route_document_t *doc,
@@ -393,10 +400,59 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
    /* A fresh Apply immediately revokes deliveries from stale compiled
     * routes, including scripts that reenter the graph mid-dispatch. */
    if(rrserver_audio_routing_generation()!=ctx->generation)return FALSE;
-   if(pin!=RR_MSG_PORT_MESSAGE || signal!=RR_AG_SIGNAL_MESSAGE ||
-      !data || !length || length>RR_AG_MESSAGE_MAX_BYTES)return FALSE;
+   if(signal!=RR_AG_SIGNAL_MESSAGE || !data || !length ||
+      length>RR_AG_MESSAGE_MAX_BYTES || memchr(data,0,length) ||
+      !g_utf8_validate(data,length,NULL))return FALSE;
    const rr_audio_route_addon_t *node=lookup(ctx->doc,target);
    if(!node)return FALSE;
+   const bool rpc_service=!strcmp(node->plugin_id,RR_AUDIO_ROUTE_RPC_SERVICE_PLUGIN);
+   const bool rpc_client=!strcmp(node->plugin_id,RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN);
+   if(rpc_service && pin==RR_MSG_PORT_REQUEST && !ctx->reply_only) {
+      /* This is the existing host registry. Mesh trust is established by
+       * the caller's authenticated link, never an origin field in the RPC. */
+      if(!ctx->origin || !g_uuid_string_is_valid(ctx->origin))return FALSE;
+      rr_rpc_message_t *request=g_new0(rr_rpc_message_t,1);
+      if(!request)return FALSE;
+      const uint64_t now=(uint64_t)(g_get_real_time()/1000);
+      bool ok=rr_rpc_message_decode(data,length,request) && !request->reply &&
+         rrserver_rpc_request_admit(ctx->origin,request->correlation,
+                                    request->expires_utc_ms,now);
+      char reply[RR_RPC_MAX_WIRE+1u]={0};
+      if(ok)ok=rrserver_rpc_services_dispatch(ctx->origin,request,now,reply);
+      g_free(request);
+      if(!ok || !reply[0] ||
+         rrserver_audio_routing_generation()!=ctx->generation)return FALSE;
+      route_context_t answer={.doc=ctx->doc,.graph=ctx->graph,
+         .origin=rrserver_links_node(),
+         .generation=ctx->generation,
+         .reply_only=true,
+         .reply_to_peer=ctx->incoming?ctx->origin:NULL};
+      if(!answer.origin)answer.origin="";
+      gsize delivered=rr_audio_graph_port_emit(
+         answer.graph,
+         target,RR_MSG_PORT_REPLY,RR_AG_SIGNAL_MESSAGE,
+         reply,strlen(reply),receive,&answer);
+      if(delivered && answer.accepted)ctx->accepted++;
+      return delivered && answer.accepted;
+   }
+   if(rpc_client && pin==RR_MSG_PORT_REPLY && !ctx->reply_only) {
+      /* Only a response matching a locally tracked request and the signed
+       * peer identity may become a script event. */
+      if(!ctx->incoming || !ctx->origin ||
+         !rrserver_rpc_pending_accept(ctx->origin,data,length,
+            (uint64_t)(g_get_real_time()/1000)))return FALSE;
+      dict *d=dict_new();
+      if(!d)return FALSE;
+      dict_add(d,"source",ctx->origin);
+      dict_add(d,"client",target);
+      dict_add(d,"wire",(const char *)data);
+      dict_add(d,"authenticated","true");
+      event_emit_dict("routing.server.rpc.reply",NULL,d);
+      dict_free(d);
+      ctx->accepted++;
+      return TRUE;
+   }
+   if(pin!=RR_MSG_PORT_MESSAGE)return FALSE;
    if(rr_audio_route_message_local_pin(node,"MESSAGE IN",false,NULL,NULL)) {
       /* Message bodies delivered to RustyScript must be NUL-free UTF-8. */
       if(memchr(data,0,length) || !g_utf8_validate(data,length,NULL))return FALSE;
@@ -419,7 +475,9 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
    if(!rr_audio_route_message_trunk_config(node,&binding,&output) ||
       (output && !binding.paired) ||
       !cfg_get_bool("mesh.message-trunks.enabled",false) ||
-      !rr_audio_route_message_block_ready(ctx->doc,node->id,false))
+      !rr_audio_route_message_block_ready(ctx->doc,node->id,false) ||
+      (ctx->reply_to_peer &&
+       g_ascii_strcasecmp(binding.remote_node,ctx->reply_to_peer)))
       return FALSE;
    rr_message_trunk_set_active(&binding,true);
    bool ok=rr_message_trunk_forward(&binding,target,pin,signal,data,length,
@@ -436,7 +494,7 @@ bool rrserver_message_routes_emit(const char *id,const char *body) {
       strlen(body)>RR_AG_MESSAGE_MAX_BYTES || !*body)return false;
    message_snapshot_t *snapshot=message_snapshot_acquire();
    if(!snapshot)return false;
-   route_context_t ctx={.doc=snapshot->doc,
+   route_context_t ctx={.doc=snapshot->doc,.graph=snapshot->graph,
       .origin=rrserver_links_node(),.generation=snapshot->generation};
    if(!ctx.origin)ctx.origin="";
    bool ok=false;
@@ -460,7 +518,7 @@ unsigned rrserver_message_routes_ingest(const char *origin,
    message_snapshot_t *snapshot=message_snapshot_acquire();
    if(!snapshot)return 0;
    const rr_audio_route_document_t *doc=snapshot->doc;
-   route_context_t ctx={.doc=doc,.origin=origin,.incoming=true,
+   route_context_t ctx={.doc=doc,.graph=snapshot->graph,.origin=origin,.incoming=true,
                          .generation=snapshot->generation};
    for(unsigned i=0;i<doc->addon_count;i++) {
       const rr_audio_route_addon_t *node=&doc->addons[i];
