@@ -1441,6 +1441,7 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
        * enrolled key, target and replay admission above. Never dispatch an
        * unverified ciphertext or expose plaintext to transit peers. */
       const char *seal_type=dict_get(d,"node.encryption","");
+      const bool secure=!strcmp(seal_type,"rse1");
       if(*seal_type) {
          if(strcmp(seal_type,"rse1")) {
             Log(LOG_WARN,"mesh.security","Unknown sealed event version from %s",origin);
@@ -1502,15 +1503,16 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
       /* The typed trunk receiver is sourced from the ACTIVE saved routing
        * graph, not from topic names alone. No default script execution. */
       if(g_str_has_prefix(topic,"user.trunk.")) {
-         (void)rrserver_message_routes_ingest(origin,topic,body);
+         (void)rrserver_message_routes_ingest_ex(origin,topic,body,secure);
          goto done;
       }
       /* RPC responses are only delivered if this server actually sent
        * the matching request to this authenticated origin. An unsolicited,
        * replayed, mistargeted or expired reply must not reach scripts. */
       if(!strcmp(topic,"user.rpc.reply")) {
-         if(!rrserver_rpc_pending_accept(origin,body,body_len,
-                           (uint64_t)(g_get_real_time()/1000))) {
+         if(!rrserver_rpc_pending_accept_for_client_ex(origin,NULL,body,
+                           body_len,(uint64_t)(g_get_real_time()/1000),
+                           secure)) {
             Log(LOG_WARN,"mesh.rpc",
                "Dropped unsolicited, mismatched, duplicate or expired RPC reply from %s",origin);
             goto done;
@@ -1526,6 +1528,7 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
             dict_add(reply,"status",parsed->method);
             dict_add(reply,"body",parsed->body);
             dict_add(reply,"authenticated","true");
+            dict_add(reply,"secure",secure?"true":"false");
             event_emit_dict("cluster.rpc.response",NULL,reply);
             dict_free(reply);
          }
@@ -1556,7 +1559,7 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
          bool handled=registered &&
             rrserver_rpc_services_dispatch(origin,request,now_ms,response);
          if(handled) {
-            if(!rrserver_relay_node_message(origin,"user.rpc.reply",response))
+            if(!rrserver_relay_node_message_ex(origin,"user.rpc.reply",response,secure))
                Log(LOG_WARN,"mesh.rpc",
                    "Unable to route registered RPC response to %s",origin);
             g_free(request);
@@ -1575,6 +1578,7 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
          dict_add(notice,"topic",topic);
          dict_add(notice,"body",body);
          dict_add(notice,"authenticated","true");
+         dict_add(notice,"secure",secure?"true":"false");
          /* No PTT, CAT, GPIO, filesystem or arbitrary command capability. */
          event_emit_dict("cluster.node.message",NULL,notice);
          dict_free(notice);
