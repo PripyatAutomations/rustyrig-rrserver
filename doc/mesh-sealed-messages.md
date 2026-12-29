@@ -5,8 +5,10 @@ implemented on v1.2.1-pre; multi-server testing pending**.
 `secure=true` uses X25519/HKDF/AES-GCM in addition to signed mesh
 node-events. A missing or untrusted destination key rejects the send.
 Ordinary nonsecure messages remain signed but visible to intermediate
-servers. The separate remote-admin request/reply transport (including
-server configuration editing) is NOT encrypted by this feature yet.
+servers. Remote `server-config-*` admin requests now also use sealed
+`relay-request` packets, and the owning server encrypts their catalog
+rows and error responses on the return `relay-reply` path. No unsigned or
+plaintext fallback is allowed for requests that require sealing.
 
 ## Goals
 
@@ -127,8 +129,20 @@ the sender and opens `node.encryption=rse1` only at the destination. The
 current 4096-character wire-body limit restricts encrypted application
 payloads to roughly 3 KiB once base64 and the 96-byte envelope are included.
 
-**Configuration confidentiality remains a distinct work item:** the admin
-protocol's `relay-request`/`relay-reply` packets are signed but not yet
-end-to-end encrypted. They must use a compatible sealed transport before
-sensitive remote configuration edits are advertised as private from transit
-servers.
+**Remote configuration:** when a client routes a `server-config-*`
+admin action across the mesh, the originating rrserver encrypts the entire
+original JSON request to the destination's validated X25519 public key.
+The signed relay envelope retains only the routing fields and deadline.
+After validating the original Ed25519 signature and anti-replay nonce,
+the destination decrypts and applies its normal remote-admin privilege
+and CAS checks. The virtual remote session records the secure request,
+and server-config-catalog replies and errors are encrypted to the origin.
+The origin refuses a plaintext catalog reply on a session that required
+encryption. Direct client-to-server administration still uses its existing
+authenticated TLS session, without introducing unnecessary mesh wrapping.
+
+This is NOT a generic private tunnel for all admin traffic. Other remote
+admin commands remain on their existing signed protocol unless separately
+marked for secure transport, and ordinary media streams are unchanged.
+Intermediate mesh servers still see origin/destination, session, timestamps,
+packet length and delivery timing.
