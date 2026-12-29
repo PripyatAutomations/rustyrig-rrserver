@@ -443,6 +443,110 @@ static char *node_seal_context(const char *origin,const char *dest,
       strlen(origin),origin,strlen(dest),dest,
       strlen(topic),topic,strlen(key_b64),key_b64);
 }
+/* Confidential relay admin requests preserve the original signed principal,
+ * destination and session. Hop servers see only their signed routing envelope
+ * and deadline; encrypted JSON is opened at the final destination. */
+static char *relay_seal_context(const char *origin,const char *dest,
+                               const char *kind,const char *session,
+                               const char *username,const char *key_b64) {
+   if(!origin || !dest || !kind || !key_b64)return NULL;
+   if(!session)session="";
+   if(!username)username="";
+   return g_strdup_printf("rustyrig.relay.rse1|%zu:%s|%zu:%s|%zu:%s|%zu:%s|%zu:%s|%zu:%s",
+      strlen(origin),origin,strlen(dest),dest,strlen(kind),kind,
+      strlen(session),session,strlen(username),username,
+      strlen(key_b64),key_b64);
+}
+bool rr_relay_packet_ex(const char *dest,const char *kind,
+                        const char *session,const char *username,
+                        dict *payload,bool secure) {
+   if(!secure)return rr_relay_packet(dest,kind,session,username,payload);
+   if(!dest || !kind || !payload ||
+      (strcmp(kind,"request") && strcmp(kind,"reply")))return false;
+   uint8_t recipient[32]={0},blob[RR_MESH_SEAL_MAX_PLAIN+RR_MESH_SEAL_OVERHEAD];
+   size_t sealed_len=0;
+   bool ok=rrserver_relay_node_encryption_key(dest,recipient);
+   char *key_b64=ok?g_base64_encode(recipient,32):NULL;
+   char *aad=key_b64?relay_seal_context(rrserver_links_node(),dest,kind,
+                                        session,username,key_b64):NULL;
+   dict *clear=dict_clone(payload);
+   /* A signed relay must never launder client-authored identity assertions. */
+   if(clear) {
+      GPtrArray *bad=g_ptr_array_new_with_free_func(g_free);
+      int at=0;const char *field;char *value;
+      while((at=dict_enumerate(clear,at,&field,&value))>=0)
+         if(g_str_has_prefix(field,"identity.") ||
+            !strcmp(field,"relay.sealed") || !strcmp(field,"relay.ip"))
+            g_ptr_array_add(bad,g_strdup(field));
+      for(guint i=0;i<bad->len;i++)
+         dict_del(clear,g_ptr_array_index(bad,i));
+      g_ptr_array_free(bad,TRUE);
+   }
+   char *json=clear?dict2json(clear):NULL;
+   dict *outer=dict_new();
+   ok=ok && aad && json && outer && strlen(json)<=RR_MESH_SEAL_MAX_PLAIN &&
+      rr_mesh_seal_encrypt(recipient,aad,strlen(aad),json,strlen(json),
+                           blob,sizeof(blob),&sealed_len);
+   char *b64=ok?g_base64_encode(blob,sealed_len):NULL;
+   ok=b64 && strlen(b64)<=4096u;
+   if(ok) {
+      dict_add(outer,"relay.encryption","rse1");
+      dict_add(outer,"relay.ciphertext",b64);
+      if(!strcmp(kind,"request"))
+         dict_add(outer,"relay.deadline",dict_get(payload,"relay.deadline",""));
+      ok=rr_relay_packet(dest,kind,session,username,outer);
+   }
+   g_free(b64);
+   dict_free(outer);
+   dict_free(clear);
+   free(json);
+   g_free(aad);
+   g_free(key_b64);
+   OPENSSL_cleanse(blob,sizeof(blob));
+   OPENSSL_cleanse(recipient,sizeof(recipient));
+   return ok;
+}
+/* Only call AFTER verifying the Ed25519 origin signature and replay nonce.
+ * The signed outer envelope binds routing metadata to the ciphertext. */
+static dict *relay_seal_open(dict *signed_payload,const char *origin,
+                             const char *dest,const char *kind,
+                             const char *session,const char *username) {
+   if(!signed_payload || strcmp(dict_get(signed_payload,"relay.encryption",""),
+                                "rse1"))return NULL;
+   const char *encoded=dict_get(signed_payload,"relay.ciphertext","");
+   size_t n=strlen(encoded);
+   if(!n || n>4096 || (n&3u))return NULL;
+   gsize length=0;
+   guchar *wire=g_base64_decode(encoded,&length);
+   char *canonical=wire?g_base64_encode(wire,length):NULL;
+   const char *key=rr_mesh_seal_identity_public_base64();
+   char *aad=key?relay_seal_context(origin,dest,kind,session,username,key):NULL;
+   uint8_t plain[RR_MESH_SEAL_MAX_PLAIN+1u]={0};
+   size_t written=0;
+   bool valid=wire && canonical && !strcmp(canonical,encoded) && aad &&
+      rr_mesh_seal_identity_decrypt(aad,strlen(aad),wire,length,
+                    plain,RR_MESH_SEAL_MAX_PLAIN,&written) &&
+      written<=RR_MESH_SEAL_MAX_PLAIN &&
+      !memchr(plain,0,written) &&
+      g_utf8_validate((char *)plain,written,NULL);
+   dict *result=NULL;
+   if(valid) {
+      plain[written]=0;
+      result=json2dict((char *)plain);
+      if(result && !strcmp(kind,"request")) {
+         const char *outer_deadline=dict_get(signed_payload,"relay.deadline","");
+         if(strcmp(dict_get(result,"relay.deadline",""),outer_deadline)) {
+            dict_free(result);
+            result=NULL;
+         }
+      }
+   }
+   OPENSSL_cleanse(plain,sizeof(plain));
+   g_free(aad);
+   g_free(canonical);
+   g_free(wire);
+   return result;
+}
 bool rrserver_relay_node_message_ex(const char *dest,
                                     const char *topic,const char *body,
                                     bool secure) {
