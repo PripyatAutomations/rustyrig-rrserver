@@ -35,6 +35,30 @@ typedef struct {
    rr_compound_page_type_t page_type;
 } rrserver_ic_host_info_t;
 size_t rrserver_audio_routing_ic_hosts(rrserver_ic_host_info_t *out,size_t capacity);
+/* Headless native IC primitive inventory from the SAME published plan
+ * as ic_hosts(). Each occurrence, including two placements of the same
+ * definition, has an independently qualified path. Never use the catalog
+ * definition ID or UI label as an execution/module identity.
+ *
+ * This is a prepared manifest, not a worker handle. The patchbay host must
+ * validate provider ABI, permissions, clocks and PTT interlocks, then stage
+ * and publish its live module graph transactionally. */
+typedef struct {
+   char instance_path[RR_COMPOUND_PATH_MAX];
+   char plugin_id[160],provider[64];
+   unsigned island;
+} rrserver_ic_native_info_t;
+size_t rrserver_audio_routing_ic_native_nodes(
+   rrserver_ic_native_info_t *out,size_t capacity);
+/* Only the exact validated, typed connections between native primitives.
+ * Pins use stable public/provider socket names, never layout coordinates. */
+typedef struct {
+   char source[RR_COMPOUND_PATH_MAX], output[RR_COMPOUND_NAME_MAX];
+   char target[RR_COMPOUND_PATH_MAX], input[RR_COMPOUND_NAME_MAX];
+   uint32_t signal_type,rate_hz;
+} rrserver_ic_native_wire_info_t;
+size_t rrserver_audio_routing_ic_native_wires(
+   rrserver_ic_native_wire_info_t *out,size_t capacity);
 
 rrserver_audio_route_t rrserver_audio_routing_current(void);
 rrserver_audio_route_t rrserver_audio_routing_current_rig(const char *rig_uuid);
