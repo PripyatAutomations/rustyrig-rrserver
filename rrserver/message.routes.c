@@ -377,7 +377,7 @@ typedef struct {
    /* An RPC reply caused by an authenticated incoming request must leave
     * only toward that very peer, even if the saved graph has more cables. */
    const char *reply_to_peer;
-   bool reply_only;
+   bool reply_only, trunk_only;
    uint64_t generation;
 } route_context_t;
 static const rr_audio_route_addon_t *lookup(const rr_audio_route_document_t *doc,
@@ -405,6 +405,12 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
       !g_utf8_validate(data,length,NULL))return FALSE;
    const rr_audio_route_addon_t *node=lookup(ctx->doc,target);
    if(!node)return FALSE;
+   if(ctx->trunk_only) {
+      rr_message_trunk_t trunk={0};
+      bool output=false;
+      if(!rr_audio_route_message_trunk_config(node,&trunk,&output) ||
+         (output && !trunk.paired))return FALSE;
+   }
    const bool rpc_service=!strcmp(node->plugin_id,RR_AUDIO_ROUTE_RPC_SERVICE_PLUGIN);
    const bool rpc_client=!strcmp(node->plugin_id,RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN);
    if(rpc_service && pin==RR_MSG_PORT_REQUEST && !ctx->reply_only) {
@@ -425,7 +431,7 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
       route_context_t answer={.doc=ctx->doc,.graph=ctx->graph,
          .origin=rrserver_links_node(),
          .generation=ctx->generation,
-         .reply_only=true,
+         .reply_only=true,.trunk_only=true,
          .reply_to_peer=ctx->incoming?ctx->origin:NULL};
       if(!answer.origin)answer.origin="";
       gsize delivered=rr_audio_graph_port_emit(
@@ -507,6 +513,77 @@ bool rrserver_message_routes_emit(const char *id,const char *body) {
                   RR_MSG_PORT_MESSAGE,RR_AG_SIGNAL_MESSAGE,
                   body,strlen(body),receive,&ctx);
       ok=delivered>0 && ctx.accepted>0;
+   }
+   message_snapshot_release(snapshot);
+   return ok;
+}
+bool rrserver_message_routes_rpc_request(const char *id,
+   const char *method,const char *body,char correlation[37]) {
+   if(correlation)correlation[0]=0;
+   if(!id || !method || !body || !correlation ||
+      !cfg_get_bool("mesh.node-messages.enabled",false) ||
+      !cfg_get_bool("mesh.message-trunks.enabled",false) ||
+      strlen(method)>RR_RPC_MAX_METHOD ||
+      strlen(body)>RR_RPC_MAX_WIRE)return false;
+   message_snapshot_t *snapshot=message_snapshot_acquire();
+   if(!snapshot)return false;
+   const rr_audio_route_addon_t *client=lookup(snapshot->doc,id);
+   const rr_audio_route_addon_t *out=NULL;
+   unsigned matches=0;
+   if(client && rr_audio_route_rpc_pin(client,"REQUEST OUT",true,NULL,NULL))
+      for(unsigned i=0;i<snapshot->doc->ic_link_count;i++) {
+         const rr_audio_route_ic_link_t *wire=&snapshot->doc->ic_links[i];
+         if(strcmp(wire->source,id) ||
+            strcmp(wire->source_pin,"REQUEST OUT") ||
+            strcmp(wire->target_pin,"MESSAGE IN"))continue;
+         const rr_audio_route_addon_t *candidate=lookup(snapshot->doc,wire->target);
+         rr_message_trunk_t trunk={0};
+         bool output=false;
+         if(candidate &&
+            rr_audio_route_message_trunk_config(candidate,&trunk,&output) &&
+            (!output || trunk.paired) &&
+            rr_audio_route_message_rpc_block_ready(snapshot->doc,
+               candidate->id,false)) {
+            out=candidate;
+            matches++;
+         }
+      }
+   rr_message_trunk_t binding={0};
+   bool ok=matches==1 && out &&
+      rr_audio_route_message_trunk_config(out,&binding,NULL);
+   if(ok) {
+      rr_rpc_message_t *request=g_new0(rr_rpc_message_t,1);
+      char *nonce=g_uuid_string_random();
+      char wire[RR_RPC_MAX_WIRE+1u]={0};
+      const uint64_t now=(uint64_t)(g_get_real_time()/1000);
+      const uint64_t expiry=now+30000u;
+      ok=request && nonce && g_uuid_string_is_valid(nonce);
+      if(ok) {
+         g_strlcpy(request->correlation,nonce,sizeof(request->correlation));
+         g_strlcpy(request->method,method,sizeof(request->method));
+         g_strlcpy(request->body,body,sizeof(request->body));
+         request->expires_utc_ms=expiry;
+         ok=rr_rpc_message_encode(request,wire) &&
+            rrserver_rpc_pending_add(request->correlation,
+               binding.remote_node,expiry);
+         if(ok) {
+            route_context_t ctx={.doc=snapshot->doc,
+               .graph=snapshot->graph,
+               .origin=rrserver_links_node(),
+               .generation=snapshot->generation,
+               .reply_only=true,.trunk_only=true,
+               .reply_to_peer=binding.remote_node};
+            if(!ctx.origin)ctx.origin="";
+            ok=rr_audio_graph_port_emit(snapshot->graph,id,
+                 RR_MSG_PORT_REQUEST,RR_AG_SIGNAL_MESSAGE,
+                 wire,strlen(wire),receive,&ctx)>0 && ctx.accepted>0;
+            if(ok)
+               g_strlcpy(correlation,request->correlation,37);
+            else rrserver_rpc_pending_remove(request->correlation);
+         }
+      }
+      g_free(nonce);
+      g_free(request);
    }
    message_snapshot_release(snapshot);
    return ok;
