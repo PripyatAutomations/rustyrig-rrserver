@@ -377,7 +377,7 @@ typedef struct {
    /* An RPC reply caused by an authenticated incoming request must leave
     * only toward that very peer, even if the saved graph has more cables. */
    const char *reply_to_peer;
-   bool reply_only, trunk_only;
+   bool reply_only, trunk_only, secure;
    uint64_t generation;
 } route_context_t;
 static const rr_audio_route_addon_t *lookup(const rr_audio_route_document_t *doc,
@@ -388,8 +388,9 @@ static const rr_audio_route_addon_t *lookup(const rr_audio_route_document_t *doc
 }
 static bool send_to_node(const char *node,const char *topic,
                          const char *body,void *unused) {
-   (void)unused;
-   return rrserver_relay_node_message(node,topic,body);
+   route_context_t *ctx=unused;
+   return rrserver_relay_node_message_ex(node,topic,body,
+                                         ctx && ctx->secure);
 }
 /* Generic typed graph delivery. Only saved MESSAGE sinks and outbound
  * trunks may consume. An inbound network packet may NEVER be relayed into
@@ -430,7 +431,7 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
       if(!ok || !reply[0] ||
          rrserver_audio_routing_generation()!=ctx->generation)return FALSE;
       route_context_t answer={.doc=ctx->doc,.graph=ctx->graph,
-         .origin=rrserver_links_node(),
+         .origin=rrserver_links_node(),.secure=ctx->secure,
          .generation=ctx->generation,
          .reply_only=true,.trunk_only=true,
          .reply_to_peer=ctx->incoming?ctx->origin:NULL};
@@ -467,6 +468,7 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
       dict_add(d,"body",reply->body);
       dict_add(d,"wire",wire_text);
       dict_add(d,"authenticated","true");
+      dict_add(d,"secure",ctx->secure?"true":"false");
       g_free(reply);
       event_emit_dict("routing.server.rpc.reply",NULL,d);
       dict_free(d);
@@ -485,6 +487,7 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
       dict_add(d,"sink",target);
       dict_add(d,"body",body);
       dict_add(d,"authenticated",ctx->incoming?"true":"local");
+      dict_add(d,"secure",ctx->secure?"true":"false");
       event_emit_dict("routing.server.message",NULL,d);
       dict_free(d);
       ctx->accepted++;
@@ -503,7 +506,7 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
       return FALSE;
    rr_message_trunk_set_active(&binding,true);
    bool ok=rr_message_trunk_forward(&binding,target,pin,signal,data,length,
-                                    send_to_node,NULL);
+                                    send_to_node,ctx);
    if(ok)ctx->accepted++;
    return ok;
 }
@@ -511,13 +514,15 @@ static bool source_valid(const rr_audio_route_document_t *doc,const char *id) {
    const rr_audio_route_addon_t *a=lookup(doc,id);
    return a && rr_audio_route_message_local_pin(a,"MESSAGE OUT",true,NULL,NULL);
 }
-bool rrserver_message_routes_emit(const char *id,const char *body) {
+bool rrserver_message_routes_emit_ex(const char *id,const char *body,
+                                     bool secure) {
    if(!id || !body || !cfg_get_bool("mesh.message-trunks.enabled",false) ||
       strlen(body)>RR_AG_MESSAGE_MAX_BYTES || !*body)return false;
    message_snapshot_t *snapshot=message_snapshot_acquire();
    if(!snapshot)return false;
    route_context_t ctx={.doc=snapshot->doc,.graph=snapshot->graph,
-      .origin=rrserver_links_node(),.generation=snapshot->generation};
+      .origin=rrserver_links_node(),.generation=snapshot->generation,
+      .secure=secure};
    if(!ctx.origin)ctx.origin="";
    bool ok=false;
    if(source_valid(snapshot->doc,id)) {
@@ -529,8 +534,8 @@ bool rrserver_message_routes_emit(const char *id,const char *body) {
    message_snapshot_release(snapshot);
    return ok;
 }
-bool rrserver_message_routes_rpc_request(const char *id,
-   const char *method,const char *body,char correlation[37]) {
+bool rrserver_message_routes_rpc_request_ex(const char *id,
+   const char *method,const char *body,bool secure,char correlation[37]) {
    if(correlation)correlation[0]=0;
    if(!id || !method || !body || !correlation ||
       !cfg_get_bool("mesh.node-messages.enabled",false) ||
@@ -585,7 +590,7 @@ bool rrserver_message_routes_rpc_request(const char *id,
                .graph=snapshot->graph,
                .origin=rrserver_links_node(),
                .generation=snapshot->generation,
-               .reply_only=true,.trunk_only=true,
+               .reply_only=true,.trunk_only=true,.secure=secure,
                .reply_to_peer=binding.remote_node};
             if(!ctx.origin)ctx.origin="";
             ok=rr_audio_graph_port_emit(snapshot->graph,id,
@@ -616,8 +621,8 @@ bool rrserver_message_routes_rpc_request(const char *id,
    message_snapshot_release(snapshot);
    return ok;
 }
-unsigned rrserver_message_routes_ingest(const char *origin,
-                                       const char *topic,const char *body) {
+unsigned rrserver_message_routes_ingest_ex(const char *origin,
+                     const char *topic,const char *body,bool secure) {
    if(!origin || !topic || !body ||
       !cfg_get_bool("mesh.message-trunks.enabled",false) ||
       !g_uuid_string_is_valid(origin) ||
@@ -628,7 +633,7 @@ unsigned rrserver_message_routes_ingest(const char *origin,
    if(!snapshot)return 0;
    const rr_audio_route_document_t *doc=snapshot->doc;
    route_context_t ctx={.doc=doc,.graph=snapshot->graph,.origin=origin,.incoming=true,
-                         .generation=snapshot->generation};
+                         .generation=snapshot->generation,.secure=secure};
    for(unsigned i=0;i<doc->addon_count;i++) {
       const rr_audio_route_addon_t *node=&doc->addons[i];
       rr_message_trunk_t binding={0};
@@ -647,3 +652,15 @@ unsigned rrserver_message_routes_ingest(const char *origin,
    message_snapshot_release(snapshot);
    return delivered;
 }
+bool rrserver_message_routes_emit(const char *id,const char *body) {
+   return rrserver_message_routes_emit_ex(id,body,false);
+}
+bool rrserver_message_routes_rpc_request(const char *id,
+   const char *method,const char *body,char correlation[37]) {
+   return rrserver_message_routes_rpc_request_ex(id,method,body,false,correlation);
+}
+unsigned rrserver_message_routes_ingest(const char *origin,
+                                       const char *topic,const char *body) {
+   return rrserver_message_routes_ingest_ex(origin,topic,body,false);
+}
+
