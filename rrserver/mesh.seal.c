@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 /* SPDX-License-Identifier: GPL-2.0-only
  * Encryption is separate from the signed mesh transport. This primitive
  * cannot be enabled without signed key discovery and destination admission. */
