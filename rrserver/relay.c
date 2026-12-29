@@ -2034,6 +2034,19 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
                 rrserver_links_format_node(origin, label, sizeof(label)), id, dict_get(d, "msg.type", ""));
             goto done;
          }
+         const char *encryption=dict_get(d,"relay.encryption","");
+         if(*encryption) {
+            if(strcmp(encryption,"rse1"))goto done;
+            dict *decrypted=relay_seal_open(d,origin,dest,kind,id,
+                                     dict_get(envelope,"username",""));
+            if(!decrypted) {
+               Log(LOG_WARN,"mesh.security",
+                   "Dropped sealed remote reply from %s: authentication failed",origin);
+               goto done;
+            }
+            dict_free(d);
+            d=decrypted;
+         } else if(*dict_get(d,"relay.ciphertext",""))goto done;
          rr_relay_strip_catalog_identity(d);
          dict_del(d, "identity.destination");
          dict_del(d, "identity.username");
