@@ -125,6 +125,7 @@ size_t rrserver_rpc_pending_expire_clients(uint64_t now,
 typedef struct {
    char origin[37],correlation[37];
    uint64_t expires;
+   bool secure,secure_known;
 } rpc_seen;
 static rpc_seen seen[RR_SERVER_RPC_MAX_REQUEST_SEEN];
 static size_t seen_used;
@@ -167,6 +168,27 @@ bool rrserver_rpc_request_admit_ex(const char *origin,const char *id,
    entry->expires=expires;
    stats.inbound_accepted++;
    return true;
+}
+bool rrserver_rpc_request_mark_secure(const char *origin,
+                                      const char *id,bool secure) {
+   if(!origin || !id)return false;
+   for(size_t i=0;i<seen_used;i++) {
+      if(g_ascii_strcasecmp(seen[i].origin,origin) ||
+         g_ascii_strcasecmp(seen[i].correlation,id))continue;
+      if(seen[i].secure_known)return seen[i].secure==secure;
+      seen[i].secure=secure;
+      seen[i].secure_known=true;
+      return true;
+   }
+   return false;
+}
+bool rrserver_rpc_request_is_secure(const char *origin,const char *id) {
+   if(!origin || !id)return false;
+   for(size_t i=0;i<seen_used;i++)
+      if(!g_ascii_strcasecmp(seen[i].origin,origin) &&
+         !g_ascii_strcasecmp(seen[i].correlation,id) &&
+         seen[i].secure_known)return seen[i].secure;
+   return false;
 }
 bool rrserver_rpc_request_admit(const char *origin,const char *id,
                                 uint64_t expires,uint64_t now) {
