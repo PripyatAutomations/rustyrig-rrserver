@@ -726,7 +726,21 @@ const char *rrserver_relay_node_capabilities(const char *node) {
 }
 
 bool rrserver_relay_node_supports(const char *node, const char *feature) {
-   return rr_wire_feature_has(rrserver_relay_node_capabilities(node), feature);
+   if(!feature || !*feature)return false;
+   /* Full nodes have the complete current protocol baseline. Preserve the
+    * legacy feature queries while making future downgrade opt-in only. */
+   if(rr_relay_local_owner(node))
+      return rr_wire_feature_has(rrserver_local_node_capabilities(),feature);
+   const char *advertised=rrserver_relay_node_capabilities(node);
+   if(!advertised)return false;
+   struct catalog *entry=rr_relay_find_catalog(node);
+   const char *profile=entry?
+      dict_get(entry->descriptor,"protocol.profile",""):"";
+   if(*profile && strcmp(profile,RR_NODE_PROFILE_FULL) &&
+      strcmp(profile,RR_NODE_PROFILE_LWP))return false;
+   /* No LWP implementation currently exists. Do not accidentally treat an
+    * unknown peer, or a missing profile, as an ESP32 lightweight node. */
+   return rr_wire_feature_has(advertised,feature);
 }
 bool rrserver_relay_node_encryption_key(const char *node,unsigned char key[32]) {
    if(!node || !key || !rr_object_uuid_valid(node))return false;
@@ -1102,6 +1116,7 @@ static void add_object(const char *uuid, const char *type, const char *owner, co
    if (!strcmp(type, "node")) {
       dict_add(d, "object.description", cfg_get("station.description"));
       dict_add(d, "object.location", cfg_get("station.location"));
+      dict_add(d, "protocol.profile", RR_NODE_PROFILE_FULL);
       dict_add(d, "object.capabilities", rrserver_local_node_capabilities());
       const char *encryption_key=rr_mesh_seal_identity_public_base64();
       if(encryption_key) {
