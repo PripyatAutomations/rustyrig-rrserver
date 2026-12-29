@@ -34,6 +34,11 @@ size_t rrserver_rpc_pending_expire(uint64_t now_utc_ms,
  * complete envelope, and both caches are process-local, not durable. */
 bool rrserver_rpc_request_admit(const char *origin,const char *correlation,
                                 uint64_t expires_utc_ms,uint64_t now_utc_ms);
+/* Sets retry=true only for the same authenticated peer/correlation/expiry.
+ * Registered services may return their cached response. Data-only script
+ * fallback must not emit a second event for such a retry. */
+bool rrserver_rpc_request_admit_ex(const char *origin,const char *correlation,
+    uint64_t expires_utc_ms,uint64_t now_utc_ms,bool *retry);
 typedef struct {
    uint64_t outbound_registered, outbound_completed;
    uint64_t outbound_rejected, outbound_expired;
