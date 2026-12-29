@@ -319,6 +319,15 @@ static void server_ic_native_manifest_test(void) {
       rr_compound_plan_port_count(bound)==8 &&
       rr_compound_plan_wire_count(bound)==2);
    assert(!rrserver_audio_routing_ic_stage_complete(staged));
+   assert(rrserver_audio_routing_ic_stage_schedule_count(staged)==4);
+   rrserver_ic_module_status_info_t ordered[4]={0};
+   for(unsigned i=0;i<4;i++)
+      assert(rrserver_audio_routing_ic_stage_schedule_at(staged,i,&ordered[i]));
+   assert(!strcmp(ordered[0].plugin_id,"rr:test-filter"));
+   assert(!strcmp(ordered[1].plugin_id,"rr:test-meter"));
+   assert(!strcmp(ordered[2].plugin_id,"rr:test-filter"));
+   assert(!strcmp(ordered[3].plugin_id,"rr:test-meter"));
+   assert(!rrserver_audio_routing_ic_stage_schedule_at(staged,4,&ordered[0]));
    assert(rrserver_audio_routing_ic_stage_generation(staged)==
       rrserver_audio_routing_generation());
    assert(rrserver_audio_routing_ic_stage_current(staged));
