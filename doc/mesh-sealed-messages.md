@@ -1,10 +1,12 @@
-# End-to-end encrypted mesh messages (proposed RSE1)
+# End-to-end encrypted mesh messages (RSE1)
 
-Status: **crypto primitive implemented; not yet an enabled transport**.
-No caller may claim confidentiality merely because the outer transport is
-TLS or the node-event envelope is signed. `secure=true` must never downgrade
-to plaintext. Current RPC, MESSAGE and event transport is **signed but
-visible to intermediate mesh servers**.
+Status: **end-to-end encrypted node-event, MESSAGE and RPC transport
+implemented on v1.2.1-pre; multi-server testing pending**.
+`secure=true` uses X25519/HKDF/AES-GCM in addition to signed mesh
+node-events. A missing or untrusted destination key rejects the send.
+Ordinary nonsecure messages remain signed but visible to intermediate
+servers. The separate remote-admin request/reply transport (including
+server configuration editing) is NOT encrypted by this feature yet.
 
 ## Goals
 
@@ -30,8 +32,8 @@ for example:
 
 - `mesh.encryption.scheme=x25519-hkdf-sha256-aes256gcm-rse1`
 - `mesh.encryption.public-key=<base64 raw 32-byte X25519 key>`
-- `mesh.encryption.key-id=<stable fingerprint of encryption public key>`
-- `mesh.encryption.capabilities=rpc,message,event`
+- `object.capabilities` contains `relay.sealed-rse1` on the signed node
+  descriptor.
 
 These fields are signed by the existing Ed25519 node owner exactly like
 other catalog attributes, including version/revision and pinned signing
@@ -67,31 +69,41 @@ signature, enrolled signing-key, routing and replay admission. Verify
 AES-GCM authentication before exposing even one plaintext byte to scripts.
 Never log decrypted secrets or put them in resource-catalog snapshots.
 
-The primitive is deliberately NOT auto-linked to message ingress until
-persistent keys, signed advertisement, verified key lookup, canonical AAD,
-envelope version negotiation and receive-side gating are implemented.
+At startup the server loads or creates `server-x25519.key` under the
+existing protected identity directory; absent or insecure key storage is a
+startup error. Node descriptors publish the X25519 public key under the
+already signed Ed25519 catalog entry. The sender looks it up only from its
+locally admitted node descriptor. The recipient verifies the signed sender
+and nonce before decrypting; malformed, unknown-version, mistargeted or
+wrong-key ciphertext is discarded before dispatch.
+
 The public `rrserver_relay_node_message_ex(..., secure)` entry point
-explicitly rejects `secure=true` for now. Its legacy wrapper sends
-only ordinary signed plaintext events, preserving existing behavior.
-A returned success from the legacy API must never be labeled encrypted.
+encrypts when `secure=true`; its legacy wrapper still sends signed plaintext.
+`rrserver_message_routes_rpc_request_ex` and
+`rrserver_message_routes_emit_ex` provide graph-bound secure sends.
+The boolean `secure` is never a claim that plaintext content is confidential.
 
 ## API / UX
 
-- Remote RPC Client and Remote Trunk Properties: **Secure messages**
-  checkbox (default off for compatibility). Disable it with explanatory text
-  if the selected receiver has no verified RSE1 capability.
-- RustyScript message/RPC API: `secure=true` overrides block default.
-  Per-message false is allowed only if the block/site policy permits it.
-- Site policy may require encryption for a class of messages; a required
-  secure send that cannot obtain a verified recipient key MUST FAIL with a
-  correlated error and MUST NOT SEND plaintext.
+- Remote RPC Client Properties has a **Secure messages** checkbox.
+  Saved RPC Client state is `secure`; an explicit per-send `secure=true`
+  can also enforce confidentiality.
+- Remote Trunk Properties do not yet have the checkbox; script send flags
+  provide opt-in confidentiality for MESSAGE trunks.
+- RustyScript APIs take an optional trailing boolean: `cluster.node.send`,
+  `cluster.rpc.request`, `routing.server.message.emit`, and
+  `routing.server.rpc.request`. On an RPC Client block with Secure messages
+  enabled, the saved property forces encryption even when omitted.
+- A required secure send with no verified recipient key fails and
+  never sends plaintext. Automatic site-wide mandatory-encryption policies
+  are not yet implemented.
 - Secure replies inherit the request confidentiality requirement; a secure
   RPC must never produce a plaintext reply or plaintext error body.
 - Encryption is independent of authorization: the destination still checks
   per-method privileges, remote-admin grants, graph wiring and PTT safety.
-- The UI should distinguish `Signed`, `Signed + Encrypted`, and
-  `Unsupported / Key unavailable`. Neither queue success nor signature
-  verification alone proves remote execution.
+- Neither queue success nor signature verification alone proves remote
+  execution. A future UI refinement can display the verified peer's current
+  encryption capability and provide a detailed failure reason.
 - No implicit encryption of PCM/waterfall streams. Those need separately
   negotiated AEAD stream keys and careful key rotation/replay handling, not
   per-frame signing/ephemeral ECDH.
@@ -99,14 +111,24 @@ A returned success from the legacy API must never be labeled encrypted.
 ## Tests and rollout gates
 
 Opt-in primitive regression: `make test-rrserver-mesh-seal` (no automatic CI).
-End-to-end tests are required before enabling the checkbox: wrong recipient,
+The checkbox is enabled on the prerelease branch for coordinated tester
+builds; do not promote until actual multi-server verification.
+End-to-end tests still needed: wrong recipient,
 key substitution, signed catalog mutation, malformed base64/key IDs, expired
 keys, missing catalog, altered AAD fields, bad tag/nonce, replay, retry after
 reconnect, multi-hop forwarding with encrypted payload unchanged, double
 encryption and oversized payloads. Validate signed/replayed RPC replies and
 the absence of plaintext in intermediate-server logs.
 
-Encryption interoperability must be explicitly version/capability negotiated
-and should reject unknown versions rather than falling back to `RRPC1`
-plaintext. The node-event handler currently rejects unsupported packets
-bearing `node.encryption`, preserving a fail-closed migration boundary.
+Encryption uses the signed catalog's `relay.sealed-rse1` capability and
+`mesh.encryption.scheme` plus the exact public key. Unknown versions are
+rejected rather than falling back to plaintext; the receiver authenticates
+the sender and opens `node.encryption=rse1` only at the destination. The
+current 4096-character wire-body limit restricts encrypted application
+payloads to roughly 3 KiB once base64 and the 96-byte envelope are included.
+
+**Configuration confidentiality remains a distinct work item:** the admin
+protocol's `relay-request`/`relay-reply` packets are signed but not yet
+end-to-end encrypted. They must use a compatible sealed transport before
+sensitive remote configuration edits are advertised as private from transit
+servers.
