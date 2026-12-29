@@ -9,6 +9,99 @@
 #include <string.h>
 #include <limits.h>
 
+#include <glib.h>
+#include <glib/gstdio.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#include <stdio.h>
+
+static uint8_t local_private[32],local_public[32];
+static char *local_public_b64;
+void rr_mesh_seal_identity_fini(void) {
+   OPENSSL_cleanse(local_private,sizeof(local_private));
+   memset(local_public,0,sizeof(local_public));
+   g_clear_pointer(&local_public_b64,g_free);
+}
+const char *rr_mesh_seal_identity_public_base64(void) {
+   return local_public_b64;
+}
+bool rr_mesh_seal_identity_public(uint8_t pub[32]) {
+   if(!pub || !local_public_b64)return false;
+   memcpy(pub,local_public,32);
+   return true;
+}
+static bool exact_io(int fd,uint8_t *data,size_t n,bool write_data) {
+   size_t done=0;
+   while(done<n) {
+      ssize_t rc=write_data?write(fd,data+done,n-done):
+                            read(fd,data+done,n-done);
+      if(rc<0 && errno==EINTR)continue;
+      if(rc<=0)return false;
+      done+=(size_t)rc;
+   }
+   return true;
+}
+bool rr_mesh_seal_identity_init(const char *dir) {
+   if(local_public_b64)return true;
+   if(!dir || !*dir)return false;
+   struct stat st;
+   if(lstat(dir,&st) || !S_ISDIR(st.st_mode) ||
+      st.st_uid!=geteuid() || (st.st_mode & 0077))return false;
+   char *path=g_build_filename(dir,"server-x25519.key",NULL);
+   if(!path)return false;
+   bool exists=lstat(path,&st)==0;
+   if((exists && (!S_ISREG(st.st_mode) || st.st_uid!=geteuid() ||
+                  (st.st_mode & 0077) || st.st_size!=32)) ||
+      (!exists && errno!=ENOENT)) {
+      g_free(path);
+      return false;
+   }
+   uint8_t priv[32]={0},pub[32]={0};
+   bool ok=false;
+   if(exists) {
+      int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+      if(fd>=0) {
+         struct stat opened;
+         ok=!fstat(fd,&opened) && S_ISREG(opened.st_mode) &&
+            opened.st_uid==geteuid() && !(opened.st_mode & 0077) &&
+            opened.st_size==32 && exact_io(fd,priv,32,false);
+         close(fd);
+      }
+      if(ok)ok=rr_mesh_seal_public_key(priv,pub);
+   } else if(rr_mesh_seal_generate_keypair(priv,pub)) {
+      char *tmp=g_strdup_printf("%s.tmp.%ld",path,(long)getpid());
+      if(tmp) {
+         int fd=open(tmp,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+         if(fd>=0) {
+            ok=exact_io(fd,priv,32,true) && fsync(fd)==0;
+            if(close(fd))ok=false;
+            if(ok)ok=link(tmp,path)==0;
+            if(ok) {
+               int dfd=open(dir,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+               ok=dfd>=0 && fsync(dfd)==0;
+               if(dfd>=0)close(dfd);
+            }
+         }
+         unlink(tmp);
+         g_free(tmp);
+      }
+   }
+   if(ok) {
+      char *encoded=g_base64_encode(pub,32);
+      if(encoded) {
+         memcpy(local_private,priv,32);
+         memcpy(local_public,pub,32);
+         local_public_b64=encoded;
+      } else ok=false;
+   }
+   OPENSSL_cleanse(priv,sizeof(priv));
+   memset(pub,0,sizeof(pub));
+   g_free(path);
+   return ok;
+}
+
 enum { PUB_OFF=4, SALT_OFF=36, NONCE_OFF=68, TAG_OFF=80, DATA_OFF=96 };
 static const uint8_t protocol_info[]="RustyRig mesh sealed control v1";
 
