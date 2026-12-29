@@ -702,7 +702,7 @@ struct catalog *rr_relay_find_catalog(const char *key) {
 /* These describe protocol handlers, not hardware presence, permissions,
  * available shares or whether a particular receiver is enabled. */
 const char *rrserver_local_node_capabilities(void) {
-   return RR_NODE_CAP_FILES " " RR_NODE_CAP_SDR;
+   return RR_NODE_CAP_FILES " " RR_NODE_CAP_SDR " " RR_NODE_CAP_SEALED;
 }
 
 const char *rrserver_relay_node_capabilities(const char *node) {
