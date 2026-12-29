@@ -3,6 +3,19 @@
 #include <assert.h>
 #include <string.h>
 
+static unsigned timed_out;
+static void expired(const char *correlation,const char *peer,
+                    const char *client,void *unused) {
+   (void)unused;
+   assert(!strcmp(peer,"12345678-1234-4234-9234-123456789abc"));
+   if(!strcmp(correlation,"cccccccc-cccc-4ccc-8ccc-cccccccccccc"))
+      assert(!strcmp(client,"rpc.client"));
+   else {
+      assert(!strcmp(correlation,"dddddddd-dddd-4ddd-8ddd-dddddddddddd"));
+      assert(!*client);
+   }
+   timed_out++;
+}
 int main(void) {
    const char *peer="12345678-1234-4234-9234-123456789abc";
    const char *another="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -44,6 +57,19 @@ int main(void) {
    assert(rrserver_rpc_request_admit(peer,id,5000,2001));
    rrserver_rpc_stats_snapshot(&stats);
    assert(stats.inbound_accepted==3);
+   rrserver_rpc_pending_clear();
+   assert(rrserver_rpc_pending_add_for_client(
+      "cccccccc-cccc-4ccc-8ccc-cccccccccccc",peer,"rpc.client",3000));
+   assert(rrserver_rpc_pending_add(
+      "dddddddd-dddd-4ddd-8ddd-dddddddddddd",peer,4000));
+   assert(!rrserver_rpc_pending_expire_clients(2999,expired,NULL));
+   assert(rrserver_rpc_pending_expire_clients(3000,expired,NULL)==1);
+   assert(timed_out==1 && rrserver_rpc_pending_count()==1);
+   assert(rrserver_rpc_pending_expire_clients(4000,expired,NULL)==1);
+   assert(timed_out==2 && rrserver_rpc_pending_count()==0);
+   assert(!rrserver_rpc_pending_expire_clients(4001,expired,NULL));
+   rrserver_rpc_stats_snapshot(&stats);
+   assert(stats.outbound_expired==2);
    rrserver_rpc_pending_clear();
    return 0;
 }
