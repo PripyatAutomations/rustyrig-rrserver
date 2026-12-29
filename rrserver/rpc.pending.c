@@ -112,8 +112,15 @@ bool rrserver_rpc_request_admit(const char *origin,const char *id,
    for(size_t i=0;i<seen_used;i++)
       if(!g_ascii_strcasecmp(seen[i].origin,origin) &&
          !g_ascii_strcasecmp(seen[i].correlation,id)) {
-         stats.inbound_rejected++;
-         return false;
+         /* A retransmission must reach the service's bounded replay cache
+          * to recover its original reply. That cache checks the complete
+          * request wire and refuses changed payloads with the same UUID.
+          * Never count retries as distinct accepted operations. */
+         if(seen[i].expires!=expires) {
+            stats.inbound_rejected++;
+            return false;
+         }
+         return true;
       }
    if(seen_used>=RR_SERVER_RPC_MAX_REQUEST_SEEN) {
       stats.inbound_rejected++;
