@@ -2277,7 +2277,30 @@ static void retry_remote_ptt(struct remote_session *r, uint64_t at) {
 
 /* Expire media fragments, retry sessions and reconcile catalogs/user directories. */
 extern void rr_relay_catalog_pump(void);
+static void rpc_expired_notice(const char *correlation,const char *peer,
+                               const char *client,void *unused) {
+   (void)unused;
+   dict *d=dict_new();
+   if(!d)return;
+   dict_add(d,"correlation",correlation);
+   dict_add(d,"peer",peer);
+   dict_add(d,"reason","timeout");
+   if(client && *client) {
+      dict_add(d,"client",client);
+      event_emit_dict("routing.server.rpc.timeout",NULL,d);
+   } else event_emit_dict("cluster.rpc.timeout",NULL,d);
+   dict_free(d);
+}
 void rrserver_relay_poll(void) {
+   /* This runs on the relay event thread, never the audio executor. */
+   static gint64 last_rpc_sweep_us;
+   const gint64 rpc_now_us=g_get_monotonic_time();
+   if(!last_rpc_sweep_us || rpc_now_us<last_rpc_sweep_us ||
+      rpc_now_us-last_rpc_sweep_us>=G_USEC_PER_SEC) {
+      last_rpc_sweep_us=rpc_now_us;
+      (void)rrserver_rpc_pending_expire_clients(
+         (uint64_t)(g_get_real_time()/1000),rpc_expired_notice,NULL);
+   }
    rr_relay_catalog_pump();
 
    /* Expire incomplete snapshots even if no new catalog-begin arrives. This also bounds memory retained after interrupted transfers. */
