@@ -93,6 +93,15 @@ const rr_compound_plan_t *rrserver_audio_routing_ic_stage_plan(
  * activation: the host still validates endpoints, PTT, and epoch. */
 bool rrserver_audio_routing_ic_stage_complete(
    const rrserver_ic_native_stage_t *stage);
+/* Return the qualified native path in a validated upstream-to-downstream
+ * PCM schedule. This is a control-thread snapshot, not a PCM callback.
+ * Zero-delay cycles, non-native hosts, and unknown endpoints have no
+ * executable native schedule, even if individual modules were loaded. */
+size_t rrserver_audio_routing_ic_stage_schedule_count(
+   const rrserver_ic_native_stage_t *stage);
+bool rrserver_audio_routing_ic_stage_schedule_at(
+   const rrserver_ic_native_stage_t *stage,size_t index,
+   rrserver_ic_module_status_info_t *out);
 uint64_t rrserver_audio_routing_ic_stage_generation(
    const rrserver_ic_native_stage_t *stage);
 /* Call immediately before publishing staged instances into the live graph.
