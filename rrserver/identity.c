@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #endif
 #include <rrserver/identity.h>
+#include "mesh.seal.h"
 #include <librustyaxe/core.h>
 #ifdef USE_SQLITE
 #include <sqlite3.h>
@@ -164,7 +165,12 @@ bool rr_identity_init(const char *directory) {
 
       return false;
    }
-
+   /* Both identities are required for upgraded mesh nodes. Keep them
+    * distinct: never derive X25519 private material from Ed25519. */
+   if (!rr_mesh_seal_identity_init(directory)) {
+      rr_identity_fini();
+      return false;
+   }
    return true;
 }
 
@@ -179,6 +185,7 @@ char *rr_identity_tls_binding_signature(const char *domain, const char *owner, c
 }
 
 void rr_identity_fini(void) {
+   rr_mesh_seal_identity_fini();
    rr_crypto_key_free(identity);
    identity = NULL;
    g_free(public_key);
