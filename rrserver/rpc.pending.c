@@ -82,10 +82,13 @@ size_t rrserver_rpc_pending_expire(uint64_t now,
    size_t expired=0;
    for(size_t i=0;i<used;) {
       if(slots[i].expires>now) {i++;continue;}
-      if(cb)cb(slots[i].correlation,slots[i].peer,user);
+      /* Detach before invoking arbitrary event handlers: a timeout event
+       * can synchronously submit another RPC or remove a pending entry. */
+      rpc_slot gone=slots[i];
       slots[i]=slots[--used];memset(&slots[used],0,sizeof(slots[used]));
       expired++;
       stats.outbound_expired++;
+      if(cb)cb(gone.correlation,gone.peer,user);
    }
    return expired;
 }
@@ -94,11 +97,12 @@ size_t rrserver_rpc_pending_expire_clients(uint64_t now,
    size_t expired=0;
    for(size_t i=0;i<used;) {
       if(slots[i].expires>now) {i++;continue;}
-      if(cb)cb(slots[i].correlation,slots[i].peer,slots[i].client_id,user);
+      rpc_slot gone=slots[i];
       slots[i]=slots[--used];
       memset(&slots[used],0,sizeof(slots[used]));
       expired++;
       stats.outbound_expired++;
+      if(cb)cb(gone.correlation,gone.peer,gone.client_id,user);
    }
    return expired;
 }
