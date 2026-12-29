@@ -305,6 +305,7 @@ static void server_ic_native_manifest_test(void) {
    assert(staged && rrserver_audio_routing_ic_stage_count(staged)==4);
    assert(rrserver_audio_routing_ic_stage_generation(staged)==
       rrserver_audio_routing_generation());
+   assert(rrserver_audio_routing_ic_stage_current(staged));
    rrserver_ic_module_status_info_t si={0},sj={0};
    assert(rrserver_audio_routing_ic_stage_at(staged,0,&si));
    assert(rrserver_audio_routing_ic_stage_at(staged,2,&sj));
@@ -335,6 +336,8 @@ static void server_ic_native_manifest_test(void) {
    assert(rrserver_audio_routing_ic_plan_snapshot(NULL)==NULL);
    assert(rrserver_audio_routing_ic_stage_generation(staged)!=
       rrserver_audio_routing_generation());
+   assert(!rrserver_audio_routing_ic_stage_current(staged));
+   assert(!rrserver_audio_routing_ic_stage_current(NULL));
    rrserver_audio_routing_ic_stage_free(staged);
    rrserver_audio_routing_ic_stage_free(NULL);
    /* The old plan is still a valid, independent scheduling snapshot, but
