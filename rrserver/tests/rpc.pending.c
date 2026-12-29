@@ -9,24 +9,33 @@ int main(void) {
    const char *id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
    rrserver_rpc_pending_clear();
 
-   assert(rrserver_rpc_request_admit(peer,id,2000,1000));
+   bool retry=true;
+   assert(rrserver_rpc_request_admit_ex(peer,id,2000,1000,&retry));
+   assert(!retry);
    rrserver_rpc_stats_t stats={0};
    rrserver_rpc_stats_snapshot(&stats);
    assert(stats.inbound_accepted==1 && stats.inbound_rejected==0);
 
    /* Authenticated retry of the same operation reaches the service's
     * request/reply cache; it cannot consume another admission slot. */
-   assert(rrserver_rpc_request_admit(peer,id,2000,1001));
+   assert(rrserver_rpc_request_admit_ex(peer,id,2000,1001,&retry));
+   assert(retry);
+   /* Case changes in authenticated origin cannot evade deduplication. */
+   assert(rrserver_rpc_request_admit_ex(
+      "12345678-1234-4234-9234-123456789ABC",id,2000,1001,&retry));
+   assert(retry);
    rrserver_rpc_stats_snapshot(&stats);
    assert(stats.inbound_accepted==1 && stats.inbound_rejected==0);
 
    /* Expiry changes with a reused correlation ID are not a retry. */
-   assert(!rrserver_rpc_request_admit(peer,id,2100,1001));
+   assert(!rrserver_rpc_request_admit_ex(peer,id,2100,1001,&retry));
+   assert(!retry);
    rrserver_rpc_stats_snapshot(&stats);
    assert(stats.inbound_rejected==1);
 
    /* The authenticated origin participates in the key. */
-   assert(rrserver_rpc_request_admit(another,id,2000,1001));
+   assert(rrserver_rpc_request_admit_ex(another,id,2000,1001,&retry));
+   assert(!retry);
    rrserver_rpc_stats_snapshot(&stats);
    assert(stats.inbound_accepted==2);
 
