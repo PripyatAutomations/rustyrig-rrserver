@@ -443,9 +443,12 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
             (uint64_t)(g_get_real_time()/1000)))return FALSE;
       dict *d=dict_new();
       if(!d)return FALSE;
+      char wire_text[RR_RPC_MAX_WIRE+1u];
+      memcpy(wire_text,data,length);
+      wire_text[length]=0;
       dict_add(d,"source",ctx->origin);
       dict_add(d,"client",target);
-      dict_add(d,"wire",(const char *)data);
+      dict_add(d,"wire",wire_text);
       dict_add(d,"authenticated","true");
       event_emit_dict("routing.server.rpc.reply",NULL,d);
       dict_free(d);
