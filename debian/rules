@@ -196,9 +196,8 @@ endif
 
 ifeq ($(RR_BUILD_SERVER),yes)
 	install -d debian/rustyrig-server/usr/share/doc/rustyrig/config
-	for cfg in config/*.cfg config/*.md; do \
-		[ -f "$cfg" ] && cp -a "$cfg" debian/rustyrig-server/usr/share/doc/rustyrig/config/ || true; \
-	done
+	# Avoid per-line Make expansion of shell loop variables.
+	find config -maxdepth 1 -type f \\( -name '*.cfg' -o -name '*.md' \\) -exec cp -a -t debian/rustyrig-server/usr/share/doc/rustyrig/config/ {} +
 	install -Dm644 config/ua-bans debian/rustyrig-server/usr/share/doc/rustyrig/config/ua-bans
 	cp -a doc debian/rustyrig-server/usr/share/doc/rustyrig/
 endif
