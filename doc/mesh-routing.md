@@ -1,5 +1,45 @@
 # Mesh routing policy interface (experimental)
 
+## Graph-wired RPC integration (v1.2.1-pre)
+
+Remote Routing exposes inert RPC Client and RPC Service add-on blocks with
+REQUEST/REPLY typed MESSAGE sockets. A committed cable is required for each
+direction; ordinary MESSAGE Source/Sink readiness checks cannot stand in for
+the RPC pins.
+
+The server's MESSAGE graph receiver can now deliver an authenticated incoming
+REQUEST to the **existing** `rpc.services` registry, after
+`rpc.pending` deduplicates and checks its expiry. The service registry
+already contains individually authorized, read-only
+`cluster.site.info`, `cluster.site.rigs`, and `cluster.trunk.pair`
+handlers; no arbitrary RustyScript evaluation, graph edits, PTT, or RF
+transmit methods are registered.
+
+The explicit control-thread API
+`rrserver_message_routes_rpc_request(client_id,method,body,correlation)`
+requires a single wired outbound Remote MESSAGE Trunk, registers its
+correlation against that trunk's authenticated destination UUID, and
+sends the wire request through the typed graph. A reply must arrive via a
+wired RPC Client REPLY IN, match the signed peer and outstanding correlation,
+and is published to the `routing.server.rpc.reply` event. Incoming
+requests can publish a reply through the Service's REPLY OUT; when the
+request arrived from a peer, the outbound trunk must target **that same
+authenticated peer**. The existing global node-messaging opt-in and service
+allowlists still apply. No route or saved graph gives itself permission.
+
+The reply event includes `source`, `client`, `wire`, and
+`authenticated=true`. It is emitted only for a successfully matched reply.
+
+**Verification boundary:** The shared graph now has deterministic unit tests
+for inbound RPC and outbound reply wiring, but native rrserver compilation,
+authenticated two-node testing, control-thread placement, and event consumer
+integration remain to be verified. Do not claim end-to-end RPC or block
+runtime health solely from a saved graph. The existing in-memory replay
+ledger is lost on restart, so restrict services to idempotent/read-only work
+until durable replay prevention is provided.
+
+
+
 This work is on the `mesh-linking` branch. Configured peers in
 `/etc/rustyrig/rrserver.peers.cfg` are bootstrap links only. They establish
 initial trusted domain membership and catalog discovery. Servers then discover
