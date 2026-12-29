@@ -1428,11 +1428,12 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
       if(!strcmp(topic,"user.rpc.request")) {
          rr_rpc_message_t *request=g_new0(rr_rpc_message_t,1);
          const uint64_t now_ms=(uint64_t)(g_get_real_time()/1000);
+         bool replay=false;
          bool valid=request &&
             rr_rpc_message_decode(body,body_len,request) &&
             !request->reply &&
-            rrserver_rpc_request_admit(origin,request->correlation,
-                                      request->expires_utc_ms,now_ms);
+            rrserver_rpc_request_admit_ex(origin,request->correlation,
+                                      request->expires_utc_ms,now_ms,&replay);
          if(!valid) {
             g_free(request);
             Log(LOG_WARN,"mesh.rpc","Rejected malformed, duplicate or expired RPC request from %s",origin);
@@ -1452,6 +1453,10 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
             goto done;
          }
          g_free(request);
+         /* Registered handlers may replay their original response above.
+          * Unregistered requests fall back to the script event bus; never
+          * deliver the same correlation twice to a non-idempotent script. */
+         if(replay)goto done;
       }
       dict *notice=dict_new();
       if(notice) {
