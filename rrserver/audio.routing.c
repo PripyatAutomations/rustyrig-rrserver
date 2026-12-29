@@ -1369,6 +1369,9 @@ rrserver_ic_native_stage_t *rrserver_audio_routing_ic_stage_modules(void) {
       g_free(stage);
       return NULL;
    }
+   /* The existing module catalog is scanned ONCE per stage, never per
+    * IC child. A failed scan leaves all identities inspectable as MISSING. */
+   const bool registry_ready=stage->count && tone_registry_ready();
    size_t at=0;
    for(size_t i=0;i<count;i++) {
       const rr_compound_plan_node_t *n=rr_compound_plan_node(plan,i);
@@ -1382,7 +1385,7 @@ rrserver_ic_native_stage_t *rrserver_audio_routing_ic_stage_modules(void) {
       b->info.status=RR_SERVER_IC_MODULE_MISSING;
       /* Use the existing shared rrpb registry, never another dlopen
        * loader or a clone of a module implementation in rrserver. */
-      if(!tone_registry_ready())continue;
+      if(!registry_ready)continue;
       b->lease=rrpb_registry_acquire(tone_registry,n->plugin_id);
       if(!b->lease)continue;
       b->info.status=RR_SERVER_IC_MODULE_INCOMPATIBLE;
@@ -1403,6 +1406,14 @@ rrserver_ic_native_stage_t *rrserver_audio_routing_ic_stage_modules(void) {
 uint64_t rrserver_audio_routing_ic_stage_generation(
    const rrserver_ic_native_stage_t *stage) {
    return stage?stage->generation:0;
+}
+bool rrserver_audio_routing_ic_stage_current(
+   const rrserver_ic_native_stage_t *stage) {
+   if(!stage)return false;
+   g_mutex_lock(&route_lock);
+   bool current=stage->generation==key_graph_generation;
+   g_mutex_unlock(&route_lock);
+   return current;
 }
 size_t rrserver_audio_routing_ic_stage_count(
    const rrserver_ic_native_stage_t *stage) {
