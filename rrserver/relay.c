@@ -1294,6 +1294,34 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
       long long adjusted_deadline = (long long)deadline - (compensated ? clock_offset : 0);
 
       if (!deadline || adjusted_deadline < (long long)received_at - 5 || adjusted_deadline > (long long)received_at + 35) {
+         /* Never send a signed error to a caller named only by an unverified
+          * envelope. A forged expired request could otherwise make us sign
+          * and reflect traffic toward an arbitrary enrolled node. Do not
+          * consume the replay nonce here: normal valid requests still pass
+          * through the authenticated admission below. */
+         bool authenticated =
+            !strcmp(dict_get(d,"identity.owner",""),origin) &&
+            !g_ascii_strcasecmp(dict_get(d,"identity.domain",""),cfg_get("domain")) &&
+            !strcmp(dict_get(d,"identity.operation",""),"relay-request") &&
+            !strcmp(dict_get(d,"identity.destination",""),dest) &&
+            !strcmp(dict_get(d,"identity.session",""),id) &&
+            !strcmp(dict_get(d,"identity.username",""),
+                    dict_get(envelope,"username","")) &&
+            !strcmp(dict_get(d,"identity.scheme",""),"ed25519-catalog-v1") &&
+            rr_identity_verify_catalog(d);
+#ifdef USE_SQLITE
+         if(authenticated)
+            authenticated=rr_identity_known_signer(masterdb,cfg_get("domain"),
+               origin,dict_get(d,"identity.public-key",""));
+#else
+         authenticated=false;
+#endif
+         if(!authenticated) {
+            rr_mesh_verify_record(ingress,RR_MESH_VERIFY_INVALID);
+            Log(LOG_WARN,"mesh.control",
+                "Dropped unauthenticated expired relay request from %s",origin);
+            goto done;
+         }
          dict *error = dict_new();
 
          if (error) {
