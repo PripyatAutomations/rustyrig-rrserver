@@ -1442,9 +1442,10 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
          /* A registered method owns dispatch. Unregistered methods are
           * left as data-only events for explicit site-local handlers.
           * Either way, PTT/hardware authority stays at the destination. */
-         char response[RR_RPC_MAX_WIRE+1u];
-         bool handled=rrserver_rpc_services_dispatch(origin,request,now_ms,
-                                                      response);
+         const bool registered=rrserver_rpc_services_has_method(request->method);
+         char response[RR_RPC_MAX_WIRE+1u]={0};
+         bool handled=registered &&
+            rrserver_rpc_services_dispatch(origin,request,now_ms,response);
          if(handled) {
             if(!rrserver_relay_node_message(origin,"user.rpc.reply",response))
                Log(LOG_WARN,"mesh.rpc",
@@ -1453,10 +1454,10 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
             goto done;
          }
          g_free(request);
-         /* Registered handlers may replay their original response above.
-          * Unregistered requests fall back to the script event bus; never
-          * deliver the same correlation twice to a non-idempotent script. */
-         if(replay)goto done;
+         /* A registered method that is denied, saturated or otherwise
+          * unable to dispatch may NEVER fall back to a separate script
+          * handler. Unregistered methods generate at most one event. */
+         if(registered || replay)goto done;
       }
       dict *notice=dict_new();
       if(notice) {
