@@ -1,0 +1,40 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include "../rpc.pending.h"
+#include <assert.h>
+#include <string.h>
+
+int main(void) {
+   const char *peer="12345678-1234-4234-9234-123456789abc";
+   const char *another="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+   const char *id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+   rrserver_rpc_pending_clear();
+
+   assert(rrserver_rpc_request_admit(peer,id,2000,1000));
+   rrserver_rpc_stats_t stats={0};
+   rrserver_rpc_stats_snapshot(&stats);
+   assert(stats.inbound_accepted==1 && stats.inbound_rejected==0);
+
+   /* Authenticated retry of the same operation reaches the service's
+    * request/reply cache; it cannot consume another admission slot. */
+   assert(rrserver_rpc_request_admit(peer,id,2000,1001));
+   rrserver_rpc_stats_snapshot(&stats);
+   assert(stats.inbound_accepted==1 && stats.inbound_rejected==0);
+
+   /* Expiry changes with a reused correlation ID are not a retry. */
+   assert(!rrserver_rpc_request_admit(peer,id,2100,1001));
+   rrserver_rpc_stats_snapshot(&stats);
+   assert(stats.inbound_rejected==1);
+
+   /* The authenticated origin participates in the key. */
+   assert(rrserver_rpc_request_admit(another,id,2000,1001));
+   rrserver_rpc_stats_snapshot(&stats);
+   assert(stats.inbound_accepted==2);
+
+   assert(!rrserver_rpc_request_admit(peer,id,2000,2000));
+   assert(!rrserver_rpc_request_admit(peer,id,62002,1000));
+   assert(rrserver_rpc_request_admit(peer,id,5000,2001));
+   rrserver_rpc_stats_snapshot(&stats);
+   assert(stats.inbound_accepted==3);
+   rrserver_rpc_pending_clear();
+   return 0;
+}
