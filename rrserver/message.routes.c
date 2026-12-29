@@ -450,8 +450,8 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
       rr_rpc_message_t *reply=g_new0(rr_rpc_message_t,1);
       if(!reply)return FALSE;
       const bool decoded=rr_rpc_message_decode(data,length,reply) && reply->reply;
-      if(!decoded || !rrserver_rpc_pending_accept(ctx->origin,data,length,
-            (uint64_t)(g_get_real_time()/1000))) {
+      if(!decoded || !rrserver_rpc_pending_accept_for_client(ctx->origin,target,
+            data,length,(uint64_t)(g_get_real_time()/1000))) {
          g_free(reply);
          return FALSE;
       }
@@ -576,8 +576,8 @@ bool rrserver_message_routes_rpc_request(const char *id,
          g_strlcpy(request->body,body,sizeof(request->body));
          request->expires_utc_ms=expiry;
          ok=rr_rpc_message_encode(request,wire) &&
-            rrserver_rpc_pending_add(request->correlation,
-               binding.remote_node,expiry);
+            rrserver_rpc_pending_add_for_client(request->correlation,
+               binding.remote_node,id,expiry);
          if(ok) {
             route_context_t ctx={.doc=snapshot->doc,
                .graph=snapshot->graph,
