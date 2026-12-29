@@ -424,7 +424,9 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
       const uint64_t now=(uint64_t)(g_get_real_time()/1000);
       bool ok=rr_rpc_message_decode(data,length,request) && !request->reply &&
          rrserver_rpc_request_admit(ctx->origin,request->correlation,
-                                    request->expires_utc_ms,now);
+                                    request->expires_utc_ms,now) &&
+         rrserver_rpc_request_mark_secure(ctx->origin,request->correlation,
+                                          ctx->secure);
       char reply[RR_RPC_MAX_WIRE+1u]={0};
       if(ok)ok=rrserver_rpc_services_dispatch(ctx->origin,request,now,reply);
       g_free(request);
