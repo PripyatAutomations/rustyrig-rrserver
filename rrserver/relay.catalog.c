@@ -738,8 +738,16 @@ bool rrserver_relay_node_supports(const char *node, const char *feature) {
       dict_get(entry->descriptor,"protocol.profile",""):"";
    if(*profile && strcmp(profile,RR_NODE_PROFILE_FULL) &&
       strcmp(profile,RR_NODE_PROFILE_LWP))return false;
+   /* All full peers implement the current protocol handlers; those are
+    * baseline guarantees rather than individual opt-in capabilities.
+    * The target still enforces resource presence and access permissions. */
+   if(!strcmp(profile,RR_NODE_PROFILE_FULL) &&
+      (!strcmp(feature,RR_NODE_CAP_FILES) ||
+       !strcmp(feature,RR_NODE_CAP_SDR) ||
+       !strcmp(feature,RR_NODE_CAP_SEALED)))return true;
    /* No LWP implementation currently exists. Do not accidentally treat an
-    * unknown peer, or a missing profile, as an ESP32 lightweight node. */
+    * unknown peer, or a missing profile, as an ESP32 lightweight node.
+    * The legacy tokens continue to describe older current-release peers. */
    return rr_wire_feature_has(advertised,feature);
 }
 bool rrserver_relay_node_encryption_key(const char *node,unsigned char key[32]) {
