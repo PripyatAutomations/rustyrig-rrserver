@@ -247,6 +247,67 @@ static void server_ic_plan_test(void) {
    g_free(snapshot);
    g_free(doc);
 }
+static void server_ic_native_manifest_test(void) {
+   rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
+   rr_compound_catalog_t *catalog=rr_compound_catalog_new();
+   rr_compound_graph_t *inside=rr_compound_graph_new();
+   char error[256]={0};
+   assert(doc && catalog && inside);
+   rr_audio_route_document_init(doc);
+   assert(rr_compound_graph_add_native(inside,"filter","rr:test-filter","rr-core"));
+   assert(rr_compound_graph_add_native(inside,"meter","rr:test-meter","rr-core"));
+   assert(rr_compound_graph_add_port(inside,"filter","in",3,16000,false,false));
+   assert(rr_compound_graph_add_port(inside,"filter","out",3,16000,true,false));
+   assert(rr_compound_graph_add_port(inside,"meter","in",3,16000,false,false));
+   assert(rr_compound_graph_add_port(inside,"meter","out",3,16000,true,false));
+   assert(rr_compound_graph_connect(inside,catalog,
+      "filter","out","meter","in"));
+   assert(rr_compound_graph_expose(inside,catalog,
+      "PCM_IN",false,"filter","in"));
+   assert(rr_compound_graph_expose(inside,catalog,
+      "PCM_OUT",true,"meter","out"));
+   assert(rr_compound_catalog_publish(catalog,"user.native.chain",1,
+      inside,error,sizeof(error)));
+   char *encoded=rr_compound_catalog_format(catalog);
+   assert(encoded && rr_audio_route_document_compounds_put(
+      doc,encoded,error,sizeof(error)));
+   char first[96]={0},second[96]={0};
+   assert(rr_audio_route_compound_instance_add(doc,
+      "user.native.chain",1,100,100,first,sizeof(first),
+      error,sizeof(error)));
+   assert(rr_audio_route_compound_instance_add(doc,
+      "user.native.chain",1,320,100,second,sizeof(second),
+      error,sizeof(error)));
+   assert(rr_audio_route_compound_instance_set_label(doc,first,"RX DSP"));
+   assert(rr_audio_route_compound_instance_set_label(doc,second,"Monitoring"));
+   char *saved=rr_audio_route_document_format(doc);
+   assert(saved && rrserver_audio_routing_apply(saved));
+   assert(rrserver_audio_routing_ic_hosts(NULL,0)==0);
+   rrserver_ic_native_info_t nodes[5]={0};
+   assert(rrserver_audio_routing_ic_native_nodes(NULL,0)==4);
+   assert(rrserver_audio_routing_ic_native_nodes(nodes,5)==4);
+   assert(strcmp(nodes[0].instance_path,nodes[2].instance_path));
+   assert(g_str_has_prefix(nodes[0].instance_path,first));
+   assert(g_str_has_prefix(nodes[2].instance_path,second));
+   assert(!strcmp(nodes[0].provider,"rr-core"));
+   assert(!strcmp(nodes[0].plugin_id,"rr:test-filter"));
+   assert(nodes[0].island==nodes[1].island);
+   assert(nodes[2].island==nodes[3].island);
+   assert(nodes[0].island!=nodes[2].island);
+   rrserver_ic_native_wire_info_t wires[3]={0};
+   assert(rrserver_audio_routing_ic_native_wires(NULL,0)==2);
+   assert(rrserver_audio_routing_ic_native_wires(wires,3)==2);
+   assert(wires[0].signal_type==3 && wires[0].rate_hz==16000);
+   assert(wires[1].signal_type==3 && wires[1].rate_hz==16000);
+   assert(strcmp(wires[0].source,wires[1].source));
+   assert(rrserver_audio_routing_apply(rrserver_audio_routing_default()));
+   assert(rrserver_audio_routing_ic_native_nodes(NULL,0)==0);
+   assert(rrserver_audio_routing_ic_native_wires(NULL,0)==0);
+   g_free(saved);
+   rr_compound_catalog_text_free(encoded);
+   rr_compound_catalog_free(catalog);
+   g_free(doc);
+}
 static void graph_parser_diagnostics_test(void) {
    rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
    char error[256]={0};
@@ -1218,6 +1279,7 @@ int main(void) {
    graph_capture_gate_test();
    graph_parser_diagnostics_test();
    server_ic_plan_test();
+   server_ic_native_manifest_test();
    independent_ic_worker_identity_test();
    tone_runtime_test();
    virtual_sound_devices_test();
