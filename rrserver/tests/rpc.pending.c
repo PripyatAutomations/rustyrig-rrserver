@@ -98,6 +98,13 @@ int main(void) {
     * current callback. No unbounded loop or duplicate notification. */
    assert(rrserver_rpc_pending_expire_clients(5000,NULL,NULL)==1);
    assert(!rrserver_rpc_pending_count());
+   /* A failed outbound enqueue is removed immediately; it must never
+    * generate a timeout or accept a late response. */
+   assert(rrserver_rpc_pending_add_for_client(
+      "33333333-3333-4333-8333-333333333333",peer,"rpc.client",7000));
+   assert(rrserver_rpc_pending_remove("33333333-3333-4333-8333-333333333333"));
+   assert(!rrserver_rpc_pending_remove("33333333-3333-4333-8333-333333333333"));
+   assert(rrserver_rpc_pending_expire_clients(7000,NULL,NULL)==0);
    rrserver_rpc_pending_clear();
    return 0;
 }
