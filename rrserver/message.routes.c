@@ -535,8 +535,10 @@ bool rrserver_message_routes_rpc_request(const char *id,
    if(!id || !method || !body || !correlation ||
       !cfg_get_bool("mesh.node-messages.enabled",false) ||
       !cfg_get_bool("mesh.message-trunks.enabled",false) ||
-      strlen(method)>RR_RPC_MAX_METHOD ||
-      strlen(body)>RR_RPC_MAX_WIRE)return false;
+      !*method ||
+      strlen(method)>=sizeof(((rr_rpc_message_t *)0)->method) ||
+      strlen(body)>=sizeof(((rr_rpc_message_t *)0)->body))
+      return false;
    message_snapshot_t *snapshot=message_snapshot_acquire();
    if(!snapshot)return false;
    const rr_audio_route_addon_t *client=lookup(snapshot->doc,id);
