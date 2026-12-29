@@ -6,6 +6,7 @@
 #include <librustyaxe/core.h>
 #include <glib.h>
 #include <string.h>
+#include <math.h>
 
 extern struct GlobalState rig;
 /* SPDX-License-Identifier: GPL-2.0-only
@@ -200,6 +201,27 @@ static rrs_value_t *rrserver_script_selector_cv(rrs_vm_t *vm,int argc,
       rrs_value_string(args[0]),(unsigned)rrs_value_int(args[1]),
       (double)rrs_value_int(args[2])));
 }
+static bool server_script_cv_number(const rrs_value_t *value,double *out) {
+   if(!value || !out)return false;
+   if(rrs_value_type(value)==RRS_INT)*out=(double)rrs_value_int(value);
+   else if(rrs_value_type(value)==RRS_FLOAT)*out=rrs_value_float(value);
+   else return false;
+   return isfinite(*out);
+}
+static rrs_value_t *rrserver_script_slew_set(rrs_vm_t *vm,int argc,
+   const rrs_value_t *const args[],void *userdata) {
+   (void)userdata;
+   double rise=0.,fall=0.;
+   if(argc!=3 || rrs_value_type(args[0])!=RRS_STRING ||
+      !rrs_value_string(args[0]) || !*rrs_value_string(args[0]) ||
+      !server_script_cv_number(args[1],&rise) ||
+      !server_script_cv_number(args[2],&fall)) {
+      rrs_vm_raise(vm,"routing.server.slew.set(id, rise_ms, fall_ms)");
+      return NULL;
+   }
+   return rrs_boolean(rrserver_audio_routing_slew_set(
+      rrs_value_string(args[0]),rise,fall));
+}
 bool rrserver_script_register_graph(rrs_vm_t *vm) {
    return rrs_vm_register_native(vm,"routing.server.graph.nodes",
       rrserver_script_graph,GINT_TO_POINTER(1)) &&
@@ -216,5 +238,7 @@ bool rrserver_script_register_graph(rrs_vm_t *vm) {
       rrs_vm_register_native(vm,"routing.server.selector.set",
       rrserver_script_selector,GINT_TO_POINTER(1)) &&
       rrs_vm_register_native(vm,"routing.server.selector.cv",
-      rrserver_script_selector_cv,NULL);
+      rrserver_script_selector_cv,NULL) &&
+      rrs_vm_register_native(vm,"routing.server.slew.set",
+      rrserver_script_slew_set,NULL);
 }
