@@ -1500,7 +1500,12 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
                 adjusted_deadline);
             dict_add(error, "msg.type", "error");
             dict_add(error, "error.msg", reason);
-            rr_relay_packet(origin, "reply", id, NULL, error);
+            /* Keep even rejection details confidential if the request
+             * was encrypted. Do not reflect an unrecognized secure scheme. */
+            const char *scheme=dict_get(d,"relay.encryption","");
+            if(!*scheme || !strcmp(scheme,"rse1"))
+               (void)rr_relay_packet_ex(origin,"reply",id,NULL,error,
+                                        !strcmp(scheme,"rse1"));
             dict_free(error);
          }
          goto done;
