@@ -29,6 +29,13 @@ bool rr_relay_remote_file_allowed(rrconn_t *client, const char *share, const cha
 /* End-to-end capabilities from the destination's accepted signed node
  * descriptor, never inferred from an intermediate hop. Borrowed string;
  * NULL means unavailable or not advertised. Main/core thread only. */
+/* All rrserver nodes implement the complete signed baseline. These named
+ * legacy tokens remain in the signed descriptor for existing consumers,
+ * but are not feature-negotiation switches between full peers.
+ * Future constrained LWP devices MUST explicitly negotiate a separate
+ * signed protocol profile; absence of a feature list is never LWP. */
+#define RR_NODE_PROFILE_FULL "rustyrig.full-v1"
+#define RR_NODE_PROFILE_LWP "rustyrig.lwp-v1"
 #define RR_NODE_CAP_FILES "relay.files-v1"
 #define RR_NODE_CAP_SDR "relay.sdr-v1"
 #define RR_NODE_CAP_SEALED "relay.sealed-rse1"
