@@ -70,6 +70,10 @@ Never log decrypted secrets or put them in resource-catalog snapshots.
 The primitive is deliberately NOT auto-linked to message ingress until
 persistent keys, signed advertisement, verified key lookup, canonical AAD,
 envelope version negotiation and receive-side gating are implemented.
+The public `rrserver_relay_node_message_ex(..., secure)` entry point
+explicitly rejects `secure=true` for now. Its legacy wrapper sends
+only ordinary signed plaintext events, preserving existing behavior.
+A returned success from the legacy API must never be labeled encrypted.
 
 ## API / UX
 
