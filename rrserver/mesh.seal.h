@@ -25,6 +25,10 @@ bool rr_mesh_seal_identity_init(const char *directory);
 void rr_mesh_seal_identity_fini(void);
 const char *rr_mesh_seal_identity_public_base64(void);
 bool rr_mesh_seal_identity_public(uint8_t public_key[32]);
+bool rr_mesh_seal_identity_decrypt(const void *aad,size_t aad_len,
+                                   const uint8_t *sealed,size_t sealed_len,
+                                   uint8_t *plaintext,size_t plain_cap,
+                                   size_t *plain_len);
 
 bool rr_mesh_seal_generate_keypair(uint8_t private_key[32],
                                     uint8_t public_key[32]);
