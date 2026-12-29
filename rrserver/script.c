@@ -114,15 +114,17 @@ static rrs_value_t *rrserver_script_site(rrs_vm_t *vm,int argc,
 static rrs_value_t *rrserver_script_node_send(rrs_vm_t *vm,int argc,
        const rrs_value_t *const args[],void *unused) {
    (void)unused;
-   if(argc!=3 || rrs_value_type(args[0])!=RRS_STRING ||
+   if((argc!=3 && argc!=4) || rrs_value_type(args[0])!=RRS_STRING ||
       rrs_value_type(args[1])!=RRS_STRING ||
-      rrs_value_type(args[2])!=RRS_STRING) {
-      rrs_vm_raise(vm,"cluster.node.send(node_uuid, user.topic, body)");
+      rrs_value_type(args[2])!=RRS_STRING ||
+      (argc==4 && rrs_value_type(args[3])!=RRS_BOOL)) {
+      rrs_vm_raise(vm,"cluster.node.send(node_uuid, user.topic, body, secure=false)");
       return NULL;
    }
-   return rrs_boolean(rrserver_relay_node_message(
+   return rrs_boolean(rrserver_relay_node_message_ex(
       rrs_value_string(args[0]),rrs_value_string(args[1]),
-      rrs_value_string(args[2])));
+      rrs_value_string(args[2]),
+      argc==4 && rrs_value_bool(args[3])));
 }
 /* RPC wire transport only. The receiving site's script/event handler must
  * explicitly register/authorize each method; this API never invokes it.
@@ -130,14 +132,15 @@ static rrs_value_t *rrserver_script_node_send(rrs_vm_t *vm,int argc,
 static rrs_value_t *rrserver_script_rpc_request(rrs_vm_t *vm,int argc,
        const rrs_value_t *const args[],void *unused) {
    (void)unused;
-   if(argc!=4 || rrs_value_type(args[0])!=RRS_STRING ||
+   if((argc!=4 && argc!=5) || rrs_value_type(args[0])!=RRS_STRING ||
       rrs_value_type(args[1])!=RRS_STRING ||
       rrs_value_type(args[2])!=RRS_STRING ||
       rrs_value_type(args[3])!=RRS_INT ||
+      (argc==5 && rrs_value_type(args[4])!=RRS_BOOL) ||
       rrs_value_int(args[3])<100 ||
       rrs_value_int(args[3])>60000) {
       rrs_vm_raise(vm,
-         "cluster.rpc.request(node_uuid, method, body, timeout_ms_100_to_60000)");
+         "cluster.rpc.request(node_uuid, method, body, timeout_ms_100_to_60000, secure=false)");
       return NULL;
    }
    gchar *id=g_uuid_string_random();
@@ -153,10 +156,11 @@ static rrs_value_t *rrserver_script_rpc_request(rrs_vm_t *vm,int argc,
    bool valid=strlen(rrs_value_string(args[1]))<sizeof(msg->method) &&
               strlen(rrs_value_string(args[2]))<sizeof(msg->body) &&
               rr_rpc_message_encode(msg,wire);
-   if(valid)valid=rrserver_rpc_pending_add(id,rrs_value_string(args[0]),
-                                                msg->expires_utc_ms);
-   if(valid && !rrserver_relay_node_message(rrs_value_string(args[0]),
-                                             "user.rpc.request",wire)) {
+   const bool secure=argc==5 && rrs_value_bool(args[4]);
+   if(valid)valid=rrserver_rpc_pending_add_for_client_ex(
+      id,rrs_value_string(args[0]),NULL,msg->expires_utc_ms,secure);
+   if(valid && !rrserver_relay_node_message_ex(rrs_value_string(args[0]),
+                                             "user.rpc.request",wire,secure)) {
       rrserver_rpc_pending_remove(id);
       valid=false;
    }
@@ -274,13 +278,15 @@ static rrs_value_t *rrserver_script_rpc_pending(rrs_vm_t *vm,int argc,
 static rrs_value_t *rrserver_script_message_emit(rrs_vm_t *vm,int argc,
       const rrs_value_t *const args[],void *unused) {
    (void)unused;
-   if(argc!=2 || rrs_value_type(args[0])!=RRS_STRING ||
-      rrs_value_type(args[1])!=RRS_STRING) {
-      rrs_vm_raise(vm,"routing.server.message.emit(source_id, body)");
+   if((argc!=2 && argc!=3) || rrs_value_type(args[0])!=RRS_STRING ||
+      rrs_value_type(args[1])!=RRS_STRING ||
+      (argc==3 && rrs_value_type(args[2])!=RRS_BOOL)) {
+      rrs_vm_raise(vm,"routing.server.message.emit(source_id, body, secure=false)");
       return NULL;
    }
-   return rrs_boolean(rrserver_message_routes_emit(
-      rrs_value_string(args[0]),rrs_value_string(args[1])));
+   return rrs_boolean(rrserver_message_routes_emit_ex(
+      rrs_value_string(args[0]),rrs_value_string(args[1]),
+      argc==3 && rrs_value_bool(args[2])));
 }
 /* Graph-bound RPC: caller selects its existing RPC Client block, never a
  * freely supplied network peer. A unique wired Remote Trunk controls the
@@ -289,17 +295,19 @@ static rrs_value_t *rrserver_script_message_emit(rrs_vm_t *vm,int argc,
 static rrs_value_t *rrserver_script_graph_rpc_request(rrs_vm_t *vm,int argc,
        const rrs_value_t *const args[],void *unused) {
    (void)unused;
-   if(argc!=3 || rrs_value_type(args[0])!=RRS_STRING ||
+   if((argc!=3 && argc!=4) || rrs_value_type(args[0])!=RRS_STRING ||
       rrs_value_type(args[1])!=RRS_STRING ||
-      rrs_value_type(args[2])!=RRS_STRING) {
+      rrs_value_type(args[2])!=RRS_STRING ||
+      (argc==4 && rrs_value_type(args[3])!=RRS_BOOL)) {
       rrs_vm_raise(vm,
-         "routing.server.rpc.request(client_id, method, body)");
+         "routing.server.rpc.request(client_id, method, body, secure=false)");
       return NULL;
    }
    char correlation[37]={0};
-   if(!rrserver_message_routes_rpc_request(
+   if(!rrserver_message_routes_rpc_request_ex(
          rrs_value_string(args[0]),rrs_value_string(args[1]),
-         rrs_value_string(args[2]),correlation))
+         rrs_value_string(args[2]),
+         argc==4 && rrs_value_bool(args[3]),correlation))
       return rrs_null();
    return rrs_string(correlation);
 }
