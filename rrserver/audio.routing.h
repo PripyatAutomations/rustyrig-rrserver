@@ -83,6 +83,15 @@ typedef struct {
    uint32_t rate_hz;
 } rrserver_ic_module_status_info_t;
 rrserver_ic_native_stage_t *rrserver_audio_routing_ic_stage_modules(void);
+/* Borrow the exact immutable typed graph used to create all staged
+ * module instances. The pointer is valid only while stage lives.
+ * Host must not access it from a PCM callback or after stage_free(). */
+const rr_compound_plan_t *rrserver_audio_routing_ic_stage_plan(
+   const rrserver_ic_native_stage_t *stage);
+/* A complete native stage is necessary but not sufficient for graph
+ * activation: the host still validates endpoints, PTT, and epoch. */
+bool rrserver_audio_routing_ic_stage_complete(
+   const rrserver_ic_native_stage_t *stage);
 uint64_t rrserver_audio_routing_ic_stage_generation(
    const rrserver_ic_native_stage_t *stage);
 /* Call immediately before publishing staged instances into the live graph.
