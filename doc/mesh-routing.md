@@ -27,8 +27,9 @@ request arrived from a peer, the outbound trunk must target **that same
 authenticated peer**. The existing global node-messaging opt-in and service
 allowlists still apply. No route or saved graph gives itself permission.
 
-The reply event includes `source`, `client`, `wire`, and
-`authenticated=true`. It is emitted only for a successfully matched reply.
+The reply event includes `source`, `client`, `correlation`, `status` (`ok` or `error`), `body`, `wire`, and `authenticated=true`. It is emitted only for a successfully matched reply.
+
+RustyScript now exposes `routing.server.rpc.request(client_id, method, body)`. The call returns a correlation UUID when the graph successfully queues a request through a uniquely wired Remote Trunk, or `null` on failure. Callers should match the eventual `routing.server.rpc.reply` event's `client` and `correlation`; a return UUID is **not** proof of remote execution. The existing `cluster.rpc.request(node_uuid, method, body, timeout_ms)` remains a separate direct-mesh API.
 
 **Verification boundary:** The shared graph now has deterministic unit tests
 for inbound RPC and outbound reply wiring, but native rrserver compilation,
