@@ -25,6 +25,16 @@ int main(void) {
    assert(rrserver_rpc_pending_accept(peer,wire,strlen(wire),1000));
    assert(!rrserver_rpc_pending_accept(peer,wire,strlen(wire),1000));
    assert(!rrserver_rpc_pending_count());
+   assert(rrserver_rpc_pending_add_for_client(id,peer,"rpc.client.one",2000));
+   assert(!rrserver_rpc_pending_accept(peer,wire,strlen(wire),1000));
+   assert(!rrserver_rpc_pending_accept_for_client(peer,"rpc.client.two",
+      wire,strlen(wire),1000));
+   assert(!rrserver_rpc_pending_accept_for_client(other,"rpc.client.one",
+      wire,strlen(wire),1000));
+   assert(rrserver_rpc_pending_count()==1);
+   assert(rrserver_rpc_pending_accept_for_client(peer,"rpc.client.one",
+      wire,strlen(wire),1000));
+   assert(!rrserver_rpc_pending_count());
    assert(rrserver_rpc_pending_add(id,peer,2000));
    assert(rrserver_rpc_pending_expire(1999,expired,NULL)==0);
    assert(rrserver_rpc_pending_expire(2000,expired,NULL)==1);
