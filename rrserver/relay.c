@@ -431,8 +431,13 @@ bool rr_relay_packet(const char *dest, const char *kind, const char *session, co
  * rr_relay_packet and carries the existing hop-limited envelope. Sending
  * must be called on the server's link/event-loop context, not a DSP worker.
  * There is deliberately no RPC/remote-command dispatch here. */
-bool rrserver_relay_node_message(const char *dest,
-                                 const char *topic,const char *body) {
+bool rrserver_relay_node_message_ex(const char *dest,
+                                    const char *topic,const char *body,
+                                    bool secure) {
+   /* Privacy is opt-in but never best-effort: a missing verified recipient
+    * encryption key or unavailable sealed-envelope transport is an error.
+    * In particular do NOT route a plaintext node-event on secure=true. */
+   if(secure)return false;
    if(!dest || !topic || !body || !rr_object_uuid_valid(dest) ||
       !strcmp(dest,rrserver_links_node()?rrserver_links_node():"") ||
       !rrserver_links_route(dest) ||
@@ -449,6 +454,10 @@ bool rrserver_relay_node_message(const char *dest,
    const bool sent=rr_relay_packet(dest,"node-event","",NULL,d);
    dict_free(d);
    return sent;
+}
+bool rrserver_relay_node_message(const char *dest,
+                                 const char *topic,const char *body) {
+   return rrserver_relay_node_message_ex(dest,topic,body,false);
 }
 
 /* Forward a link payload while retaining its authoritative owner. */
