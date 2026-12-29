@@ -27,6 +27,7 @@
 #include <librrprotocol/wire.h>
 #include <rrserver/link.h>
 #include <rrserver/identity.h>
+#include "mesh.seal.h"
 #include <rrserver/revocation.h>
 #include <rrserver/objects.h>
 #include <rrserver/globalstate.h>
@@ -431,13 +432,19 @@ bool rr_relay_packet(const char *dest, const char *kind, const char *session, co
  * rr_relay_packet and carries the existing hop-limited envelope. Sending
  * must be called on the server's link/event-loop context, not a DSP worker.
  * There is deliberately no RPC/remote-command dispatch here. */
+/* The same length-framed context is constructed only at the verified
+ * originating server and the final destination; relays cannot alter it.
+ * Keys and destination are authenticated by the signed node catalog. */
+static char *node_seal_context(const char *origin,const char *dest,
+                               const char *topic,const char *key_b64) {
+   if(!origin || !dest || !topic || !key_b64)return NULL;
+   return g_strdup_printf("rustyrig.node-event.rse1|%zu:%s|%zu:%s|%zu:%s|%zu:%s",
+      strlen(origin),origin,strlen(dest),dest,
+      strlen(topic),topic,strlen(key_b64),key_b64);
+}
 bool rrserver_relay_node_message_ex(const char *dest,
                                     const char *topic,const char *body,
                                     bool secure) {
-   /* Privacy is opt-in but never best-effort: a missing verified recipient
-    * encryption key or unavailable sealed-envelope transport is an error.
-    * In particular do NOT route a plaintext node-event on secure=true. */
-   if(secure)return false;
    if(!dest || !topic || !body || !rr_object_uuid_valid(dest) ||
       !strcmp(dest,rrserver_links_node()?rrserver_links_node():"") ||
       !rrserver_links_route(dest) ||
@@ -450,7 +457,30 @@ bool rrserver_relay_node_message_ex(const char *dest,
    dict *d=dict_new();
    if(!d)return false;
    dict_add(d,"node.topic",topic);
-   dict_add(d,"node.body",body);
+   if(secure) {
+      uint8_t recipient[32]={0},blob[RR_MESH_SEAL_MAX_PLAIN+RR_MESH_SEAL_OVERHEAD];
+      size_t n=0;
+      bool ok=rrserver_relay_node_encryption_key(dest,recipient);
+      char *key_b64=ok?g_base64_encode(recipient,32):NULL;
+      char *aad=key_b64?node_seal_context(rrserver_links_node(),dest,
+                                            topic,key_b64):NULL;
+      ok=ok && aad && strlen(body)<=RR_MESH_SEAL_MAX_PLAIN &&
+         rr_mesh_seal_encrypt(recipient,aad,strlen(aad),
+              body,strlen(body),blob,sizeof(blob),&n);
+      char *ciphertext=ok?g_base64_encode(blob,n):NULL;
+      /* Bound the wire size before signing. No plaintext fallback. */
+      ok=ciphertext && strlen(ciphertext)<=4096u;
+      if(ok) {
+         dict_add(d,"node.encryption","rse1");
+         dict_add(d,"node.body",ciphertext);
+      }
+      g_free(ciphertext);
+      g_free(key_b64);
+      g_free(aad);
+      OPENSSL_cleanse(recipient,sizeof(recipient));
+      OPENSSL_cleanse(blob,sizeof(blob));
+      if(!ok) {dict_free(d);return false;}
+   } else dict_add(d,"node.body",body);
    const bool sent=rr_relay_packet(dest,"node-event","",NULL,d);
    dict_free(d);
    return sent;
