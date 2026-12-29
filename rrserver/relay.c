@@ -1395,6 +1395,14 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
          rr_relay_subscribe_upstream(dest, room, after);
       }
    } else if (!strcmp(kind,"node-event") && rr_relay_local_owner(dest)) {
+      /* The encrypted-envelope protocol is not enabled yet. Never pass an
+       * unknown sealed packet to plaintext RPC / MESSAGE / script handlers.
+       * A signed flag is not proof that encryption actually took place. */
+      if(*dict_get(d,"node.encryption","")) {
+         Log(LOG_WARN,"mesh.security",
+             "Rejected unsupported sealed node-event from %s (fail closed)",origin);
+         goto done;
+      }
       /* Only the local owner may deliver. Link handling has already
        * verified the origin signature, registered key, nonce and ingress
        * route. Remote scripts are NEVER run by the relay; explicitly
