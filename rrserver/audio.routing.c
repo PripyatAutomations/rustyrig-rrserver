@@ -1292,6 +1292,129 @@ bool rrserver_audio_routing_apply(const char *text) {
    rr_compound_plan_free(old_ic);
    return true;
 }
+
+/* A staged IC is a pinned resource inventory, NOT a second DSP executor.
+ * Real-time callbacks must never acquire leases, scan modules, or touch
+ * this structure. Activation is reserved for the existing graph/PTT barrier. */
+typedef struct {
+   rrserver_ic_module_status_info_t info;
+   rrpb_lease *lease;
+} server_ic_staged_primitive_t;
+struct rrserver_ic_native_stage {
+   uint64_t generation;
+   size_t count;
+   server_ic_staged_primitive_t *blocks;
+};
+static bool server_ic_class_compatible(const rr_compound_plan_t *plan,
+   const rr_compound_plan_node_t *node,
+   const rr_block_plugin_api_v1_t *api,uint32_t *rate_hz) {
+   if(!plan || !node || !api || !api->classes || !api->create ||
+      !api->process || !api->destroy)return false;
+   const rr_block_plugin_class_v1_t *cls=NULL;
+   for(uint32_t i=0;i<api->class_count;i++)
+      if(api->classes[i].type_id &&
+         !strcmp(api->classes[i].type_id,node->plugin_id)) {
+         cls=&api->classes[i];break;
+      }
+   if(!cls || (cls->port_count && !cls->ports))return false;
+   uint32_t fixed_rate=0;
+   unsigned declared=0;
+   for(size_t i=0;i<rr_compound_plan_port_count(plan);i++) {
+      const rr_compound_plan_port_t *p=rr_compound_plan_port(plan,i);
+      if(!p || strcmp(p->path,node->path))continue;
+      declared++;
+      /* The v1 single-input processor ABI is mono float PCM only.
+       * Never guess control, MESSAGE, stereo or native IQ conversions. */
+      if(p->signal_type!=3u || !p->pin[0])return false;
+      if(p->rate_hz) {
+         if(fixed_rate && fixed_rate!=p->rate_hz)return false;
+         fixed_rate=p->rate_hz;
+      }
+      bool found=false;
+      for(uint32_t j=0;j<cls->port_count;j++) {
+         const rr_block_plugin_port_v1_t *port=&cls->ports[j];
+         if(port->id && !strcmp(port->id,p->pin) &&
+            port->output==p->output &&
+            port->signal==RR_BLOCK_PLUGIN_PCM_F32 &&
+            port->channels==1) {found=true;break;}
+      }
+      if(!found)return false;
+   }
+   if(!declared || declared!=cls->port_count ||
+      !fixed_rate || fixed_rate<cls->rate_min ||
+      fixed_rate>cls->rate_max)return false;
+   /* AUTO rate (0) is held inactive until the graph clock is negotiated.
+    * No hidden resampler or default 48 kHz clock is introduced. */
+   if(rate_hz)*rate_hz=fixed_rate;
+   return true;
+}
+rrserver_ic_native_stage_t *rrserver_audio_routing_ic_stage_modules(void) {
+   uint64_t epoch=0;
+   rr_compound_plan_t *plan=rrserver_audio_routing_ic_plan_snapshot(&epoch);
+   rrserver_ic_native_stage_t *stage=g_new0(rrserver_ic_native_stage_t,1);
+   if(!stage) {rr_compound_plan_free(plan);return NULL;}
+   stage->generation=epoch;
+   if(!plan)return stage;
+   const size_t count=rr_compound_plan_node_count(plan);
+   for(size_t i=0;i<count;i++) {
+      const rr_compound_plan_node_t *n=rr_compound_plan_node(plan,i);
+      if(n && n->page_type==RR_COMPOUND_PAGE_GRAPH &&
+         !strcmp(n->provider,"rr-core"))stage->count++;
+   }
+   if(stage->count)stage->blocks=g_try_malloc0_n(
+      stage->count,sizeof(*stage->blocks));
+   if(stage->count && !stage->blocks) {
+      rr_compound_plan_free(plan);
+      g_free(stage);
+      return NULL;
+   }
+   size_t at=0;
+   for(size_t i=0;i<count;i++) {
+      const rr_compound_plan_node_t *n=rr_compound_plan_node(plan,i);
+      if(!n || n->page_type!=RR_COMPOUND_PAGE_GRAPH ||
+         strcmp(n->provider,"rr-core"))continue;
+      server_ic_staged_primitive_t *b=&stage->blocks[at++];
+      g_strlcpy(b->info.instance_path,n->path,
+         sizeof(b->info.instance_path));
+      g_strlcpy(b->info.plugin_id,n->plugin_id,
+         sizeof(b->info.plugin_id));
+      b->info.status=RR_SERVER_IC_MODULE_MISSING;
+      /* Use the existing shared rrpb registry, never another dlopen
+       * loader or a clone of a module implementation in rrserver. */
+      if(!tone_registry_ready())continue;
+      b->lease=rrpb_registry_acquire(tone_registry,n->plugin_id);
+      if(!b->lease)continue;
+      b->info.status=RR_SERVER_IC_MODULE_INCOMPATIBLE;
+      if(server_ic_class_compatible(plan,n,
+           rrpb_lease_runtime(b->lease),&b->info.rate_hz))
+         b->info.status=RR_SERVER_IC_MODULE_READY;
+   }
+   rr_compound_plan_free(plan);
+   return stage;
+}
+uint64_t rrserver_audio_routing_ic_stage_generation(
+   const rrserver_ic_native_stage_t *stage) {
+   return stage?stage->generation:0;
+}
+size_t rrserver_audio_routing_ic_stage_count(
+   const rrserver_ic_native_stage_t *stage) {
+   return stage?stage->count:0;
+}
+bool rrserver_audio_routing_ic_stage_at(
+   const rrserver_ic_native_stage_t *stage,size_t index,
+   rrserver_ic_module_status_info_t *out) {
+   if(!stage || !out || index>=stage->count)return false;
+   *out=stage->blocks[index].info;
+   return true;
+}
+void rrserver_audio_routing_ic_stage_free(
+   rrserver_ic_native_stage_t *stage) {
+   if(!stage)return;
+   for(size_t i=0;i<stage->count;i++)
+      rrpb_lease_release(stage->blocks[i].lease);
+   g_free(stage->blocks);
+   g_free(stage);
+}
 rr_compound_plan_t *rrserver_audio_routing_ic_plan_snapshot(
    uint64_t *generation) {
    g_mutex_lock(&route_lock);
