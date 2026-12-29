@@ -282,6 +282,27 @@ static rrs_value_t *rrserver_script_message_emit(rrs_vm_t *vm,int argc,
    return rrs_boolean(rrserver_message_routes_emit(
       rrs_value_string(args[0]),rrs_value_string(args[1])));
 }
+/* Graph-bound RPC: caller selects its existing RPC Client block, never a
+ * freely supplied network peer. A unique wired Remote Trunk controls the
+ * destination, and only the server's registered/allowlisted services run.
+ * A returned correlation means queued, not acknowledged or executed. */
+static rrs_value_t *rrserver_script_graph_rpc_request(rrs_vm_t *vm,int argc,
+       const rrs_value_t *const args[],void *unused) {
+   (void)unused;
+   if(argc!=3 || rrs_value_type(args[0])!=RRS_STRING ||
+      rrs_value_type(args[1])!=RRS_STRING ||
+      rrs_value_type(args[2])!=RRS_STRING) {
+      rrs_vm_raise(vm,
+         "routing.server.rpc.request(client_id, method, body)");
+      return NULL;
+   }
+   char correlation[37]={0};
+   if(!rrserver_message_routes_rpc_request(
+         rrs_value_string(args[0]),rrs_value_string(args[1]),
+         rrs_value_string(args[2]),correlation))
+      return rrs_null();
+   return rrs_string(correlation);
+}
 static bool rrserver_script_register_all(rrs_vm_t *vm) {
    return rrserver_script_register_graph(vm) && rrserver_script_register_gpio(vm) &&
           rrs_vm_register_native(vm, "routing.server.tone.detect", rrserver_script_tone_detect, NULL) &&
@@ -294,7 +315,8 @@ static bool rrserver_script_register_all(rrs_vm_t *vm) {
           rrs_vm_register_native(vm,"cluster.rpc.pending",rrserver_script_rpc_pending,GINT_TO_POINTER(0)) &&
           rrs_vm_register_native(vm,"cluster.rpc.cancel",rrserver_script_rpc_pending,GINT_TO_POINTER(1)) &&
           rrs_vm_register_native(vm,"cluster.rpc.stats",rrserver_script_rpc_stats,NULL) &&
-          rrs_vm_register_native(vm,"routing.server.message.emit",rrserver_script_message_emit,NULL);
+          rrs_vm_register_native(vm,"routing.server.message.emit",rrserver_script_message_emit,NULL) &&
+          rrs_vm_register_native(vm,"routing.server.rpc.request",rrserver_script_graph_rpc_request,NULL);
 }
 
 /* Timeout is a terminal outcome. Expired calls are removed even if
