@@ -89,6 +89,19 @@ size_t rrserver_rpc_pending_expire(uint64_t now,
    }
    return expired;
 }
+size_t rrserver_rpc_pending_expire_clients(uint64_t now,
+                     rrserver_rpc_expired_client_fn cb,void *user) {
+   size_t expired=0;
+   for(size_t i=0;i<used;) {
+      if(slots[i].expires>now) {i++;continue;}
+      if(cb)cb(slots[i].correlation,slots[i].peer,slots[i].client_id,user);
+      slots[i]=slots[--used];
+      memset(&slots[used],0,sizeof(slots[used]));
+      expired++;
+      stats.outbound_expired++;
+   }
+   return expired;
+}
 typedef struct {
    char origin[37],correlation[37];
    uint64_t expires;
