@@ -132,6 +132,10 @@ static rrpb_watch *tone_watch;
 static guint tone_reload_source;
 static gboolean tone_reload_tick(gpointer unused);
 static gboolean server_slew_tick(gpointer unused);
+/* Declared before native_modules_start() uses the scheduler state. */
+static rrpb_slew_graph *server_slew;
+static GHashTable *server_cv_values;
+static guint server_slew_tick_id;
 static void tone_modules_changed(unsigned added,unsigned rejected,void *user) {
    (void)user;
    if(rejected)Log(LOG_WARN,"audio.plugins",
@@ -174,9 +178,6 @@ void rrserver_audio_routing_native_modules_start(void) {
  * there is deliberately no PTT or direct hardware write. route_lock
  * serializes graph edits, script CV arrivals and each 25 ms scheduler tick. */
 typedef struct { double volts; bool valid; } server_cv_sample_t;
-static rrpb_slew_graph *server_slew;
-static GHashTable *server_cv_values;
-static guint server_slew_tick_id;
 static unsigned server_selector_cv_apply(const char *source,
    unsigned pin,double volts,bool internal);
 static bool server_cv_source_present(const rr_audio_route_document_t *doc,
