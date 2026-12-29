@@ -297,12 +297,23 @@ static void server_ic_native_manifest_test(void) {
    rrserver_ic_native_wire_info_t wires[3]={0};
    assert(rrserver_audio_routing_ic_native_wires(NULL,0)==2);
    assert(rrserver_audio_routing_ic_native_wires(wires,3)==2);
+   uint64_t epoch=0;
+   rr_compound_plan_t *owned=rrserver_audio_routing_ic_plan_snapshot(&epoch);
+   assert(owned && epoch==rrserver_audio_routing_generation());
+   assert(rr_compound_plan_node_count(owned)==4);
+   assert(rr_compound_plan_wire_count(owned)==2);
    assert(wires[0].signal_type==3 && wires[0].rate_hz==16000);
    assert(wires[1].signal_type==3 && wires[1].rate_hz==16000);
    assert(strcmp(wires[0].source,wires[1].source));
    assert(rrserver_audio_routing_apply(rrserver_audio_routing_default()));
    assert(rrserver_audio_routing_ic_native_nodes(NULL,0)==0);
    assert(rrserver_audio_routing_ic_native_wires(NULL,0)==0);
+   assert(rrserver_audio_routing_ic_plan_snapshot(NULL)==NULL);
+   /* The old plan is still a valid, independent scheduling snapshot, but
+    * its epoch is now stale and MUST NOT activate. */
+   assert(epoch!=rrserver_audio_routing_generation());
+   assert(rr_compound_plan_node_count(owned)==4);
+   rr_compound_plan_free(owned);
    g_free(saved);
    rr_compound_catalog_text_free(encoded);
    rr_compound_catalog_free(catalog);
