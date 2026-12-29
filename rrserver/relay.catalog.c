@@ -2917,6 +2917,7 @@ void rr_relay_strip_catalog_identity(dict *d) {
       "identity.scheme", "identity.operation", "identity.signature",
       "identity.revision", "identity.timestamp", "identity.nonce",
       "identity.session",
+      "mesh.encryption.scheme","mesh.encryption.public-key",
       "catalog.expected", "catalog.key-required", "catalog.mask",
       "catalog.parent", "catalog.rig", "catalog.room", "catalog.service",
       "catalog.visibility"
