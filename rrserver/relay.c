@@ -566,6 +566,9 @@ bool rrserver_relay_node_message_ex(const char *dest,
       uint8_t recipient[32]={0},blob[RR_MESH_SEAL_MAX_PLAIN+RR_MESH_SEAL_OVERHEAD];
       size_t n=0;
       bool ok=rrserver_relay_node_encryption_key(dest,recipient);
+      if(!ok)
+         Log(LOG_WARN,"mesh.security",
+             "Secure MESSAGE/RPC not sent to %s: destination encryption key unavailable",dest);
       char *key_b64=ok?g_base64_encode(recipient,32):NULL;
       char *aad=key_b64?node_seal_context(rrserver_links_node(),dest,
                                             topic,key_b64):NULL;
@@ -575,6 +578,9 @@ bool rrserver_relay_node_message_ex(const char *dest,
       char *ciphertext=ok?g_base64_encode(blob,n):NULL;
       /* Bound the wire size before signing. No plaintext fallback. */
       ok=ciphertext && strlen(ciphertext)<=4096u;
+      if(!ok && key_b64)
+         Log(LOG_WARN,"mesh.security",
+             "Secure MESSAGE/RPC not sent to %s: encryption failed or payload exceeds wire limit",dest);
       if(ok) {
          dict_add(d,"node.encryption","rse1");
          dict_add(d,"node.body",ciphertext);
