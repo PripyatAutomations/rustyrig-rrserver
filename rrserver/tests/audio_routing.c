@@ -313,6 +313,12 @@ static void server_ic_native_manifest_test(void) {
    rrserver_ic_native_stage_t *staged=
       rrserver_audio_routing_ic_stage_modules();
    assert(staged && rrserver_audio_routing_ic_stage_count(staged)==4);
+   const rr_compound_plan_t *bound=
+      rrserver_audio_routing_ic_stage_plan(staged);
+   assert(bound && rr_compound_plan_node_count(bound)==4 &&
+      rr_compound_plan_port_count(bound)==8 &&
+      rr_compound_plan_wire_count(bound)==2);
+   assert(!rrserver_audio_routing_ic_stage_complete(staged));
    assert(rrserver_audio_routing_ic_stage_generation(staged)==
       rrserver_audio_routing_generation());
    assert(rrserver_audio_routing_ic_stage_current(staged));
@@ -369,6 +375,10 @@ static void server_ic_native_manifest_test(void) {
    assert(steps.suspend==1 && steps.resume==1);
    rrserver_audio_routing_ic_stage_free(replacement);
    assert(!rrserver_audio_routing_ic_stage_current(NULL));
+   assert(rr_compound_plan_node_count(
+      rrserver_audio_routing_ic_stage_plan(staged))==4);
+   assert(!rrserver_audio_routing_ic_stage_plan(NULL));
+   assert(!rrserver_audio_routing_ic_stage_complete(NULL));
    rrserver_audio_routing_ic_stage_free(staged);
    rrserver_audio_routing_ic_stage_free(NULL);
    /* The old plan is still a valid, independent scheduling snapshot, but
