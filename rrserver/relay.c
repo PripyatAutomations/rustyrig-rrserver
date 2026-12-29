@@ -2041,6 +2041,17 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
             goto done;
          }
          const char *encryption=dict_get(d,"relay.encryption","");
+         if(!*encryption) {
+            for(struct relay_client *client=rr_relay_clients;client;client=client->next) {
+               if(strcmp(client->id,id) || !client->sealed_admin)continue;
+               if(!strcmp(dict_get(d,"talk.target",""),"server-config-catalog") ||
+                  !strcmp(dict_get(d,"msg.type",""),"error")) {
+                  Log(LOG_WARN,"mesh.security",
+                      "Rejected plaintext reply to sealed config session from %s",origin);
+                  goto done;
+               }
+            }
+         }
          if(*encryption) {
             if(strcmp(encryption,"rse1"))goto done;
             dict *decrypted=relay_seal_open(d,origin,dest,kind,id,
