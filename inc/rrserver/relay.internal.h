@@ -38,6 +38,7 @@ struct remote_session {
    http_user_t remote_account; /* authenticated relay identity, never a local login */
    uint64_t release_retry, proxy_started, proxy_frame;
    bool proxy_tx[MAX_MEDIA_CHANNELS];
+   bool sealed_admin; /* encrypt remote configuration replies for this session */
 };
 struct subscription {
    struct subscription *next;
@@ -149,6 +150,8 @@ void rr_relay_execute(const char *origin, const char *id, const char *username, 
 void rr_relay_update_membership(rrconn_t *client, const char *room, bool joined);
 void rr_relay_deliver(rrconn_t *client, dict *d);
 bool rr_relay_packet(const char *dest, const char *kind, const char *session, const char *username, dict *payload);
+bool rr_relay_packet_ex(const char *dest,const char *kind,const char *session,
+                        const char *username,dict *payload,bool secure);
 void rr_relay_send_owned(const char *dest, const char *owner, const char *kind, dict *payload);
 /* Pass remaining TTL when forwarding an existing signed envelope (-1 means new). */
 void rr_relay_send_owned_ttl(const char *dest, const char *owner, const char *kind, dict *payload, int ttl);
