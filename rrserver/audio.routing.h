@@ -35,6 +35,12 @@ typedef struct {
    rr_compound_page_type_t page_type;
 } rrserver_ic_host_info_t;
 size_t rrserver_audio_routing_ic_hosts(rrserver_ic_host_info_t *out,size_t capacity);
+/* Atomic, deep copy of the exact active IC plan and matching graph epoch.
+ * NULL means no IC plan is published (not an empty active worker graph).
+ * Caller frees with rr_compound_plan_free(). Keep the generation and verify
+ * it before activation after staging modules; Apply may replace the plan. */
+rr_compound_plan_t *rrserver_audio_routing_ic_plan_snapshot(
+   uint64_t *generation);
 /* Headless native IC primitive inventory from the SAME published plan
  * as ic_hosts(). Each occurrence, including two placements of the same
  * definition, has an independently qualified path. Never use the catalog
