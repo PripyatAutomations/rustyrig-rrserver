@@ -1532,6 +1532,7 @@ bool rrserver_audio_routing_ic_stage_transfer_state(
    rrserver_ic_native_stage_t *replacement,
    const rrpb_graph_barrier *barrier) {
    if(!previous || !replacement || previous==replacement ||
+      !previous->topology_ok || !replacement->topology_ok ||
       !barrier || !barrier->suspend || !barrier->resume)
       return false;
    /* Never rely on staging-time generation alone: any intervening
