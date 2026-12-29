@@ -4259,8 +4259,10 @@ static bool admin_setup_count_rig(rr_server_rig_t *radio, void *user) {
 }
 
 static bool admin_setup_catalog_allowed(rrconn_t *client) {
+   /* Destination-side permission check, including remote-admin grant for
+    * relayed user@site identities. Never trust the origin relay's role. */
    return client && client->authenticated && client->user &&
-      admin_actor_has_priv(client, "owner|superadmin");
+      admin_actor_has_priv(client, "admin|owner|superadmin");
 }
 
 static void admin_setup_catalog(rrconn_t *client, bool full) {
@@ -5180,7 +5182,7 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
       if (admin_setup_catalog_allowed(client)) {
          admin_setup_catalog(client, true);
       } else {
-         ws_send_error(client, "Owner or superadmin privilege required for server configuration catalog");
+         ws_send_error(client, "Admin or owner privilege required for server configuration catalog");
       }
       dict_free(request);
       return;
