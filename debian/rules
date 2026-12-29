@@ -175,14 +175,14 @@ endif
 	# examples remain in /usr/share/doc/rustyrig/config below; do not
 	# create dozens of misleading /etc/rustyrig/*.cfg templates.
 	for cfg in config/*.cfg; do \
-		[ -f "$cfg" ] || continue; \
-		case "${cfg##*/}" in \
+		[ -f "$$cfg" ] || continue; \
+		case "$${cfg##*/}" in \
 		  rrclient*) pkg=rustyrig-client ;; \
 		  rrserver.cfg|rrserver.acl.cfg|rrserver.site-local.cfg) pkg=rustyrig-server ;; \
 		  *) continue ;; \
 		esac; \
-		if [ "$pkg" = rustyrig-server ] && [ "$(RR_BUILD_SERVER)" != yes ]; then continue; fi; \
-		install -Dm644 "$cfg" "debian/$pkg$(CONF_DIR)/${cfg##*/}"; \
+		if [ "$$pkg" = rustyrig-server ] && [ "$(RR_BUILD_SERVER)" != yes ]; then continue; fi; \
+		install -Dm644 "$$cfg" "debian/$$pkg$(CONF_DIR)/$${cfg##*/}"; \
 	done
 ifeq ($(RR_BUILD_SERVER),yes)
 	install -Dm644 config/ua-bans debian/rustyrig-server$(CONF_DIR)/ua-bans
