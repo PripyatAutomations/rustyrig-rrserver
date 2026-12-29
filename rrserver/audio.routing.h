@@ -84,6 +84,10 @@ typedef struct {
 rrserver_ic_native_stage_t *rrserver_audio_routing_ic_stage_modules(void);
 uint64_t rrserver_audio_routing_ic_stage_generation(
    const rrserver_ic_native_stage_t *stage);
+/* Call immediately before publishing staged instances into the live graph.
+ * A stale stage must be discarded, never reconciled onto a newer epoch. */
+bool rrserver_audio_routing_ic_stage_current(
+   const rrserver_ic_native_stage_t *stage);
 size_t rrserver_audio_routing_ic_stage_count(
    const rrserver_ic_native_stage_t *stage);
 bool rrserver_audio_routing_ic_stage_at(
