@@ -1623,23 +1623,51 @@ bool rrserver_audio_routing_selector_get(const char *trunk_id,
    g_mutex_unlock(&route_lock);
    return ok;
 }
-unsigned rrserver_audio_routing_selector_cv_emit(const char *source,
-                                                 unsigned source_pin,
-                                                 double volts) {
+static unsigned server_selector_cv_apply(const char *source,
+   unsigned source_pin,double volts,bool internal) {
    if(!source || !*source || !isfinite(volts) ||
-      volts<0.0 || volts>10.0) return 0u;
+      volts<0.0 || volts>10.0)return 0u;
    unsigned updated=0;
    g_mutex_lock(&route_lock);
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+   /* Scripts cannot impersonate the output of a managed Slew Limiter
+    * and bypass its configured ramp. Only the scheduler has that access. */
+   if(!internal && server_cv_source_present(route_doc,source,
+                                             RR_AUDIO_ROUTE_SLEW_PLUGIN)) {
+      g_mutex_unlock(&route_lock);
+      return 0;
+   }
+   if(source_pin==0 && server_cv_values &&
+      (server_cv_source_present(route_doc,source,
+                                RR_AUDIO_ROUTE_CV_SOURCE_PLUGIN) ||
+       (internal && server_cv_source_present(route_doc,source,
+                                             RR_AUDIO_ROUTE_SLEW_PLUGIN)))) {
+      server_cv_sample_t *sample=g_hash_table_lookup(server_cv_values,source);
+      if(!sample) {
+         sample=g_new0(server_cv_sample_t,1);
+         g_hash_table_replace(server_cv_values,g_strdup(source),sample);
+      }
+      sample->volts=volts;
+      sample->valid=true;
+   }
+#else
+   (void)internal;
+#endif
    for(unsigned i=0;route_doc && i<route_doc->trunk_count;i++) {
       const rr_audio_route_trunk_t *t=&route_doc->trunks[i];
       if(!t->switch_mode || !t->switch_cv_source[0] ||
          strcmp(t->switch_cv_source,source) ||
-         t->switch_cv_pin!=source_pin) continue;
+         t->switch_cv_pin!=source_pin)continue;
       if(rr_audio_route_trunk_select_cv(route_doc,i,volts))
          updated++;
    }
    g_mutex_unlock(&route_lock);
    return updated;
+}
+unsigned rrserver_audio_routing_selector_cv_emit(const char *source,
+                                                 unsigned source_pin,
+                                                 double volts) {
+   return server_selector_cv_apply(source,source_pin,volts,false);
 }
 bool rrserver_audio_routing_has_physical_cards(void) {
    g_mutex_lock(&route_lock);
