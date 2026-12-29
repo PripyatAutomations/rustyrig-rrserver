@@ -297,6 +297,21 @@ static void server_ic_native_manifest_test(void) {
    rrserver_ic_native_wire_info_t wires[3]={0};
    assert(rrserver_audio_routing_ic_native_wires(NULL,0)==2);
    assert(rrserver_audio_routing_ic_native_wires(wires,3)==2);
+   /* Stage exact module identities without activating any DSP or TX.
+    * Test-only classes do not exist in the package registry: they remain
+    * visible as MISSING, and distinct placements never share a lease. */
+   rrserver_ic_native_stage_t *staged=
+      rrserver_audio_routing_ic_stage_modules();
+   assert(staged && rrserver_audio_routing_ic_stage_count(staged)==4);
+   assert(rrserver_audio_routing_ic_stage_generation(staged)==
+      rrserver_audio_routing_generation());
+   rrserver_ic_module_status_info_t si={0},sj={0};
+   assert(rrserver_audio_routing_ic_stage_at(staged,0,&si));
+   assert(rrserver_audio_routing_ic_stage_at(staged,2,&sj));
+   assert(strcmp(si.instance_path,sj.instance_path));
+   assert(si.status==RR_SERVER_IC_MODULE_MISSING &&
+      sj.status==RR_SERVER_IC_MODULE_MISSING);
+   assert(!rrserver_audio_routing_ic_stage_at(staged,4,&sj));
    uint64_t epoch=0;
    rr_compound_plan_t *owned=rrserver_audio_routing_ic_plan_snapshot(&epoch);
    assert(owned && epoch==rrserver_audio_routing_generation());
@@ -318,6 +333,10 @@ static void server_ic_native_manifest_test(void) {
    assert(rrserver_audio_routing_ic_native_nodes(NULL,0)==0);
    assert(rrserver_audio_routing_ic_native_wires(NULL,0)==0);
    assert(rrserver_audio_routing_ic_plan_snapshot(NULL)==NULL);
+   assert(rrserver_audio_routing_ic_stage_generation(staged)!=
+      rrserver_audio_routing_generation());
+   rrserver_audio_routing_ic_stage_free(staged);
+   rrserver_audio_routing_ic_stage_free(NULL);
    /* The old plan is still a valid, independent scheduling snapshot, but
     * its epoch is now stale and MUST NOT activate. */
    assert(epoch!=rrserver_audio_routing_generation());
