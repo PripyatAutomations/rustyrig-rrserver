@@ -27,6 +27,12 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
  * unwired/connecting/connected/disconnected. */
 char *rrserver_message_routes_status_batch(void);
 bool rrserver_message_routes_emit(const char *source_id,const char *body);
+/* Send a bounded RPC request only through the named client block's single
+ * explicitly wired outbound trunk. Correlation is registered before send;
+ * incoming replies must match both authenticated peer and correlation.
+ * Control thread only. This never enables arbitrary remote methods. */
+bool rrserver_message_routes_rpc_request(const char *client_id,
+   const char *method,const char *body,char correlation[37]);
 unsigned rrserver_message_routes_ingest(const char *authenticated_origin,
                                        const char *topic,const char *body);
 #endif
