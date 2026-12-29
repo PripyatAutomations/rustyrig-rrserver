@@ -198,8 +198,10 @@ static rrs_value_t *rrserver_script_rpc_reply(rrs_vm_t *vm,int argc,
          g_strlcpy(msg->body,rrs_value_string(args[3]),sizeof(msg->body));
          char wire[RR_RPC_MAX_WIRE+1u];
          valid=rr_rpc_message_encode(msg,wire) &&
-               rrserver_relay_node_message(rrs_value_string(args[0]),
-                                           "user.rpc.reply",wire);
+               rrserver_relay_node_message_ex(rrs_value_string(args[0]),
+                  "user.rpc.reply",wire,
+                  rrserver_rpc_request_is_secure(rrs_value_string(args[0]),
+                                                msg->correlation));
       }
    }
    g_free(msg);
