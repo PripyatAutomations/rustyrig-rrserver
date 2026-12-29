@@ -726,7 +726,7 @@ const char *rrserver_relay_node_capabilities(const char *node) {
 }
 
 bool rrserver_relay_node_supports(const char *node, const char *feature) {
-   if(!feature || !*feature)return false;
+   if(!node || !rr_object_uuid_valid(node) || !feature || !*feature)return false;
    /* Full nodes have the complete current protocol baseline. Preserve the
     * legacy feature queries while making future downgrade opt-in only. */
    if(rr_relay_local_owner(node))
