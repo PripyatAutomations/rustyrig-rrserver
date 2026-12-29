@@ -4,6 +4,10 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <glib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <stdlib.h>
 
 int main(void) {
    uint8_t alice_private[32],alice_public[32],bob_private[32],bob_public[32];
@@ -62,6 +66,32 @@ int main(void) {
    assert(rr_mesh_seal_decrypt(bob_private,aad,sizeof(aad)-1,
                               blob,sealed,result,sizeof(result),&opened));
    assert(opened==0);
+   char directory[]="/tmp/rrmesh-seal-XXXXXX";
+   assert(mkdtemp(directory));
+   assert(rr_mesh_seal_identity_init(directory));
+   uint8_t stored[32],loaded[32];
+   assert(rr_mesh_seal_identity_public(stored));
+   const char *pub_b64=rr_mesh_seal_identity_public_base64();
+   assert(pub_b64 && strlen(pub_b64)==44);
+   assert(rr_mesh_seal_encrypt(stored,aad,sizeof(aad)-1,
+                              payload,sizeof(payload)-1,
+                              blob,sizeof(blob),&sealed));
+   assert(rr_mesh_seal_identity_decrypt(aad,sizeof(aad)-1,blob,sealed,
+                                        result,sizeof(result),&opened));
+   assert(opened==sizeof(payload)-1 && !memcmp(result,payload,opened));
+   rr_mesh_seal_identity_fini();
+   assert(!rr_mesh_seal_identity_public(loaded));
+   assert(rr_mesh_seal_identity_init(directory));
+   assert(rr_mesh_seal_identity_public(loaded));
+   assert(!memcmp(stored,loaded,32));
+   rr_mesh_seal_identity_fini();
+   gchar *path=g_build_filename(directory,"server-x25519.key",NULL);
+   assert(path && chmod(path,0644)==0);
+   assert(!rr_mesh_seal_identity_init(directory)); /* refuse exposed private key */
+   assert(chmod(path,0600)==0);
+   unlink(path);
+   rmdir(directory);
+   g_free(path);
    puts("mesh sealed control primitive: OK");
    return 0;
 }
