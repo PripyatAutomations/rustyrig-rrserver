@@ -945,6 +945,7 @@ static void route_request(const char *event, const void *data, size_t length, rr
          g_str_has_prefix(dict_get(io->message,"talk.data",""),"server-config-");
       io->result=request && rr_relay_packet_ex(dest,"request",origin->id,
                               client->user->name,request,sealed);
+      if(io->result && sealed)origin->sealed_admin=true;
       dict_free(request);
 
       if (!io->result) {
