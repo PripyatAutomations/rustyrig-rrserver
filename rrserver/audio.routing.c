@@ -1292,6 +1292,14 @@ bool rrserver_audio_routing_apply(const char *text) {
    rr_compound_plan_free(old_ic);
    return true;
 }
+rr_compound_plan_t *rrserver_audio_routing_ic_plan_snapshot(
+   uint64_t *generation) {
+   g_mutex_lock(&route_lock);
+   rr_compound_plan_t *copy=rr_compound_plan_clone(active_ic_plan);
+   if(generation)*generation=key_graph_generation;
+   g_mutex_unlock(&route_lock);
+   return copy;
+}
 size_t rrserver_audio_routing_ic_hosts(rrserver_ic_host_info_t *out,
                                         size_t capacity) {
    size_t total=0;
