@@ -65,6 +65,32 @@ typedef struct {
 } rrserver_ic_native_wire_info_t;
 size_t rrserver_audio_routing_ic_native_wires(
    rrserver_ic_native_wire_info_t *out,size_t capacity);
+/* Control-thread only. Stage/pin native module generations for a single
+ * immutable IC plan epoch. This does NOT instantiate instances, publish
+ * audio, or grant TX. Missing/incompatible classes remain visible as
+ * NOT_READY, so graph metadata and its wiring are never discarded.
+ * The caller owns the stage and must free it to release every lease. */
+typedef struct rrserver_ic_native_stage rrserver_ic_native_stage_t;
+typedef enum {
+   RR_SERVER_IC_MODULE_READY=1,
+   RR_SERVER_IC_MODULE_MISSING=2,
+   RR_SERVER_IC_MODULE_INCOMPATIBLE=3
+} rrserver_ic_module_status_t;
+typedef struct {
+   char instance_path[RR_COMPOUND_PATH_MAX],plugin_id[160];
+   rrserver_ic_module_status_t status;
+   uint32_t rate_hz;
+} rrserver_ic_module_status_info_t;
+rrserver_ic_native_stage_t *rrserver_audio_routing_ic_stage_modules(void);
+uint64_t rrserver_audio_routing_ic_stage_generation(
+   const rrserver_ic_native_stage_t *stage);
+size_t rrserver_audio_routing_ic_stage_count(
+   const rrserver_ic_native_stage_t *stage);
+bool rrserver_audio_routing_ic_stage_at(
+   const rrserver_ic_native_stage_t *stage,size_t index,
+   rrserver_ic_module_status_info_t *out);
+void rrserver_audio_routing_ic_stage_free(
+   rrserver_ic_native_stage_t *stage);
 
 rrserver_audio_route_t rrserver_audio_routing_current(void);
 rrserver_audio_route_t rrserver_audio_routing_current_rig(const char *rig_uuid);
