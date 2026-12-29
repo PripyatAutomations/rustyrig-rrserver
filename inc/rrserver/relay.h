@@ -38,6 +38,11 @@ bool rrserver_relay_node_supports(const char *node, const char *feature);
  * command execution; receivers explicitly opt in and validate topics. */
 bool rrserver_relay_node_message(const char *destination,
                                  const char *topic,const char *body);
+/* Explicit confidentiality request. Until the signed recipient encryption
+ * key exchange is active, secure=true must fail, NEVER send plaintext. */
+bool rrserver_relay_node_message_ex(const char *destination,
+                                    const char *topic,const char *body,
+                                    bool secure);
 void rrserver_relay_register_events(void);
 void rrserver_relay_visit_sessions(void (*visit)(rrconn_t *, void *), void *data);
 void rrserver_relay_poll(void);
