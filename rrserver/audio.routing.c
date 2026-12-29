@@ -1319,11 +1319,12 @@ static bool server_ic_class_compatible(const rr_compound_plan_t *plan,
       }
    if(!cls || (cls->port_count && !cls->ports))return false;
    uint32_t fixed_rate=0;
-   unsigned declared=0;
+   unsigned declared=0, inputs=0, outputs=0;
    for(size_t i=0;i<rr_compound_plan_port_count(plan);i++) {
       const rr_compound_plan_port_t *p=rr_compound_plan_port(plan,i);
       if(!p || strcmp(p->path,node->path))continue;
       declared++;
+      if(p->output)outputs++;else inputs++;
       /* The v1 single-input processor ABI is mono float PCM only.
        * Never guess control, MESSAGE, stereo or native IQ conversions. */
       if(p->signal_type!=3u || !p->pin[0])return false;
@@ -1344,7 +1345,8 @@ static bool server_ic_class_compatible(const rr_compound_plan_t *plan,
    /* The v1 processor callback has only one PCM input/output. A
     * multiport class requires rrpb_multiport_process and cannot safely
     * masquerade as this callback shape. */
-   if(declared!=2 || cls->port_count!=2 ||
+   if(declared!=2 || inputs!=1 || outputs!=1 ||
+      cls->port_count!=2 ||
       !fixed_rate || fixed_rate<cls->rate_min ||
       fixed_rate>cls->rate_max)return false;
    /* AUTO rate (0) is held inactive until the graph clock is negotiated.
