@@ -146,9 +146,9 @@ rrserver_objs += receiver.public.o
 .PHONY: test-rrserver-rpc-pending
 test-rrserver-rpc-pending:
 	@mkdir -p "${BUILD_DIR}/rrserver"
-	@${CC} ${CFLAGS} $(shell pkg-config --cflags glib-2.0) -Irrserver \
+	@${CC} ${CFLAGS} $(shell pkg-config --cflags glib-2.0 librustyrig) -Irrserver \
 	   rrserver/rpc.pending.c rrserver/tests/rpc.pending.c \
-	   $(shell pkg-config --libs glib-2.0) -o "${BUILD_DIR}/rrserver/test-rpc-pending"
+	   $(shell pkg-config --libs glib-2.0 librustyrig) -o "${BUILD_DIR}/rrserver/test-rpc-pending"
 	@"${BUILD_DIR}/rrserver/test-rpc-pending"
 
 rrserver_objs += rpc.pending.o # Bounded RPC request tracking, origin validation and deadlines
