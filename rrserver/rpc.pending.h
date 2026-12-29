@@ -25,9 +25,13 @@ typedef void (*rrserver_rpc_expired_fn)(const char *correlation,
                                         const char *peer,void *user);
 size_t rrserver_rpc_pending_expire(uint64_t now_utc_ms,
                   rrserver_rpc_expired_fn on_expire,void *user);
-/* Site-local request replay defense, keyed by authenticated origin + UUID.
- * Accepts only unexpired calls at most 60 seconds ahead. No replay after
- * network reconnect even when each packet uses a fresh transport nonce. */
+/* Authenticated request admission, keyed by origin + UUID + expiry.
+ * Accepts only unexpired calls at most 60 seconds ahead. An identical
+ * retransmission is admitted without consuming another slot so the shared
+ * RPC service's bounded request/reply cache can replay the original answer.
+ * Different expiry on a reused UUID is rejected. This function alone is
+ * NOT the payload integrity/replay check: service dispatch validates the
+ * complete envelope, and both caches are process-local, not durable. */
 bool rrserver_rpc_request_admit(const char *origin,const char *correlation,
                                 uint64_t expires_utc_ms,uint64_t now_utc_ms);
 typedef struct {
