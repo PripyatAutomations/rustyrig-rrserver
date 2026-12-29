@@ -18,6 +18,14 @@
  */
 enum { RR_MESH_SEAL_KEY_BYTES=32, RR_MESH_SEAL_OVERHEAD=96,
        RR_MESH_SEAL_MAX_PLAIN=4096 };
+/* Protected local identity, loaded from server identity directory.
+ * Failure disables encrypted sends but must not disable normal Ed25519
+ * authentication or the ordinary signed mesh transport. */
+bool rr_mesh_seal_identity_init(const char *directory);
+void rr_mesh_seal_identity_fini(void);
+const char *rr_mesh_seal_identity_public_base64(void);
+bool rr_mesh_seal_identity_public(uint8_t public_key[32]);
+
 bool rr_mesh_seal_generate_keypair(uint8_t private_key[32],
                                     uint8_t public_key[32]);
 bool rr_mesh_seal_public_key(const uint8_t private_key[32],
