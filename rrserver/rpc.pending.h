@@ -25,6 +25,12 @@ typedef void (*rrserver_rpc_expired_fn)(const char *correlation,
                                         const char *peer,void *user);
 size_t rrserver_rpc_pending_expire(uint64_t now_utc_ms,
                   rrserver_rpc_expired_fn on_expire,void *user);
+/* Same expiry sweep with graph-client identity preserved for a timeout event.
+ * Empty client_id denotes a direct (unscoped) mesh RPC request. */
+typedef void (*rrserver_rpc_expired_client_fn)(const char *correlation,
+                 const char *peer,const char *client_id,void *user);
+size_t rrserver_rpc_pending_expire_clients(uint64_t now_utc_ms,
+                  rrserver_rpc_expired_client_fn on_expire,void *user);
 /* Authenticated request admission, keyed by origin + UUID + expiry.
  * Accepts only unexpired calls at most 60 seconds ahead. An identical
  * retransmission is admitted without consuming another slot so the shared
