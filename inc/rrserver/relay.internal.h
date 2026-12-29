@@ -30,6 +30,7 @@ struct relay_client {
    char id[37];
    struct wanted_room *wanted;
    long long retry_at;
+   bool sealed_admin; /* origin-side config replies must remain encrypted */
 };
 struct remote_session {
    struct remote_session *next;
