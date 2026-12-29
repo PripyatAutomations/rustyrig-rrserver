@@ -302,6 +302,15 @@ static void server_ic_native_manifest_test(void) {
    assert(owned && epoch==rrserver_audio_routing_generation());
    assert(rr_compound_plan_node_count(owned)==4);
    assert(rr_compound_plan_wire_count(owned)==2);
+   assert(rr_compound_plan_port_count(owned)==8);
+   size_t first_ports=0,second_ports=0;
+   for(size_t i=0;i<rr_compound_plan_port_count(owned);i++) {
+      const rr_compound_plan_port_t *port=rr_compound_plan_port(owned,i);
+      assert(port && port->signal_type==3 && port->rate_hz==16000);
+      if(g_str_has_prefix(port->path,first))first_ports++;
+      if(g_str_has_prefix(port->path,second))second_ports++;
+   }
+   assert(first_ports==4 && second_ports==4);
    assert(wires[0].signal_type==3 && wires[0].rate_hz==16000);
    assert(wires[1].signal_type==3 && wires[1].rate_hz==16000);
    assert(strcmp(wires[0].source,wires[1].source));
@@ -313,6 +322,7 @@ static void server_ic_native_manifest_test(void) {
     * its epoch is now stale and MUST NOT activate. */
    assert(epoch!=rrserver_audio_routing_generation());
    assert(rr_compound_plan_node_count(owned)==4);
+   assert(rr_compound_plan_port_count(owned)==8);
    rr_compound_plan_free(owned);
    g_free(saved);
    rr_compound_catalog_text_free(encoded);
