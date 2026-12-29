@@ -1299,6 +1299,7 @@ bool rrserver_audio_routing_apply(const char *text) {
 typedef struct {
    rrserver_ic_module_status_info_t info;
    rrpb_lease *lease;
+   void *instance; /* private until host/PTT-barrier activation */
 } server_ic_staged_primitive_t;
 struct rrserver_ic_native_stage {
    uint64_t generation;
@@ -1385,9 +1386,16 @@ rrserver_ic_native_stage_t *rrserver_audio_routing_ic_stage_modules(void) {
       b->lease=rrpb_registry_acquire(tone_registry,n->plugin_id);
       if(!b->lease)continue;
       b->info.status=RR_SERVER_IC_MODULE_INCOMPATIBLE;
-      if(server_ic_class_compatible(plan,n,
-           rrpb_lease_runtime(b->lease),&b->info.rate_hz))
-         b->info.status=RR_SERVER_IC_MODULE_READY;
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(b->lease);
+      if(!server_ic_class_compatible(plan,n,api,&b->info.rate_hz))
+         continue;
+      rr_block_plugin_instance_v1_t cfg={
+         .instance_id=b->info.instance_path,
+         .rate=b->info.rate_hz,.channels=1};
+      /* No publication, wires, or processing here: the module's private
+       * state is ready for the owning graph's quiesced commit. */
+      b->instance=api->create(n->plugin_id,&cfg);
+      if(b->instance)b->info.status=RR_SERVER_IC_MODULE_READY;
    }
    rr_compound_plan_free(plan);
    return stage;
@@ -1410,8 +1418,12 @@ bool rrserver_audio_routing_ic_stage_at(
 void rrserver_audio_routing_ic_stage_free(
    rrserver_ic_native_stage_t *stage) {
    if(!stage)return;
-   for(size_t i=0;i<stage->count;i++)
-      rrpb_lease_release(stage->blocks[i].lease);
+   for(size_t i=0;i<stage->count;i++) {
+      server_ic_staged_primitive_t *b=&stage->blocks[i];
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(b->lease);
+      if(b->instance && api && api->destroy)api->destroy(b->instance);
+      rrpb_lease_release(b->lease);
+   }
    g_free(stage->blocks);
    g_free(stage);
 }
