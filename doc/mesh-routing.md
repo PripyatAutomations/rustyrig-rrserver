@@ -20,8 +20,11 @@ The explicit control-thread API
 requires a single wired outbound Remote MESSAGE Trunk, registers its
 correlation against that trunk's authenticated destination UUID, and
 sends the wire request through the typed graph. A reply must arrive via a
-wired RPC Client REPLY IN, match the signed peer and outstanding correlation,
-and is published to the `routing.server.rpc.reply` event. Incoming
+wired RPC Client REPLY IN, match the signed peer, outstanding correlation,
+**and the exact originating Client block ID**, and is published to the
+`routing.server.rpc.reply` event. The older direct-mesh RPC path retains
+its unscoped pending API, so a graph reply cannot satisfy a direct request
+or an unrelated Client's request. Incoming
 requests can publish a reply through the Service's REPLY OUT; when the
 request arrived from a peer, the outbound trunk must target **that same
 authenticated peer**. The existing global node-messaging opt-in and service
