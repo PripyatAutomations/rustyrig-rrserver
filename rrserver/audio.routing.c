@@ -1320,6 +1320,73 @@ size_t rrserver_audio_routing_ic_hosts(rrserver_ic_host_info_t *out,
    g_mutex_unlock(&route_lock);
    return total;
 }
+size_t rrserver_audio_routing_ic_native_nodes(
+   rrserver_ic_native_info_t *out,size_t capacity) {
+   size_t total=0;
+   g_mutex_lock(&route_lock);
+   if(active_ic_plan) {
+      size_t count=rr_compound_plan_node_count(active_ic_plan);
+      for(size_t i=0;i<count;i++) {
+         const rr_compound_plan_node_t *n=
+            rr_compound_plan_node(active_ic_plan,i);
+         /* Opaque Gst/GR/LV2 workers are represented by ic_hosts().
+          * Graph-native nodes may be scheduled only after module ABI
+          * validation, never because the catalog says rr-core. */
+         if(!n || n->page_type!=RR_COMPOUND_PAGE_GRAPH ||
+            strcmp(n->provider,"rr-core"))continue;
+         if(out && total<capacity) {
+            rrserver_ic_native_info_t *v=&out[total];
+            *v=(rrserver_ic_native_info_t){0};
+            g_strlcpy(v->instance_path,n->path,sizeof(v->instance_path));
+            g_strlcpy(v->plugin_id,n->plugin_id,sizeof(v->plugin_id));
+            g_strlcpy(v->provider,n->provider,sizeof(v->provider));
+            v->island=n->island;
+         }
+         total++;
+      }
+   }
+   g_mutex_unlock(&route_lock);
+   return total;
+}
+size_t rrserver_audio_routing_ic_native_wires(
+   rrserver_ic_native_wire_info_t *out,size_t capacity) {
+   size_t total=0;
+   g_mutex_lock(&route_lock);
+   if(active_ic_plan) {
+      /* Only expose wires whose BOTH sides are module-native. The host
+       * will separately authorize any boundary to physical PCM/PTT. */
+      const size_t nodes=rr_compound_plan_node_count(active_ic_plan);
+      const size_t wires=rr_compound_plan_wire_count(active_ic_plan);
+      for(size_t i=0;i<wires;i++) {
+         const rr_compound_plan_wire_t *w=
+            rr_compound_plan_wire(active_ic_plan,i);
+         bool source=false,target=false;
+         if(!w)continue;
+         for(size_t n=0;n<nodes;n++) {
+            const rr_compound_plan_node_t *v=
+               rr_compound_plan_node(active_ic_plan,n);
+            if(!v || v->page_type!=RR_COMPOUND_PAGE_GRAPH ||
+               strcmp(v->provider,"rr-core"))continue;
+            if(!strcmp(w->source,v->path))source=true;
+            if(!strcmp(w->target,v->path))target=true;
+         }
+         if(!source || !target)continue;
+         if(out && total<capacity) {
+            rrserver_ic_native_wire_info_t *v=&out[total];
+            *v=(rrserver_ic_native_wire_info_t){0};
+            g_strlcpy(v->source,w->source,sizeof(v->source));
+            g_strlcpy(v->output,w->output,sizeof(v->output));
+            g_strlcpy(v->target,w->target,sizeof(v->target));
+            g_strlcpy(v->input,w->input,sizeof(v->input));
+            v->signal_type=w->signal_type;
+            v->rate_hz=w->rate_hz;
+         }
+         total++;
+      }
+   }
+   g_mutex_unlock(&route_lock);
+   return total;
+}
 rrserver_audio_route_t rrserver_audio_routing_current_rig(const char *uuid) {
    g_mutex_lock(&route_lock);
    rrserver_audio_route_t current = route_doc ? rr_audio_route_document_state(route_doc, uuid) : route_default_state();
