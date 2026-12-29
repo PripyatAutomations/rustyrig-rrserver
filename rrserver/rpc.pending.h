@@ -19,8 +19,9 @@ bool rrserver_rpc_pending_accept(const char *origin,const char *wire,
                                  size_t length,uint64_t now_utc_ms);
 bool rrserver_rpc_pending_accept_for_client(const char *origin,
    const char *client_id,const char *wire,size_t length,uint64_t now_utc_ms);
-/* Sweep expired entries on the server event loop (NOT DSP). Invokes the
- * callback before removing each matching entry. */
+/* Sweep expired entries on the server event loop (NOT DSP). Detach all
+ * entries selected for this sweep before notifying callbacks. A callback
+ * may safely queue another request; new entries wait for the next sweep. */
 typedef void (*rrserver_rpc_expired_fn)(const char *correlation,
                                         const char *peer,void *user);
 size_t rrserver_rpc_pending_expire(uint64_t now_utc_ms,
