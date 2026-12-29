@@ -197,11 +197,16 @@ static rrs_value_t *rrserver_script_rpc_reply(rrs_vm_t *vm,int argc,
          g_strlcpy(msg->method,status,sizeof(msg->method));
          g_strlcpy(msg->body,rrs_value_string(args[3]),sizeof(msg->body));
          char wire[RR_RPC_MAX_WIRE+1u];
-         valid=rr_rpc_message_encode(msg,wire) &&
+         bool secure=false;
+         /* A caller-provided RPC wire is never proof of an admitted
+          * request. Unknown/expired correlations must not turn a private
+          * reply into a plaintext message (or authorize a forged reply). */
+         valid=rrserver_rpc_request_security(
+                  rrs_value_string(args[0]),msg->correlation,
+                  (uint64_t)(g_get_real_time()/1000),&secure) &&
+               rr_rpc_message_encode(msg,wire) &&
                rrserver_relay_node_message_ex(rrs_value_string(args[0]),
-                  "user.rpc.reply",wire,
-                  rrserver_rpc_request_is_secure(rrs_value_string(args[0]),
-                                                msg->correlation));
+                  "user.rpc.reply",wire,secure);
       }
    }
    g_free(msg);
