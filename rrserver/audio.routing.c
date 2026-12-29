@@ -1665,6 +1665,43 @@ static unsigned server_selector_cv_apply(const char *source,
    g_mutex_unlock(&route_lock);
    return updated;
 }
+bool rrserver_audio_routing_slew_set(const char *id,double rise_ms,
+                                    double fall_ms) {
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+   if(!id || !*id || !isfinite(rise_ms) || !isfinite(fall_ms) ||
+      rise_ms<0. || fall_ms<0. ||
+      rise_ms>86400000. || fall_ms>86400000.)return false;
+   bool ok=false;
+   g_mutex_lock(&route_lock);
+   if(server_slew && route_doc)for(unsigned i=0;i<route_doc->addon_count;i++) {
+      rr_audio_route_addon_t *node=&route_doc->addons[i];
+      if(strcmp(node->id,id) ||
+         strcmp(node->plugin_id,RR_AUDIO_ROUTE_SLEW_PLUGIN))continue;
+      rrpb_slew_view prior={0};
+      rr_audio_route_addon_t staged=*node;
+      g_snprintf(staged.state,sizeof(staged.state),"%.0f|%.0f",
+                 rise_ms,fall_ms);
+      if(!rr_audio_route_slew_config(&staged,NULL,NULL) ||
+         !rrpb_slew_graph_get(server_slew,id,&prior))break;
+      ok=rrpb_slew_graph_property(server_slew,id,"rise_ms",rise_ms);
+      if(ok && !rrpb_slew_graph_property(server_slew,id,"fall_ms",fall_ms)) {
+         (void)rrpb_slew_graph_property(server_slew,id,"rise_ms",
+                                        prior.config.rise_ms);
+         ok=false;
+      }
+      if(ok) {
+         *node=staged;
+         ++key_graph_generation;
+      }
+      break;
+   }
+   g_mutex_unlock(&route_lock);
+   return ok;
+#else
+   (void)id;(void)rise_ms;(void)fall_ms;
+   return false;
+#endif
+}
 unsigned rrserver_audio_routing_selector_cv_emit(const char *source,
                                                  unsigned source_pin,
                                                  double volts) {
