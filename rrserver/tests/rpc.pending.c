@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "../rpc.pending.h"
+#include <librustyrig/rpc.message.h>
 #include <assert.h>
 #include <string.h>
 
@@ -105,6 +106,29 @@ int main(void) {
    assert(rrserver_rpc_pending_remove("33333333-3333-4333-8333-333333333333"));
    assert(!rrserver_rpc_pending_remove("33333333-3333-4333-8333-333333333333"));
    assert(rrserver_rpc_pending_expire_clients(7000,NULL,NULL)==0);
+   rrserver_rpc_pending_clear();
+   /* Signed but plaintext responses cannot complete confidential RPCs. */
+   const char *secure_id="44444444-4444-4444-8444-444444444444";
+   rr_rpc_message_t response={.reply=true,.expires_utc_ms=12000};
+   strcpy(response.correlation,secure_id);
+   strcpy(response.method,"ok");
+   strcpy(response.body,"test");
+   char wire[RR_RPC_MAX_WIRE+1]={0};
+   assert(rr_rpc_message_encode(&response,wire));
+   assert(rrserver_rpc_pending_add_for_client_ex(
+      secure_id,peer,"rpc.client",12000,true));
+   assert(!rrserver_rpc_pending_accept_for_client_ex(
+      peer,"rpc.client",wire,strlen(wire),10000,false));
+   assert(rrserver_rpc_pending_count()==1);
+   assert(rrserver_rpc_pending_accept_for_client_ex(
+      peer,"rpc.client",wire,strlen(wire),10000,true));
+   assert(!rrserver_rpc_pending_count());
+   assert(rrserver_rpc_request_admit(peer,secure_id,12000,10000));
+   assert(rrserver_rpc_request_mark_secure(peer,secure_id,true));
+   assert(rrserver_rpc_request_is_secure(peer,secure_id));
+   assert(!rrserver_rpc_request_mark_secure(peer,secure_id,false));
+   assert(rrserver_rpc_request_admit(peer,secure_id,12000,10001));
+   assert(rrserver_rpc_request_mark_secure(peer,secure_id,true));
    rrserver_rpc_pending_clear();
    return 0;
 }
