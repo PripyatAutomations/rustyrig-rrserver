@@ -75,7 +75,8 @@ typedef struct rrserver_ic_native_stage rrserver_ic_native_stage_t;
 typedef enum {
    RR_SERVER_IC_MODULE_READY=1,
    RR_SERVER_IC_MODULE_MISSING=2,
-   RR_SERVER_IC_MODULE_INCOMPATIBLE=3
+   RR_SERVER_IC_MODULE_INCOMPATIBLE=3,
+   RR_SERVER_IC_MODULE_WAITING_CLOCK=4
 } rrserver_ic_module_status_t;
 typedef struct {
    char instance_path[RR_COMPOUND_PATH_MAX],plugin_id[160];
