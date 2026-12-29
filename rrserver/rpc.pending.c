@@ -4,13 +4,18 @@
 #include <glib.h>
 #include <string.h>
 typedef struct {
-   char correlation[37],peer[37];
+   char correlation[37],peer[37],client_id[96];
    uint64_t expires;
 } rpc_slot;
 static rpc_slot slots[RR_SERVER_RPC_MAX_PENDING];
 static size_t used;
 static rrserver_rpc_stats_t stats;
-bool rrserver_rpc_pending_add(const char *id,const char *peer,uint64_t expires) {
+bool rrserver_rpc_pending_add_for_client(const char *id,const char *peer,
+   const char *client,uint64_t expires) {
+   if(client && (!*client || strlen(client)>=sizeof(slots[0].client_id))) {
+      stats.outbound_rejected++;
+      return false;
+   }
    if(!id || !peer || !g_uuid_string_is_valid(id) ||
       !g_uuid_string_is_valid(peer) || !expires || used>=RR_SERVER_RPC_MAX_PENDING) {
       stats.outbound_rejected++;
@@ -24,9 +29,13 @@ bool rrserver_rpc_pending_add(const char *id,const char *peer,uint64_t expires) 
    rpc_slot *s=&slots[used++];
    g_strlcpy(s->correlation,id,sizeof(s->correlation));
    g_strlcpy(s->peer,peer,sizeof(s->peer));
+   if(client)g_strlcpy(s->client_id,client,sizeof(s->client_id));
    s->expires=expires;
    stats.outbound_registered++;
    return true;
+}
+bool rrserver_rpc_pending_add(const char *id,const char *peer,uint64_t expires) {
+   return rrserver_rpc_pending_add_for_client(id,peer,NULL,expires);
 }
 bool rrserver_rpc_pending_remove(const char *id) {
    if(!id)return false;
@@ -37,7 +46,8 @@ bool rrserver_rpc_pending_remove(const char *id) {
    }
    return false;
 }
-bool rrserver_rpc_pending_accept(const char *origin,const char *wire,
+bool rrserver_rpc_pending_accept_for_client(const char *origin,
+                                 const char *client,const char *wire,
                                  size_t length,uint64_t now) {
    if(!origin || !wire || !g_uuid_string_is_valid(origin))return false;
    rr_rpc_message_t *m=g_new0(rr_rpc_message_t,1);
@@ -48,7 +58,8 @@ bool rrserver_rpc_pending_accept(const char *origin,const char *wire,
       valid=false;
       for(size_t i=0;i<used;i++) {
          if(g_ascii_strcasecmp(slots[i].correlation,m->correlation) ||
-            g_ascii_strcasecmp(slots[i].peer,origin))continue;
+            g_ascii_strcasecmp(slots[i].peer,origin) ||
+            strcmp(slots[i].client_id,client?client:""))continue;
          if(slots[i].expires!=m->expires_utc_ms || slots[i].expires<=now)
             break;
          valid=true;
@@ -61,6 +72,10 @@ bool rrserver_rpc_pending_accept(const char *origin,const char *wire,
    g_free(m);
    if(!valid)stats.outbound_rejected++;
    return valid;
+}
+bool rrserver_rpc_pending_accept(const char *origin,const char *wire,
+                                 size_t length,uint64_t now) {
+   return rrserver_rpc_pending_accept_for_client(origin,NULL,wire,length,now);
 }
 size_t rrserver_rpc_pending_expire(uint64_t now,
                      rrserver_rpc_expired_fn cb,void *user) {
