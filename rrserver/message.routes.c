@@ -507,8 +507,13 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
        g_ascii_strcasecmp(binding.remote_node,ctx->reply_to_peer)))
       return FALSE;
    rr_message_trunk_set_active(&binding,true);
+   /* A secure trunk enforces encryption even if the script omitted the
+    * per-message flag. Preserve the caller's context across multiple
+    * branches rather than accidentally infecting other outgoing trunks. */
+   route_context_t outgoing=*ctx;
+   outgoing.secure=ctx->secure || binding.secure;
    bool ok=rr_message_trunk_forward(&binding,target,pin,signal,data,length,
-                                    send_to_node,ctx);
+                                    send_to_node,&outgoing);
    if(ok)ctx->accepted++;
    return ok;
 }
@@ -577,6 +582,7 @@ bool rrserver_message_routes_rpc_request_ex(const char *id,
    bool ok=matches==1 && out &&
       rr_audio_route_message_trunk_config(out,&binding,NULL);
    if(ok) {
+      secure=secure || binding.secure;
       rr_rpc_message_t *request=g_new0(rr_rpc_message_t,1);
       char *nonce=g_uuid_string_random();
       char wire[RR_RPC_MAX_WIRE+1u]={0};
@@ -647,6 +653,7 @@ unsigned rrserver_message_routes_ingest_ex(const char *origin,
       if(!rr_audio_route_message_trunk_config(node,&binding,&output) ||
          (!output && !binding.paired) ||
          g_ascii_strcasecmp(binding.remote_node,origin) ||
+         (binding.secure && !secure) ||
          !(rr_audio_route_message_block_ready(doc,node->id,true) ||
            rr_audio_route_message_rpc_block_ready(doc,node->id,true)))
          continue;
