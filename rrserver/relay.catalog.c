@@ -18,6 +18,7 @@
 #include <rrserver/relay.h>
 #include <rrserver/link.h>
 #include <rrserver/identity.h>
+#include "mesh.seal.h"
 #include <rrserver/objects.h>
 #include <rrserver/globalstate.h>
 #include <rrserver/rig.registry.h>
@@ -727,6 +728,33 @@ const char *rrserver_relay_node_capabilities(const char *node) {
 bool rrserver_relay_node_supports(const char *node, const char *feature) {
    return rr_wire_feature_has(rrserver_relay_node_capabilities(node), feature);
 }
+bool rrserver_relay_node_encryption_key(const char *node,unsigned char key[32]) {
+   if(!node || !key || !rr_object_uuid_valid(node))return false;
+   if(rr_relay_local_owner(node))
+      return rr_mesh_seal_identity_public(key);
+   if(!rrserver_links_route(node))return false;
+   struct catalog *entry=rr_relay_find_catalog(node);
+   if(!entry || strcmp(entry->owner,node) ||
+      strcmp(dict_get(entry->descriptor,"object.type",""),"node") ||
+      strcmp(dict_get(entry->descriptor,"object.uuid",""),node) ||
+      strcmp(dict_get(entry->descriptor,"identity.owner",""),node) ||
+      !*dict_get(entry->descriptor,"identity.signature","") ||
+      strcmp(dict_get(entry->descriptor,"mesh.encryption.scheme",""),
+             "x25519-hkdf-sha256-aes256gcm-rse1"))return false;
+   const char *b64=dict_get(entry->descriptor,"mesh.encryption.public-key","");
+   if(strlen(b64)!=44)return false;
+   gsize n=0;
+   guchar *bytes=g_base64_decode(b64,&n);
+   bool valid=bytes && n==32;
+   if(valid) {
+      char *canonical=g_base64_encode(bytes,32);
+      valid=canonical && !strcmp(canonical,b64);
+      g_free(canonical);
+   }
+   if(valid)memcpy(key,bytes,32);
+   g_free(bytes);
+   return valid;
+}
 
 /* Find the borrowed catalog authority for a room. */
 struct catalog *rr_relay_room_catalog(const char *room) {
@@ -1075,6 +1103,11 @@ static void add_object(const char *uuid, const char *type, const char *owner, co
       dict_add(d, "object.description", cfg_get("station.description"));
       dict_add(d, "object.location", cfg_get("station.location"));
       dict_add(d, "object.capabilities", rrserver_local_node_capabilities());
+      const char *encryption_key=rr_mesh_seal_identity_public_base64();
+      if(encryption_key) {
+         dict_add(d,"mesh.encryption.scheme","x25519-hkdf-sha256-aes256gcm-rse1");
+         dict_add(d,"mesh.encryption.public-key",encryption_key);
+      }
    }
 
    if (!strcmp(type, "node") || !strcmp(type, "rig")) {
