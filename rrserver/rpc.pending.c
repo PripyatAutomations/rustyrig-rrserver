@@ -77,34 +77,39 @@ bool rrserver_rpc_pending_accept(const char *origin,const char *wire,
                                  size_t length,uint64_t now) {
    return rrserver_rpc_pending_accept_for_client(origin,NULL,wire,length,now);
 }
-size_t rrserver_rpc_pending_expire(uint64_t now,
-                     rrserver_rpc_expired_fn cb,void *user) {
-   size_t expired=0;
+/* Snapshot expired slots before notifying RustyScript listeners.
+ * A callback may enqueue or cancel requests; it must not perturb this sweep
+ * or cause newly queued already-expired requests to loop indefinitely. */
+static size_t pending_detach_expired(uint64_t now,rpc_slot *removed) {
+   size_t count=0;
    for(size_t i=0;i<used;) {
       if(slots[i].expires>now) {i++;continue;}
-      /* Detach before invoking arbitrary event handlers: a timeout event
-       * can synchronously submit another RPC or remove a pending entry. */
-      rpc_slot gone=slots[i];
-      slots[i]=slots[--used];memset(&slots[used],0,sizeof(slots[used]));
-      expired++;
+      removed[count++]=slots[i];
+      slots[i]=slots[--used];
+      memset(&slots[used],0,sizeof(slots[used]));
       stats.outbound_expired++;
-      if(cb)cb(gone.correlation,gone.peer,user);
    }
-   return expired;
+   return count;
+}
+size_t rrserver_rpc_pending_expire(uint64_t now,
+                     rrserver_rpc_expired_fn cb,void *user) {
+   if(!used)return 0;
+   rpc_slot *removed=g_new(rpc_slot,used);
+   size_t count=pending_detach_expired(now,removed);
+   for(size_t i=0;cb && i<count;i++)
+      cb(removed[i].correlation,removed[i].peer,user);
+   g_free(removed);
+   return count;
 }
 size_t rrserver_rpc_pending_expire_clients(uint64_t now,
                      rrserver_rpc_expired_client_fn cb,void *user) {
-   size_t expired=0;
-   for(size_t i=0;i<used;) {
-      if(slots[i].expires>now) {i++;continue;}
-      rpc_slot gone=slots[i];
-      slots[i]=slots[--used];
-      memset(&slots[used],0,sizeof(slots[used]));
-      expired++;
-      stats.outbound_expired++;
-      if(cb)cb(gone.correlation,gone.peer,gone.client_id,user);
-   }
-   return expired;
+   if(!used)return 0;
+   rpc_slot *removed=g_new(rpc_slot,used);
+   size_t count=pending_detach_expired(now,removed);
+   for(size_t i=0;cb && i<count;i++)
+      cb(removed[i].correlation,removed[i].peer,removed[i].client_id,user);
+   g_free(removed);
+   return count;
 }
 typedef struct {
    char origin[37],correlation[37];
