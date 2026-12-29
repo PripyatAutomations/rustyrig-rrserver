@@ -603,7 +603,14 @@ void rr_relay_send_remote(const char *event, const void *data, size_t length, rr
     * the failed forward, and avoid an unbounded warning per property/media descriptor during link teardown. Never treat a failed relay as successfully
     * delivered. */
    bool reachable = rrserver_links_route(r->origin) != NULL;
-   bool delivered = reachable && rr_relay_packet(r->origin, "reply", r->id, NULL, forward);
+   /* A confidential config request enables sealed responses on its
+    * authenticated virtual session. Never expose config rows or errors to
+    * the transit hop just because the client is receiving a reply. */
+   const bool sealed=r->sealed_admin &&
+      (!strcmp(dict_get(forward,"talk.target",""),"server-config-catalog") ||
+       !strcmp(dict_get(forward,"msg.type",""),"error"));
+   bool delivered = reachable && rr_relay_packet_ex(r->origin,"reply",
+                                                    r->id,NULL,forward,sealed);
    if (!strcmp(dict_get(forward, "talk.target", ""), "server-audio-routing") &&
        !strcmp(dict_get(forward, "talk.action", ""), "snapshot")) {
       Log(delivered ? LOG_INFO : LOG_WARN, "relay.admin",
@@ -809,6 +816,11 @@ static struct remote_session *owner_session(const char *origin, const char *id, 
 /* Apply a relayed request through authoritative owner-side admission checks. */
 void rr_relay_execute(const char *origin, const char *id, const char *username, dict *d) {
    struct remote_session *r = owner_session(origin, id, username);
+   if(r && dict_get_bool(d,"relay.sealed",false) &&
+      !strcmp(dict_get(d,"msg.type",""),"talk") &&
+      !strcmp(dict_get(d,"talk.cmd",""),"admin") &&
+      g_str_has_prefix(dict_get(d,"talk.action",""),"server-config-"))
+      r->sealed_admin=true;
    const char *room = rr_relay_message_room(d);
    struct catalog *c = rr_relay_room_catalog(room);
 
