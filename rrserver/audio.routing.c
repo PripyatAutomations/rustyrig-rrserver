@@ -8,6 +8,7 @@
 #endif
 #include "audio.routing.h"
 #include <rrpb/loader.h>
+#include <rrpb/slew.graph.h>
 #ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
 #include <rrpb/watch.h>
 #endif
@@ -130,6 +131,7 @@ static rrpb_registry *tone_registry;
 static rrpb_watch *tone_watch;
 static guint tone_reload_source;
 static gboolean tone_reload_tick(gpointer unused);
+static gboolean server_slew_tick(gpointer unused);
 static void tone_modules_changed(unsigned added,unsigned rejected,void *user) {
    (void)user;
    if(rejected)Log(LOG_WARN,"audio.plugins",
@@ -155,6 +157,8 @@ static bool tone_registry_ready(void) {
 void rrserver_audio_routing_native_modules_start(void) {
    if(!tone_registry_ready() || tone_watch)return;
    GError *error=NULL;
+   if(!server_slew_tick_id)
+      server_slew_tick_id=g_timeout_add(25,server_slew_tick,NULL);
    tone_watch=rrpb_watch_new(tone_registry,RRPB_MODULE_DIR,
                             tone_modules_changed,NULL,&error);
    if(error) {
@@ -162,6 +166,102 @@ void rrserver_audio_routing_native_modules_start(void) {
           "Server native module watch unavailable: %s",error->message);
       g_error_free(error);
    }
+}
+#endif
+#ifndef RR_AUDIO_ROUTING_STANDALONE_TEST
+/* Real server control executor for revisioned CV add-ons. The only
+ * backend callbacks are validated graph CV fanout to ordinary consumers;
+ * there is deliberately no PTT or direct hardware write. route_lock
+ * serializes graph edits, script CV arrivals and each 25 ms scheduler tick. */
+typedef struct { double volts; bool valid; } server_cv_sample_t;
+static rrpb_slew_graph *server_slew;
+static GHashTable *server_cv_values;
+static guint server_slew_tick_id;
+static unsigned server_selector_cv_apply(const char *source,
+   unsigned pin,double volts,bool internal);
+static bool server_cv_source_present(const rr_audio_route_document_t *doc,
+                                     const char *source,const char *type) {
+   for(unsigned i=0;doc && i<doc->addon_count;i++)
+      if(!strcmp(doc->addons[i].id,source) &&
+         !strcmp(doc->addons[i].plugin_id,type))return true;
+   return false;
+}
+static bool server_slew_read(const char *source,double *volts,void *unused) {
+   (void)unused;
+   server_cv_sample_t *sample=server_cv_values?
+      g_hash_table_lookup(server_cv_values,source):NULL;
+   if(!sample || !sample->valid)return false;
+   *volts=sample->volts;
+   return true;
+}
+static void server_slew_publish(const char *id,bool valid,
+                                double volts,bool ramping,void *unused) {
+   (void)ramping;(void)unused;
+   if(!server_cv_values)return;
+   server_cv_sample_t *sample=g_hash_table_lookup(server_cv_values,id);
+   if(!sample) {
+      sample=g_new0(server_cv_sample_t,1);
+      g_hash_table_replace(server_cv_values,g_strdup(id),sample);
+   }
+   sample->valid=valid;
+   sample->volts=valid?volts:0.;
+}
+static gboolean server_slew_tick(gpointer unused) {
+   (void)unused;
+   struct {char id[96];double value;} outputs[RR_AUDIO_ROUTE_MAX_ADDONS];
+   unsigned count=0;
+   uint64_t generation;
+   g_mutex_lock(&route_lock);
+   generation=key_graph_generation;
+   if(server_slew) {
+      rrpb_slew_graph_tick(server_slew,g_get_monotonic_time()/1000,
+          server_slew_read,server_slew_publish,NULL);
+      for(unsigned i=0;route_doc && i<route_doc->addon_count;i++) {
+         const rr_audio_route_addon_t *a=&route_doc->addons[i];
+         if(strcmp(a->plugin_id,RR_AUDIO_ROUTE_SLEW_PLUGIN))continue;
+         rrpb_slew_view v={0};
+         if(rrpb_slew_graph_get(server_slew,a->id,&v) && v.valid &&
+            count<G_N_ELEMENTS(outputs)) {
+            g_strlcpy(outputs[count].id,a->id,sizeof(outputs[count].id));
+            outputs[count++].value=v.output;
+         }
+      }
+   }
+   g_mutex_unlock(&route_lock);
+   /* No locking recursion: the final selector CV path takes route_lock.
+    * Stale outputs from a superseded document must not be published. */
+   for(unsigned i=0;i<count;i++) {
+      g_mutex_lock(&route_lock);
+      bool same=key_graph_generation==generation;
+      g_mutex_unlock(&route_lock);
+      if(same)server_selector_cv_apply(outputs[i].id,0,outputs[i].value,true);
+   }
+   return G_SOURCE_CONTINUE;
+}
+static rrpb_slew_graph *server_slew_prepare(const rr_audio_route_document_t *doc) {
+   if(!tone_registry_ready())return NULL;
+   rrpb_slew_graph *g=rrpb_slew_graph_new(tone_registry);
+   if(!g)return NULL;
+   for(unsigned i=0;doc && i<doc->addon_count;i++) {
+      const rr_audio_route_addon_t *a=&doc->addons[i];
+      if(strcmp(a->plugin_id,RR_AUDIO_ROUTE_SLEW_PLUGIN))continue;
+      double rise=0.,fall=0.;
+      if(!rr_audio_route_slew_config(a,&rise,&fall))goto bad;
+      rrpb_slew_config_v1 c={.size=sizeof(c),.rise_ms=rise,
+          .fall_ms=fall,.minimum=0.,.maximum=10.,.safe_value=0.};
+      if(!rrpb_slew_graph_add(g,a->id,&c))goto bad;
+   }
+   for(unsigned i=0;doc && i<doc->ic_link_count;i++) {
+      const rr_audio_route_ic_link_t *edge=&doc->ic_links[i];
+      if(strcmp(edge->target_pin,"CV IN") ||
+         !server_cv_source_present(doc,edge->target,
+                                    RR_AUDIO_ROUTE_SLEW_PLUGIN))continue;
+      if(!rrpb_slew_graph_connect(g,edge->target,edge->source))goto bad;
+   }
+   return g;
+bad:
+   rrpb_slew_graph_free(g);
+   return NULL;
 }
 #endif
 static unsigned tone_rate_index(unsigned rate) {
