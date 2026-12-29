@@ -1682,7 +1682,7 @@ bool rrserver_audio_routing_slew_set(const char *id,double rise_ms,
          strcmp(node->plugin_id,RR_AUDIO_ROUTE_SLEW_PLUGIN))continue;
       rrpb_slew_view prior={0};
       rr_audio_route_addon_t staged=*node;
-      g_snprintf(staged.state,sizeof(staged.state),"%.0f|%.0f",
+      g_snprintf(staged.state,sizeof(staged.state),"%.17g|%.17g",
                  rise_ms,fall_ms);
       if(!rr_audio_route_slew_config(&staged,NULL,NULL) ||
          !rrpb_slew_graph_get(server_slew,id,&prior))break;
