@@ -1293,6 +1293,22 @@ static void collect_service(dict *row, void *context) {
    dict_free(row);
 }
 
+/* Advertise only the existence of the private config catalog. Settings,
+ * values, filesystem paths and credentials are NEVER mesh-published.
+ * An authenticated owner/admin must request the actual snapshot from the
+ * destination's existing server-config-catalog admin handler. */
+static void collect_configuration_service(void) {
+   dict *row=rr_inventory_row("",0,"server-config",
+                              "Server Configuration",NULL);
+   if(!row)return;
+   dict_add(row,"inventory.description",
+      "Owner/admin remote settings; fetch on demand from Config > Remote. "
+      "Changes are validated, saved persistently and may require restart.");
+   dict_add(row,"inventory.access","admin|owner");
+   dict_add(row,"inventory.state","on-demand");
+   collect_service(row,(void *)rrserver_links_node());
+}
+
 /* GStreamer factory names are host capabilities, not executable remote
  * service endpoints. Publish compact, bounded inventory batches instead
  * of one mesh-signed descriptor per factory (which can exceed catalog
@@ -1735,6 +1751,7 @@ void rr_relay_collect_local(void) {
       sdr_previous_error[0] = '\0';
    }
    rrserver_hardware_audio_foreach(collect_pulse_hardware, (void *)rrserver_links_node());
+   collect_configuration_service();
    collect_process_metrics();
    collect_event_performance();
    collect_catalog_performance();
