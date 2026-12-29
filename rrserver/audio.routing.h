@@ -3,6 +3,7 @@
 #define RRSERVER_AUDIO_ROUTING_H
 #include <librustyrig/audio.route.model.h>
 #include <librustyrig/compound.graph.h>
+#include <rrpb/handoff.h>
 #include "cw.edges.h"
 #include <librustyrig/audio.graph.h>
 /* Borrow a new owning reference to the prepared runtime graph epoch.
@@ -93,6 +94,16 @@ size_t rrserver_audio_routing_ic_stage_count(
 bool rrserver_audio_routing_ic_stage_at(
    const rrserver_ic_native_stage_t *stage,size_t index,
    rrserver_ic_module_status_info_t *out);
+/* Transfer state from the currently quiesced stage to a prepared
+ * replacement. The host barrier MUST drain all PCM, script, property and
+ * event callbacks and enforce the PTT policy before save/load. The whole
+ * replacement is rejected if any surviving instance cannot retain its
+ * state. This operation does not publish or swap the stages.
+ * On failure the caller discards replacement and keeps previous. */
+bool rrserver_audio_routing_ic_stage_transfer_state(
+   const rrserver_ic_native_stage_t *previous,
+   rrserver_ic_native_stage_t *replacement,
+   const rrpb_graph_barrier *barrier);
 void rrserver_audio_routing_ic_stage_free(
    rrserver_ic_native_stage_t *stage);
 
