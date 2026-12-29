@@ -20,7 +20,10 @@ the client's **Routing > Remote** view.
 ## Configure from the client
 
 In the GTK client's **Config > Remote** page, choose an authenticated server
-profile and **Refresh**. The server provides a validated, bounded setup
+profile. Optionally enter the UUID of a different server reachable over that
+profile's enrolled mesh route (as in Remote Routing); leave it blank to
+configure the directly connected server. Click **Refresh**. The server
+provides a validated, bounded setup
 catalog through the existing `server-config-catalog-get` admin command.
 Editable entries expose **Stage**. Writes use
 `server-config-setting-put` with the previous saved value as a compare-and-
@@ -30,7 +33,8 @@ hardware or network settings: apply after a controlled server restart when
 the row says **Restart needed**. Re-fetch after any conflict.
 
 The mesh catalog advertises the **Server Configuration** capability, never
-its values. The actual settings catalog is read only on demand over an
+its values. The client matches relayed replies to the authenticated target
+node UUID, not a display name or packet-supplied origin field. The actual settings catalog is read only on demand over an
 authenticated client session. The target server independently checks
 `admin|owner|superadmin`; relayed users also require an explicit
 destination-side `remote-admin` grant. Being an authenticated mesh node
