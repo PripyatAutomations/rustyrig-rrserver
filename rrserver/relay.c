@@ -1305,9 +1305,9 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
       if (!deadline || adjusted_deadline < (long long)received_at - 5 || adjusted_deadline > (long long)received_at + 35) {
          /* Never send a signed error to a caller named only by an unverified
           * envelope. A forged expired request could otherwise make us sign
-          * and reflect traffic toward an arbitrary enrolled node. Do not
-          * consume the replay nonce here: normal valid requests still pass
-          * through the authenticated admission below. */
+          * and reflect traffic toward an arbitrary enrolled node. Expired
+          * requests do not reach normal request admission, so consume their
+          * nonce here to prevent repeated signed error reflections. */
          bool authenticated =
             !strcmp(dict_get(d,"identity.owner",""),origin) &&
             !g_ascii_strcasecmp(dict_get(d,"identity.domain",""),cfg_get("domain")) &&
@@ -1322,6 +1322,8 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
          if(authenticated)
             authenticated=rr_identity_known_signer(masterdb,cfg_get("domain"),
                origin,dict_get(d,"identity.public-key",""));
+         if(authenticated)
+            authenticated=rr_identity_accept_control_nonce(masterdb,d);
 #else
          authenticated=false;
 #endif
