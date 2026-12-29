@@ -938,7 +938,13 @@ static void route_request(const char *event, const void *data, size_t length, rr
          dict_del(request, "talk.server");
          dict_add_ulong(request, "relay.deadline", time(NULL) + 30);
       }
-      io->result = request && rr_relay_packet(dest, "request", origin->id, client->user->name, request);
+      /* Configuration catalogs/edits may contain secrets. Encrypt the
+       * complete admin request to the enrolled destination X25519 key. */
+      const char *action=dict_get(io->message,"talk.action","");
+      const bool sealed=g_str_has_prefix(action,"server-config-") ||
+         g_str_has_prefix(dict_get(io->message,"talk.data",""),"server-config-");
+      io->result=request && rr_relay_packet_ex(dest,"request",origin->id,
+                              client->user->name,request,sealed);
       dict_free(request);
 
       if (!io->result) {
