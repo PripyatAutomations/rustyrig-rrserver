@@ -21,6 +21,18 @@ static void expired(const char *correlation,const char *peer,
    }
    timed_out++;
 }
+static unsigned same_deadline_calls;
+static void same_deadline(const char *id,const char *peer,
+                          const char *client,void *unused) {
+   (void)client;(void)unused;
+   assert(!strcmp(peer,"12345678-1234-4234-9234-123456789abc"));
+   assert(!strcmp(id,"11111111-1111-4111-8111-111111111111"));
+   same_deadline_calls++;
+   /* Deliberately enqueue an already-expired request from a callback:
+    * this sweep must not invoke the callback for the new entry. */
+   assert(rrserver_rpc_pending_add(
+      "22222222-2222-4222-8222-222222222222",peer,5000));
+}
 int main(void) {
    const char *peer="12345678-1234-4234-9234-123456789abc";
    const char *another="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -77,6 +89,15 @@ int main(void) {
    assert(!rrserver_rpc_pending_count());
    rrserver_rpc_stats_snapshot(&stats);
    assert(stats.outbound_expired==2);
+   rrserver_rpc_pending_clear();
+   assert(rrserver_rpc_pending_add(
+      "11111111-1111-4111-8111-111111111111",peer,5000));
+   assert(rrserver_rpc_pending_expire_clients(5000,same_deadline,NULL)==1);
+   assert(same_deadline_calls==1 && rrserver_rpc_pending_count()==1);
+   /* The newly submitted entry is handled by the next sweep, not the
+    * current callback. No unbounded loop or duplicate notification. */
+   assert(rrserver_rpc_pending_expire_clients(5000,NULL,NULL)==1);
+   assert(!rrserver_rpc_pending_count());
    rrserver_rpc_pending_clear();
    return 0;
 }
