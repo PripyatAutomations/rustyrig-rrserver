@@ -1499,7 +1499,9 @@ bool rrserver_audio_routing_ic_stage_transfer_state(
       rr_block_plugin_state_v1_t state={
          .capacity=RR_BLOCK_PLUGIN_MAX_STATE_BYTES,.bytes=bytes};
       if(!oldapi->save_state(from->instance,&state) ||
-         state.length>state.capacity ||
+         state.bytes!=bytes || !state.format_version ||
+         !state.length || state.length>RR_BLOCK_PLUGIN_MAX_STATE_BYTES ||
+         state.capacity!=RR_BLOCK_PLUGIN_MAX_STATE_BYTES ||
          !newapi->load_state(to->instance,&state)) {
          ok=false;break;
       }
