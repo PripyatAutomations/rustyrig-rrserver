@@ -1,0 +1,156 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * Encryption is separate from the signed mesh transport. This primitive
+ * cannot be enabled without signed key discovery and destination admission. */
+#include "mesh.seal.h"
+#include <openssl/evp.h>
+#include <openssl/kdf.h>
+#include <openssl/rand.h>
+#include <openssl/crypto.h>
+#include <string.h>
+#include <limits.h>
+
+enum { PUB_OFF=4, SALT_OFF=36, NONCE_OFF=68, TAG_OFF=80, DATA_OFF=96 };
+static const uint8_t protocol_info[]="RustyRig mesh sealed control v1";
+
+static bool x25519_shared(EVP_PKEY *own,const uint8_t peer_pub[32],
+                           uint8_t secret[32]) {
+   EVP_PKEY *peer=EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519,NULL,
+                                               peer_pub,32);
+   EVP_PKEY_CTX *ctx=own && peer?EVP_PKEY_CTX_new(own,NULL):NULL;
+   size_t n=32;
+   bool ok=ctx && EVP_PKEY_derive_init(ctx)>0 &&
+      EVP_PKEY_derive_set_peer(ctx,peer)>0 &&
+      EVP_PKEY_derive(ctx,secret,&n)>0 && n==32;
+   EVP_PKEY_CTX_free(ctx);
+   EVP_PKEY_free(peer);
+   if(!ok)OPENSSL_cleanse(secret,32);
+   return ok;
+}
+static bool derive_key(const uint8_t shared[32],const uint8_t salt[32],
+                       uint8_t key[32]) {
+   EVP_PKEY_CTX *ctx=EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF,NULL);
+   size_t size=32;
+   bool ok=ctx && EVP_PKEY_derive_init(ctx)>0 &&
+      EVP_PKEY_CTX_set_hkdf_md(ctx,EVP_sha256())>0 &&
+      EVP_PKEY_CTX_set1_hkdf_salt(ctx,salt,32)>0 &&
+      EVP_PKEY_CTX_set1_hkdf_key(ctx,shared,32)>0 &&
+      EVP_PKEY_CTX_add1_hkdf_info(ctx,protocol_info,
+                                 sizeof(protocol_info)-1)>0 &&
+      EVP_PKEY_derive(ctx,key,&size)>0 && size==32;
+   EVP_PKEY_CTX_free(ctx);
+   if(!ok)OPENSSL_cleanse(key,32);
+   return ok;
+}
+bool rr_mesh_seal_generate_keypair(uint8_t priv[32],uint8_t pub[32]) {
+   if(!priv || !pub)return false;
+   EVP_PKEY_CTX *ctx=EVP_PKEY_CTX_new_id(EVP_PKEY_X25519,NULL);
+   EVP_PKEY *key=NULL;
+   size_t npriv=32,npub=32;
+   bool ok=ctx && EVP_PKEY_keygen_init(ctx)>0 &&
+      EVP_PKEY_keygen(ctx,&key)>0 &&
+      EVP_PKEY_get_raw_private_key(key,priv,&npriv)>0 && npriv==32 &&
+      EVP_PKEY_get_raw_public_key(key,pub,&npub)>0 && npub==32;
+   EVP_PKEY_free(key);
+   EVP_PKEY_CTX_free(ctx);
+   if(!ok){OPENSSL_cleanse(priv,32);memset(pub,0,32);}
+   return ok;
+}
+bool rr_mesh_seal_public_key(const uint8_t priv[32],uint8_t pub[32]) {
+   if(!priv || !pub)return false;
+   EVP_PKEY *key=EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519,NULL,priv,32);
+   size_t n=32;
+   bool ok=key && EVP_PKEY_get_raw_public_key(key,pub,&n)>0 && n==32;
+   EVP_PKEY_free(key);
+   if(!ok)memset(pub,0,32);
+   return ok;
+}
+bool rr_mesh_seal_encrypt(const uint8_t recipient_pub[32],
+                          const void *aad,size_t aad_len,
+                          const void *plaintext,size_t plain_len,
+                          uint8_t *sealed,size_t capacity,size_t *out_len) {
+   if(out_len)*out_len=0;
+   if(!recipient_pub || !aad || !aad_len || aad_len>INT_MAX ||
+      (!plaintext && plain_len) || plain_len>RR_MESH_SEAL_MAX_PLAIN ||
+      !sealed || !out_len || capacity<DATA_OFF+plain_len)return false;
+   uint8_t tmp[RR_MESH_SEAL_OVERHEAD+RR_MESH_SEAL_MAX_PLAIN]={0};
+   uint8_t shared[32]={0},key[32]={0};
+   EVP_PKEY_CTX *gen=EVP_PKEY_CTX_new_id(EVP_PKEY_X25519,NULL);
+   EVP_PKEY *ephemeral=NULL;
+   EVP_CIPHER_CTX *cipher=NULL;
+   size_t n=32;
+   int count=0,final=0;
+   bool ok=gen && EVP_PKEY_keygen_init(gen)>0 &&
+      EVP_PKEY_keygen(gen,&ephemeral)>0 &&
+      EVP_PKEY_get_raw_public_key(ephemeral,tmp+PUB_OFF,&n)>0 && n==32 &&
+      RAND_bytes(tmp+SALT_OFF,32)>0 && RAND_bytes(tmp+NONCE_OFF,12)>0 &&
+      x25519_shared(ephemeral,recipient_pub,shared) &&
+      derive_key(shared,tmp+SALT_OFF,key);
+   if(ok) {
+      cipher=EVP_CIPHER_CTX_new();
+      ok=cipher && EVP_EncryptInit_ex(cipher,EVP_aes_256_gcm(),NULL,NULL,NULL)>0 &&
+         EVP_CIPHER_CTX_ctrl(cipher,EVP_CTRL_GCM_SET_IVLEN,12,NULL)>0 &&
+         EVP_EncryptInit_ex(cipher,NULL,NULL,key,tmp+NONCE_OFF)>0 &&
+         EVP_EncryptUpdate(cipher,NULL,&count,aad,(int)aad_len)>0 &&
+         EVP_EncryptUpdate(cipher,tmp+DATA_OFF,&count,
+                           plaintext?plaintext:(const void *)"",
+                           (int)plain_len)>0 &&
+         count==(int)plain_len &&
+         EVP_EncryptFinal_ex(cipher,tmp+DATA_OFF+count,&final)>0 &&
+         final==0 &&
+         EVP_CIPHER_CTX_ctrl(cipher,EVP_CTRL_GCM_GET_TAG,16,tmp+TAG_OFF)>0;
+   }
+   if(ok) {
+      memcpy(tmp,"RSE1",4);
+      memcpy(sealed,tmp,DATA_OFF+plain_len);
+      *out_len=DATA_OFF+plain_len;
+   }
+   EVP_CIPHER_CTX_free(cipher);
+   EVP_PKEY_free(ephemeral);
+   EVP_PKEY_CTX_free(gen);
+   OPENSSL_cleanse(shared,sizeof(shared));
+   OPENSSL_cleanse(key,sizeof(key));
+   OPENSSL_cleanse(tmp,sizeof(tmp));
+   return ok;
+}
+bool rr_mesh_seal_decrypt(const uint8_t recipient_priv[32],
+                          const void *aad,size_t aad_len,
+                          const uint8_t *sealed,size_t length,
+                          uint8_t *plaintext,size_t capacity,size_t *out_len) {
+   if(out_len)*out_len=0;
+   if(!recipient_priv || !aad || !aad_len || aad_len>INT_MAX ||
+      !sealed || length<DATA_OFF || length>DATA_OFF+RR_MESH_SEAL_MAX_PLAIN ||
+      memcmp(sealed,"RSE1",4) || !plaintext || !out_len ||
+      capacity<length-DATA_OFF)return false;
+   EVP_PKEY *own=EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519,NULL,
+                                               recipient_priv,32);
+   uint8_t shared[32]={0},key[32]={0};
+   uint8_t tmp[RR_MESH_SEAL_MAX_PLAIN]={0};
+   EVP_CIPHER_CTX *cipher=NULL;
+   int count=0,final=0;
+   bool ok=x25519_shared(own,sealed+PUB_OFF,shared) &&
+           derive_key(shared,sealed+SALT_OFF,key);
+   if(ok) {
+      cipher=EVP_CIPHER_CTX_new();
+      ok=cipher && EVP_DecryptInit_ex(cipher,EVP_aes_256_gcm(),NULL,NULL,NULL)>0 &&
+         EVP_CIPHER_CTX_ctrl(cipher,EVP_CTRL_GCM_SET_IVLEN,12,NULL)>0 &&
+         EVP_DecryptInit_ex(cipher,NULL,NULL,key,sealed+NONCE_OFF)>0 &&
+         EVP_DecryptUpdate(cipher,NULL,&count,aad,(int)aad_len)>0 &&
+         EVP_DecryptUpdate(cipher,tmp,&count,sealed+DATA_OFF,
+                           (int)(length-DATA_OFF))>0 &&
+         count==(int)(length-DATA_OFF) &&
+         EVP_CIPHER_CTX_ctrl(cipher,EVP_CTRL_GCM_SET_TAG,16,
+                             (void *)(sealed+TAG_OFF))>0 &&
+         EVP_DecryptFinal_ex(cipher,tmp+count,&final)>0 &&
+         final==0;
+   }
+   if(ok) {
+      memcpy(plaintext,tmp,length-DATA_OFF);
+      *out_len=length-DATA_OFF;
+   }
+   EVP_CIPHER_CTX_free(cipher);
+   EVP_PKEY_free(own);
+   OPENSSL_cleanse(shared,sizeof(shared));
+   OPENSSL_cleanse(key,sizeof(key));
+   OPENSSL_cleanse(tmp,sizeof(tmp));
+   return ok;
+}
