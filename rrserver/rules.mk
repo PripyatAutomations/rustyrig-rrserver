@@ -142,6 +142,15 @@ rrserver_objs += receiver.directory.o
 rrserver_objs += receiver.openwebrx.o
 rrserver_objs += receiver.spyserver.o
 rrserver_objs += receiver.public.o
+# Standalone control-plane regression; not part of normal install/build or CI.
+.PHONY: test-rrserver-rpc-pending
+test-rrserver-rpc-pending:
+	@mkdir -p "${BUILD_DIR}/rrserver"
+	@${CC} ${CFLAGS} $(shell pkg-config --cflags glib-2.0) -Irrserver \
+	   rrserver/rpc.pending.c rrserver/tests/rpc.pending.c \
+	   $(shell pkg-config --libs glib-2.0) -o "${BUILD_DIR}/rrserver/test-rpc-pending"
+	@"${BUILD_DIR}/rrserver/test-rpc-pending"
+
 rrserver_objs += rpc.pending.o # Bounded RPC request tracking, origin validation and deadlines
 rrserver_objs += rpc.services.o # Registered per-origin authorized RPC services
 rrserver_objs += message.routes.o # MESSAGE graph runtime, never an audio callback
