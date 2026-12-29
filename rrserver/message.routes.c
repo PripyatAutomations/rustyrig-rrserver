@@ -446,18 +446,28 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
       cfg_get_bool("mesh.node-messages.enabled",false)) {
       /* Only a response matching a locally tracked request and the signed
        * peer identity may become a script event. */
-      if(!ctx->incoming || !ctx->origin ||
-         !rrserver_rpc_pending_accept(ctx->origin,data,length,
-            (uint64_t)(g_get_real_time()/1000)))return FALSE;
+      if(!ctx->incoming || !ctx->origin)return FALSE;
+      rr_rpc_message_t *reply=g_new0(rr_rpc_message_t,1);
+      if(!reply)return FALSE;
+      const bool decoded=rr_rpc_message_decode(data,length,reply) && reply->reply;
+      if(!decoded || !rrserver_rpc_pending_accept(ctx->origin,data,length,
+            (uint64_t)(g_get_real_time()/1000))) {
+         g_free(reply);
+         return FALSE;
+      }
       dict *d=dict_new();
-      if(!d)return FALSE;
+      if(!d) {g_free(reply);return FALSE;}
       char wire_text[RR_RPC_MAX_WIRE+1u];
       memcpy(wire_text,data,length);
       wire_text[length]=0;
       dict_add(d,"source",ctx->origin);
       dict_add(d,"client",target);
+      dict_add(d,"correlation",reply->correlation);
+      dict_add(d,"status",reply->method);
+      dict_add(d,"body",reply->body);
       dict_add(d,"wire",wire_text);
       dict_add(d,"authenticated","true");
+      g_free(reply);
       event_emit_dict("routing.server.rpc.reply",NULL,d);
       dict_free(d);
       ctx->accepted++;
