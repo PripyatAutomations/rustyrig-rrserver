@@ -28,6 +28,7 @@
 #include <rrserver/link.h>
 #include <rrserver/identity.h>
 #include "mesh.seal.h"
+#include <openssl/crypto.h>
 #include <rrserver/revocation.h>
 #include <rrserver/objects.h>
 #include <rrserver/globalstate.h>
@@ -1436,13 +1437,44 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
          rr_relay_subscribe_upstream(dest, room, after);
       }
    } else if (!strcmp(kind,"node-event") && rr_relay_local_owner(dest)) {
-      /* The encrypted-envelope protocol is not enabled yet. Never pass an
-       * unknown sealed packet to plaintext RPC / MESSAGE / script handlers.
-       * A signed flag is not proof that encryption actually took place. */
-      if(*dict_get(d,"node.encryption","")) {
-         Log(LOG_WARN,"mesh.security",
-             "Rejected unsupported sealed node-event from %s (fail closed)",origin);
-         goto done;
+      /* This branch is reached only after origin Ed25519 signature,
+       * enrolled key, target and replay admission above. Never dispatch an
+       * unverified ciphertext or expose plaintext to transit peers. */
+      const char *seal_type=dict_get(d,"node.encryption","");
+      if(*seal_type) {
+         if(strcmp(seal_type,"rse1")) {
+            Log(LOG_WARN,"mesh.security","Unknown sealed event version from %s",origin);
+            goto done;
+         }
+         const char *encoded=dict_get(d,"node.body","");
+         size_t encoded_len=strlen(encoded);
+         if(!encoded_len || encoded_len>4096u ||
+            (encoded_len&3u))goto done;
+         gsize wire_len=0;
+         guchar *wire=g_base64_decode(encoded,&wire_len);
+         char *canonical=wire?g_base64_encode(wire,wire_len):NULL;
+         const char *local_key=rr_mesh_seal_identity_public_base64();
+         char *aad=local_key?node_seal_context(origin,dest,
+                                  dict_get(d,"node.topic",""),local_key):NULL;
+         uint8_t plain[RR_MESH_SEAL_MAX_PLAIN+1u]={0};
+         size_t plain_len=0;
+         const bool opened=wire && canonical && !strcmp(canonical,encoded) &&
+            aad && rr_mesh_seal_identity_decrypt(aad,strlen(aad),
+               wire,wire_len,plain,RR_MESH_SEAL_MAX_PLAIN,&plain_len) &&
+            plain_len<=RR_MESH_SEAL_MAX_PLAIN &&
+            !memchr(plain,0,plain_len) && g_utf8_validate((char *)plain,plain_len,NULL);
+         if(opened) {
+            plain[plain_len]=0;
+            dict_add(d,"node.body",(char *)plain);
+         }
+         OPENSSL_cleanse(plain,sizeof(plain));
+         g_free(aad);
+         g_free(canonical);
+         g_free(wire);
+         if(!opened) {
+            Log(LOG_WARN,"mesh.security","Unable to authenticate sealed event from %s",origin);
+            goto done;
+         }
       }
       /* Only the local owner may deliver. Link handling has already
        * verified the origin signature, registered key, nonce and ingress
