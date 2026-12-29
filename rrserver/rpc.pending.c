@@ -95,8 +95,9 @@ typedef struct {
 } rpc_seen;
 static rpc_seen seen[RR_SERVER_RPC_MAX_REQUEST_SEEN];
 static size_t seen_used;
-bool rrserver_rpc_request_admit(const char *origin,const char *id,
-                                uint64_t expires,uint64_t now) {
+bool rrserver_rpc_request_admit_ex(const char *origin,const char *id,
+                                uint64_t expires,uint64_t now,bool *retry) {
+   if(retry)*retry=false;
    if(!origin || !id || !g_uuid_string_is_valid(origin) ||
       !g_uuid_string_is_valid(id) || expires<=now ||
       expires-now>60000u) {
@@ -120,6 +121,7 @@ bool rrserver_rpc_request_admit(const char *origin,const char *id,
             stats.inbound_rejected++;
             return false;
          }
+         if(retry)*retry=true;
          return true;
       }
    if(seen_used>=RR_SERVER_RPC_MAX_REQUEST_SEEN) {
@@ -132,6 +134,10 @@ bool rrserver_rpc_request_admit(const char *origin,const char *id,
    entry->expires=expires;
    stats.inbound_accepted++;
    return true;
+}
+bool rrserver_rpc_request_admit(const char *origin,const char *id,
+                                uint64_t expires,uint64_t now) {
+   return rrserver_rpc_request_admit_ex(origin,id,expires,now,NULL);
 }
 void rrserver_rpc_stats_snapshot(rrserver_rpc_stats_t *out) {
    if(!out)return;
