@@ -1658,7 +1658,10 @@ static unsigned server_selector_cv_apply(const char *source,
       const rr_audio_route_trunk_t *t=&route_doc->trunks[i];
       if(!t->switch_mode || !t->switch_cv_source[0] ||
          strcmp(t->switch_cv_source,source) ||
-         t->switch_cv_pin!=source_pin)continue;
+         (t->switch_cv_pin!=source_pin &&
+          !(internal && source_pin==0u && t->switch_cv_pin==1u &&
+            server_cv_source_present(route_doc,source,
+                                      RR_AUDIO_ROUTE_SLEW_PLUGIN))))continue;
       if(rr_audio_route_trunk_select_cv(route_doc,i,volts))
          updated++;
    }
