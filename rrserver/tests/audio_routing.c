@@ -401,6 +401,49 @@ static void server_ic_native_manifest_test(void) {
    rr_compound_catalog_free(catalog);
    g_free(doc);
 }
+static void server_ic_native_cycle_test(void) {
+   /* Validation retains the user's saved cables for editing, but the
+    * native executor must not schedule instantaneous DSP feedback. */
+   rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
+   rr_compound_catalog_t *cat=rr_compound_catalog_new();
+   rr_compound_graph_t *inside=rr_compound_graph_new();
+   char error[256]={0},id[96]={0};
+   assert(doc && cat && inside);
+   rr_audio_route_document_init(doc);
+   for(unsigned i=0;i<2;i++) {
+      const char *name=i?"b":"a";
+      assert(rr_compound_graph_add_native(inside,name,
+         "rr:test-filter","rr-core"));
+      assert(rr_compound_graph_add_port(inside,name,
+         "in",3,16000,false,false));
+      assert(rr_compound_graph_add_port(inside,name,
+         "out",3,16000,true,false));
+   }
+   assert(rr_compound_graph_connect(inside,cat,"a","out","b","in"));
+   assert(rr_compound_graph_connect(inside,cat,"b","out","a","in"));
+   assert(rr_compound_catalog_publish(cat,"user.loop",1,
+      inside,error,sizeof(error)));
+   char *catalog=rr_compound_catalog_format(cat);
+   assert(catalog && rr_audio_route_document_compounds_put(
+      doc,catalog,error,sizeof(error)));
+   assert(rr_audio_route_compound_instance_add(doc,"user.loop",1,
+      100,100,id,sizeof(id),error,sizeof(error)));
+   char *saved=rr_audio_route_document_format(doc);
+   assert(saved && rrserver_audio_routing_apply(saved));
+   rrserver_ic_native_stage_t *stage=
+      rrserver_audio_routing_ic_stage_modules();
+   assert(stage && rrserver_audio_routing_ic_stage_count(stage)==2);
+   assert(rrserver_audio_routing_ic_stage_schedule_count(stage)==0);
+   assert(!rrserver_audio_routing_ic_stage_complete(stage));
+   rrserver_ic_module_status_info_t info={0};
+   assert(!rrserver_audio_routing_ic_stage_schedule_at(stage,0,&info));
+   rrserver_audio_routing_ic_stage_free(stage);
+   assert(rrserver_audio_routing_apply(rrserver_audio_routing_default()));
+   g_free(saved);
+   rr_compound_catalog_text_free(catalog);
+   rr_compound_catalog_free(cat);
+   g_free(doc);
+}
 static void graph_parser_diagnostics_test(void) {
    rr_audio_route_document_t *doc=g_new0(rr_audio_route_document_t,1);
    char error[256]={0};
@@ -1373,6 +1416,7 @@ int main(void) {
    graph_parser_diagnostics_test();
    server_ic_plan_test();
    server_ic_native_manifest_test();
+   server_ic_native_cycle_test();
    independent_ic_worker_identity_test();
    tone_runtime_test();
    virtual_sound_devices_test();
