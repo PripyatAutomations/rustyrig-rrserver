@@ -51,6 +51,12 @@ bool rrserver_rpc_request_admit(const char *origin,const char *correlation,
  * fallback must not emit a second event for such a retry. */
 bool rrserver_rpc_request_admit_ex(const char *origin,const char *correlation,
     uint64_t expires_utc_ms,uint64_t now_utc_ms,bool *retry);
+/* Called only after authenticated inbound admission. Locks confidentiality
+ * to the first request with this origin/correlation; retries must agree. */
+bool rrserver_rpc_request_mark_secure(const char *origin,
+                                      const char *correlation,bool secure);
+bool rrserver_rpc_request_is_secure(const char *origin,
+                                    const char *correlation);
 typedef struct {
    uint64_t outbound_registered, outbound_completed;
    uint64_t outbound_rejected, outbound_expired;
