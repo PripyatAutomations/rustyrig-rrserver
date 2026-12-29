@@ -182,6 +182,20 @@ bool rrserver_rpc_request_mark_secure(const char *origin,
    }
    return false;
 }
+bool rrserver_rpc_request_security(const char *origin,
+    const char *id,uint64_t now,bool *secure) {
+   if(secure)*secure=false;
+   if(!origin || !id || !secure)return false;
+   for(size_t i=0;i<seen_used;i++) {
+      if(!g_ascii_strcasecmp(seen[i].origin,origin) &&
+         !g_ascii_strcasecmp(seen[i].correlation,id) &&
+         seen[i].secure_known && seen[i].expires>now) {
+         *secure=seen[i].secure;
+         return true;
+      }
+   }
+   return false;
+}
 bool rrserver_rpc_request_is_secure(const char *origin,const char *id) {
    if(!origin || !id)return false;
    for(size_t i=0;i<seen_used;i++)
