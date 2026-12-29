@@ -1545,7 +1545,8 @@ static void receive(const char *event, const char *data, rrconn_t *client, void 
             rr_rpc_message_decode(body,body_len,request) &&
             !request->reply &&
             rrserver_rpc_request_admit_ex(origin,request->correlation,
-                                      request->expires_utc_ms,now_ms,&replay);
+                                      request->expires_utc_ms,now_ms,&replay) &&
+            rrserver_rpc_request_mark_secure(origin,request->correlation,secure);
          if(!valid) {
             g_free(request);
             Log(LOG_WARN,"mesh.rpc","Rejected malformed, duplicate or expired RPC request from %s",origin);
