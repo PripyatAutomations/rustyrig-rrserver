@@ -31,6 +31,7 @@ bool rr_relay_remote_file_allowed(rrconn_t *client, const char *share, const cha
  * NULL means unavailable or not advertised. Main/core thread only. */
 #define RR_NODE_CAP_FILES "relay.files-v1"
 #define RR_NODE_CAP_SDR "relay.sdr-v1"
+#define RR_NODE_CAP_SEALED "relay.sealed-rse1"
 const char *rrserver_local_node_capabilities(void);
 const char *rrserver_relay_node_capabilities(const char *node);
 bool rrserver_relay_node_supports(const char *node, const char *feature);
