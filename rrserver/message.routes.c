@@ -478,7 +478,8 @@ static gboolean receive(const char *target,guint32 pin,guint32 signal,
    if(!rr_audio_route_message_trunk_config(node,&binding,&output) ||
       (output && !binding.paired) ||
       !cfg_get_bool("mesh.message-trunks.enabled",false) ||
-      !rr_audio_route_message_block_ready(ctx->doc,node->id,false) ||
+      !(rr_audio_route_message_block_ready(ctx->doc,node->id,false) ||
+        rr_audio_route_message_rpc_block_ready(ctx->doc,node->id,false)) ||
       (ctx->reply_to_peer &&
        g_ascii_strcasecmp(binding.remote_node,ctx->reply_to_peer)))
       return FALSE;
@@ -530,7 +531,8 @@ unsigned rrserver_message_routes_ingest(const char *origin,
       if(!rr_audio_route_message_trunk_config(node,&binding,&output) ||
          (!output && !binding.paired) ||
          g_ascii_strcasecmp(binding.remote_node,origin) ||
-         !rr_audio_route_message_block_ready(doc,node->id,true))
+         !(rr_audio_route_message_block_ready(doc,node->id,true) ||
+           rr_audio_route_message_rpc_block_ready(doc,node->id,true)))
          continue;
       rr_message_trunk_set_active(&binding,true); /* local authorization */
       (void)rr_message_trunk_ingest(&binding,origin,topic,body,strlen(body),
