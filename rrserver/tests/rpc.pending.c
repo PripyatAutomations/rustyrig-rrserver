@@ -8,9 +8,14 @@ static void expired(const char *correlation,const char *peer,
                     const char *client,void *unused) {
    (void)unused;
    assert(!strcmp(peer,"12345678-1234-4234-9234-123456789abc"));
-   if(!strcmp(correlation,"cccccccc-cccc-4ccc-8ccc-cccccccccccc"))
+   if(!strcmp(correlation,"cccccccc-cccc-4ccc-8ccc-cccccccccccc")) {
       assert(!strcmp(client,"rpc.client"));
-   else {
+      /* A script callback may immediately enqueue the next operation.
+       * Expiry must have detached the completed slot before this happens. */
+      assert(rrserver_rpc_pending_count()==1);
+      assert(rrserver_rpc_pending_add_for_client(
+         "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",peer,"rpc.client",9000));
+   } else {
       assert(!strcmp(correlation,"dddddddd-dddd-4ddd-8ddd-dddddddddddd"));
       assert(!*client);
    }
@@ -66,8 +71,10 @@ int main(void) {
    assert(rrserver_rpc_pending_expire_clients(3000,expired,NULL)==1);
    assert(timed_out==1 && rrserver_rpc_pending_count()==1);
    assert(rrserver_rpc_pending_expire_clients(4000,expired,NULL)==1);
-   assert(timed_out==2 && rrserver_rpc_pending_count()==0);
+   assert(timed_out==2 && rrserver_rpc_pending_count()==1);
    assert(!rrserver_rpc_pending_expire_clients(4001,expired,NULL));
+   assert(rrserver_rpc_pending_remove("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"));
+   assert(!rrserver_rpc_pending_count());
    rrserver_rpc_stats_snapshot(&stats);
    assert(stats.outbound_expired==2);
    rrserver_rpc_pending_clear();
