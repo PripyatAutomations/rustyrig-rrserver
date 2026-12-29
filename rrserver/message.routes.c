@@ -549,6 +549,10 @@ bool rrserver_message_routes_rpc_request_ex(const char *id,
    message_snapshot_t *snapshot=message_snapshot_acquire();
    if(!snapshot)return false;
    const rr_audio_route_addon_t *client=lookup(snapshot->doc,id);
+   /* A per-call true forces encryption; a block marked secure does not
+    * permit an accidental plaintext override. */
+   if(client && !strcmp(client->plugin_id,RR_AUDIO_ROUTE_RPC_CLIENT_PLUGIN))
+      secure=secure || !strcmp(client->state,"secure");
    const rr_audio_route_addon_t *out=NULL;
    unsigned matches=0;
    if(client && rr_audio_route_rpc_pin(client,"REQUEST OUT",true,NULL,NULL))
