@@ -14,11 +14,16 @@ bool rrserver_rpc_pending_add(const char *correlation,const char *peer,
  * The legacy unscoped add/accept APIs remain for direct mesh RPC only. */
 bool rrserver_rpc_pending_add_for_client(const char *correlation,
    const char *peer,const char *client_id,uint64_t expires_utc_ms);
+bool rrserver_rpc_pending_add_for_client_ex(const char *correlation,
+   const char *peer,const char *client_id,uint64_t expires_utc_ms,bool secure);
 bool rrserver_rpc_pending_remove(const char *correlation);
 bool rrserver_rpc_pending_accept(const char *origin,const char *wire,
                                  size_t length,uint64_t now_utc_ms);
 bool rrserver_rpc_pending_accept_for_client(const char *origin,
    const char *client_id,const char *wire,size_t length,uint64_t now_utc_ms);
+bool rrserver_rpc_pending_accept_for_client_ex(const char *origin,
+   const char *client_id,const char *wire,size_t length,uint64_t now_utc_ms,
+   bool secure);
 /* Sweep expired entries on the server event loop (NOT DSP). Detach all
  * entries selected for this sweep before notifying callbacks. A callback
  * may safely queue another request; new entries wait for the next sweep. */
