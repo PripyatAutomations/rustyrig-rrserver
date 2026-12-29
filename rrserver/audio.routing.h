@@ -71,6 +71,10 @@ bool rrserver_audio_routing_has_physical_cards(void);
 bool rrserver_audio_routing_selector_set(const char *trunk_id,unsigned selected);
 bool rrserver_audio_routing_selector_get(const char *trunk_id,
                                         unsigned *selected);
+/* Set running CV timing in the same headless server graph executor;
+ * no hardware permission or PTT is granted by this operation. */
+bool rrserver_audio_routing_slew_set(const char *id,double rise_ms,
+                                    double fall_ms);
 unsigned rrserver_audio_routing_selector_cv_emit(const char *source,
                                                  unsigned source_pin,
                                                  double volts);
