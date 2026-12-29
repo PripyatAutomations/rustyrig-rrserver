@@ -10,9 +10,15 @@
 #define RR_SERVER_RPC_MAX_REQUEST_SEEN 1024u
 bool rrserver_rpc_pending_add(const char *correlation,const char *peer,
                               uint64_t expires_utc_ms);
+/* Graph RPC correlates replies to the exact sending Client instance.
+ * The legacy unscoped add/accept APIs remain for direct mesh RPC only. */
+bool rrserver_rpc_pending_add_for_client(const char *correlation,
+   const char *peer,const char *client_id,uint64_t expires_utc_ms);
 bool rrserver_rpc_pending_remove(const char *correlation);
 bool rrserver_rpc_pending_accept(const char *origin,const char *wire,
                                  size_t length,uint64_t now_utc_ms);
+bool rrserver_rpc_pending_accept_for_client(const char *origin,
+   const char *client_id,const char *wire,size_t length,uint64_t now_utc_ms);
 /* Sweep expired entries on the server event loop (NOT DSP). Invokes the
  * callback before removing each matching entry. */
 typedef void (*rrserver_rpc_expired_fn)(const char *correlation,
