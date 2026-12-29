@@ -1341,7 +1341,10 @@ static bool server_ic_class_compatible(const rr_compound_plan_t *plan,
       }
       if(!found)return false;
    }
-   if(!declared || declared!=cls->port_count ||
+   /* The v1 processor callback has only one PCM input/output. A
+    * multiport class requires rrpb_multiport_process and cannot safely
+    * masquerade as this callback shape. */
+   if(declared!=2 || cls->port_count!=2 ||
       !fixed_rate || fixed_rate<cls->rate_min ||
       fixed_rate>cls->rate_max)return false;
    /* AUTO rate (0) is held inactive until the graph clock is negotiated.
@@ -1425,6 +1428,61 @@ bool rrserver_audio_routing_ic_stage_at(
    if(!stage || !out || index>=stage->count)return false;
    *out=stage->blocks[index].info;
    return true;
+}
+bool rrserver_audio_routing_ic_stage_transfer_state(
+   const rrserver_ic_native_stage_t *previous,
+   rrserver_ic_native_stage_t *replacement,
+   const rrpb_graph_barrier *barrier) {
+   if(!previous || !replacement || previous==replacement ||
+      !barrier || !barrier->suspend || !barrier->resume)
+      return false;
+   /* Never rely on staging-time generation alone: any intervening
+    * Apply (including UI-only changes) invalidates the replacement. */
+   if(!rrserver_audio_routing_ic_stage_current(replacement))return false;
+   if(!barrier->suspend(barrier->user))return false;
+   bool ok=true;
+   uint8_t *bytes=NULL;
+   /* All callbacks are drained while the host barrier is held. Save the
+    * exact instance path, not a definition ID, so two placements never
+    * exchange their filter memory. Only the state of a surviving block
+    * is copied; removed and newly created instances are independent. */
+   for(size_t i=0;ok && i<previous->count;i++) {
+      const server_ic_staged_primitive_t *from=&previous->blocks[i];
+      server_ic_staged_primitive_t *to=NULL;
+      for(size_t j=0;j<replacement->count;j++)
+         if(!strcmp(from->info.instance_path,
+                    replacement->blocks[j].info.instance_path)) {
+            to=&replacement->blocks[j];
+            break;
+         }
+      if(!to)continue; /* removed placement */
+      if(strcmp(from->info.plugin_id,to->info.plugin_id) ||
+         from->info.rate_hz!=to->info.rate_hz ||
+         from->info.status!=RR_SERVER_IC_MODULE_READY ||
+         to->info.status!=RR_SERVER_IC_MODULE_READY ||
+         !from->instance || !to->instance) {
+         ok=false;break;
+      }
+      const rr_block_plugin_api_v1_t *oldapi=rrpb_lease_runtime(from->lease);
+      const rr_block_plugin_api_v1_t *newapi=rrpb_lease_runtime(to->lease);
+      if(!oldapi || !newapi || !oldapi->save_state ||
+         !newapi->load_state) {ok=false;break;}
+      if(!bytes)bytes=g_try_malloc(RR_BLOCK_PLUGIN_MAX_STATE_BYTES);
+      if(!bytes) {ok=false;break;}
+      rr_block_plugin_state_v1_t state={
+         .capacity=RR_BLOCK_PLUGIN_MAX_STATE_BYTES,.bytes=bytes};
+      if(!oldapi->save_state(from->instance,&state) ||
+         state.length>state.capacity ||
+         !newapi->load_state(to->instance,&state)) {
+         ok=false;break;
+      }
+   }
+   g_free(bytes);
+   if(!rrserver_audio_routing_ic_stage_current(replacement))ok=false;
+   barrier->resume(barrier->user);
+   /* Any partially restored replacement must be discarded if false.
+    * Previous instances have never been destroyed or swapped. */
+   return ok;
 }
 void rrserver_audio_routing_ic_stage_free(
    rrserver_ic_native_stage_t *stage) {
