@@ -17,6 +17,9 @@ bool rrserver_rpc_pending_add_for_client(const char *correlation,
 bool rrserver_rpc_pending_add_for_client_ex(const char *correlation,
    const char *peer,const char *client_id,uint64_t expires_utc_ms,bool secure);
 bool rrserver_rpc_pending_remove(const char *correlation);
+/* Cancel a registered graph RPC after its local send failed. Unlike a
+ * normal cancellation, this is counted as a send failure. */
+bool rrserver_rpc_pending_mark_send_failed(const char *correlation);
 bool rrserver_rpc_pending_accept(const char *origin,const char *wire,
                                  size_t length,uint64_t now_utc_ms);
 bool rrserver_rpc_pending_accept_for_client(const char *origin,
@@ -64,6 +67,7 @@ bool rrserver_rpc_request_security(const char *origin,
 typedef struct {
    uint64_t outbound_registered, outbound_completed;
    uint64_t outbound_rejected, outbound_expired;
+   uint64_t outbound_send_failed;
    uint64_t inbound_accepted, inbound_rejected;
    size_t pending;
 } rrserver_rpc_stats_t;

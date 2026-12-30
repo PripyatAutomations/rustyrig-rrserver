@@ -60,6 +60,7 @@
 #include <rrserver/media.h>
 #include "audio.routing.h"
 #include "message.routes.h"
+#include "rpc.pending.h"
 #include <rrscript/audio.h>
 #include <rrserver/relay.h>
 #include <rrserver/link.h>
@@ -4677,6 +4678,19 @@ static bool rr_server_audio_frame_batch_send(rrconn_t *client) {
       rrserver_message_routes_probe_poll();
       char *trunk_status=rrserver_message_routes_status_batch();
       if(trunk_status)dict_add(row,"trunk_status",trunk_status);
+      /* Main-loop owned RPC counters; this is a server-wide snapshot, not
+       * a per-block acknowledgement or an active media stream. */
+      rrserver_rpc_stats_t rpc={0};
+      rrserver_rpc_stats_snapshot(&rpc);
+      char rpc_status[256];
+      g_snprintf(rpc_status,sizeof(rpc_status),
+         "%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT
+         ",%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT
+         ",%" G_GUINT64_FORMAT ",%u",
+         (guint64)rpc.outbound_registered,(guint64)rpc.outbound_completed,
+         (guint64)rpc.outbound_rejected,(guint64)rpc.outbound_expired,
+         (guint64)rpc.outbound_send_failed,(unsigned)rpc.pending);
+      dict_add(row,"rpc_stats_v1",rpc_status);
       char *sdr_frames = rrserver_media_audio_sdr_network_frames_batch();
       if (sdr_frames) dict_add(row, "sdr_frames", sdr_frames);
       ok = rrserver_admin_send(client, "server-audio-routing", "status-media", row);

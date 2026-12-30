@@ -52,6 +52,11 @@ bool rrserver_rpc_pending_remove(const char *id) {
    }
    return false;
 }
+bool rrserver_rpc_pending_mark_send_failed(const char *id) {
+   if(!rrserver_rpc_pending_remove(id))return false;
+   stats.outbound_send_failed++;
+   return true;
+}
 bool rrserver_rpc_pending_accept_for_client_ex(const char *origin,
                                  const char *client,const char *wire,
                                  size_t length,uint64_t now,bool secure) {

@@ -105,6 +105,7 @@ typedef struct {
    gint64 last_sent_us,last_ack_us;
    uint64_t generation;
    rr_remote_audio_profile_t local_audio;
+   guint8 remote_pcm_mask; /* bit 0: peer IN, bit 1: peer OUT */
    bool remote_audio_known, audio_compatible;
 } trunk_probe_t;
 static GMutex probe_lock;
@@ -138,26 +139,43 @@ static trunk_probe_t *probe_get_locked(const char *id,const char *peer,
    t->generation=gen;
    return t;
 }
-/* Authenticated probe wire: nonce UUID + '|' + canonical audio offer.
- * Both values are bounded, printable and intentionally non-executable.
- * Older peers without this format fail closed (no audio readiness). */
+/* Authenticated probe: UUID|canonical audio offer|PCM socket mask.
+ * Bit 0 reports the peer's wired PCM IN; bit 1 its wired PCM OUT.
+ * A codec match alone never proves a reciprocal audio route. Older probe
+ * formats fail closed for PCM admission, but MESSAGE remains independent. */
 static bool probe_body_parse(const char *body,char nonce[37],
-                             rr_remote_audio_profile_t *audio) {
-   if(!body || strlen(body)>96u)return false;
-   const char *sep=strchr(body,'|');
-   if(!sep || sep-body!=36 || strchr(sep+1,'|'))return false;
+                             rr_remote_audio_profile_t *audio,
+                             guint8 *pcm_mask) {
+   if(!body || strlen(body)>=96u || !pcm_mask)return false;
+   const char *first=strchr(body,'|');
+   if(!first || first-body!=36)return false;
+   const char *last=strchr(first+1,'|');
+   if(!last || last==first+1 || !last[1] || last[2] ||
+      last[1]<'0' || last[1]>'3')return false;
+   size_t offer_len=(size_t)(last-(first+1));
+   if(offer_len>=64u)return false;
+   char offer[64];
+   memcpy(offer,first+1,offer_len);
+   offer[offer_len]=0;
    memcpy(nonce,body,36);nonce[36]=0;
-   return g_uuid_string_is_valid(nonce) &&
-          rr_remote_audio_profile_parse_offer(sep+1,audio);
+   if(!g_uuid_string_is_valid(nonce) ||
+      !rr_remote_audio_profile_parse_offer(offer,audio))return false;
+   *pcm_mask=(guint8)(last[1]-'0');
+   return true;
 }
 static bool probe_body_format(const char *nonce,
                              const rr_remote_audio_profile_t *audio,
-                             char out[96]) {
+                             guint8 pcm_mask,char out[96]) {
    char offer[64];
-   if(!nonce || !g_uuid_string_is_valid(nonce) ||
+   if(!nonce || !g_uuid_string_is_valid(nonce) || pcm_mask>3u ||
       !rr_remote_audio_profile_offer(audio,offer,sizeof(offer)))return false;
-   int n=g_snprintf(out,96,"%s|%s",nonce,offer);
+   int n=g_snprintf(out,96,"%s|%s|%u",nonce,offer,(unsigned)pcm_mask);
    return n>0 && n<96;
+}
+static guint8 trunk_pcm_mask(const rr_audio_route_document_t *doc,
+                            const char *id) {
+   return (rr_audio_route_remote_pcm_block_ready(doc,id,false)?1u:0u) |
+          (rr_audio_route_remote_pcm_block_ready(doc,id,true)?2u:0u);
 }
 static bool trunk_saved_audio(const rr_audio_route_addon_t *addon,
                               rr_remote_audio_profile_t *out) {
@@ -230,13 +248,15 @@ void rrserver_message_routes_probe_poll(void) {
             slot->last_sent_us=now;
             slot->local_audio=local_audio;
             slot->remote_audio_known=false;
+            slot->remote_pcm_mask=0u;
             slot->audio_compatible=false;
          }
       }
       g_mutex_unlock(&probe_lock);
       if(!*nonce)continue;
       char topic[96],offer[96];
-      if(!probe_body_format(nonce,&local_audio,offer))continue;
+      if(!probe_body_format(nonce,&local_audio,
+             trunk_pcm_mask(snap->doc,node->id),offer))continue;
       g_snprintf(topic,sizeof(topic),"user.trunk-probe.request.%s",trunk.endpoint);
       (void)rrserver_relay_node_message(trunk.remote_node,topic,offer);
       emitted++;
@@ -257,7 +277,8 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
       !origin || !g_uuid_string_is_valid(origin) || !body)return true;
    char nonce[37];
    rr_remote_audio_profile_t offered={0};
-   if(!probe_body_parse(body,nonce,&offered))return true;
+   guint8 offered_pcm_mask=0u;
+   if(!probe_body_parse(body,nonce,&offered,&offered_pcm_mask))return true;
    message_snapshot_t *snap=message_snapshot_acquire();
    if(!snap)return true;
    if(ack) {
@@ -274,6 +295,7 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
             now-slot->last_sent_us<RR_TRUNK_PROBE_EXPIRY_US) {
             slot->last_ack_us=now;
             slot->remote_audio_known=true;
+            slot->remote_pcm_mask=offered_pcm_mask;
             slot->audio_compatible=rr_remote_audio_profiles_compatible(
                                      &slot->local_audio,&offered);
             slot->nonce[0]=0; /* one-time acknowledgement */
@@ -286,6 +308,7 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
        * Message connectivity is still valid when audio disagrees; a
        * mismatched pair can never be used to auto-start media. */
       rr_remote_audio_profile_t return_audio={0};
+      guint8 return_pcm_mask=0u;
       bool found=false;
       g_mutex_lock(&probe_lock);
       for(unsigned i=0;i<snap->doc->addon_count;i++) {
@@ -301,7 +324,9 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
          rr_remote_audio_profile_t receiver_audio={0};
          if(!trunk_saved_audio(node,&receiver_audio))continue;
          if(!found) {
-            return_audio=receiver_audio;found=true;
+            return_audio=receiver_audio;
+            return_pcm_mask=trunk_pcm_mask(snap->doc,node->id);
+            found=true;
          }
          trunk_probe_t *slot=probe_get_locked(node->id,t.remote_node,
                               t.endpoint,snap->generation,true);
@@ -309,6 +334,7 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
             slot->last_ack_us=g_get_monotonic_time();
             slot->local_audio=receiver_audio;
             slot->remote_audio_known=true;
+            slot->remote_pcm_mask=offered_pcm_mask;
             slot->audio_compatible=rr_remote_audio_profiles_compatible(
                                             &receiver_audio,&offered);
          }
@@ -317,11 +343,63 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
       char reply_topic[96],reply_body[96];
       g_snprintf(reply_topic,sizeof(reply_topic),
                  "user.trunk-probe.ack.%s",endpoint);
-      if(found && probe_body_format(nonce,&return_audio,reply_body))
+      if(found && probe_body_format(nonce,&return_audio,
+                                     return_pcm_mask,reply_body))
          (void)rrserver_relay_node_message(origin,reply_topic,reply_body);
    }
    message_snapshot_release(snap);
    return true;
+}
+/* Admission is intentionally a short-lived observation, not a media
+ * lease. A future worker must recheck after routing Apply, peer reconnect,
+ * codec change or probe expiry. Never call this on an audio callback. */
+bool rrserver_message_routes_pcm_admit(const char *block_id,bool incoming,
+                                      rr_remote_audio_profile_t *profile,
+                                      char peer[37],char endpoint[65]) {
+   if(!block_id || !*block_id || strlen(block_id)>=64u ||
+      !cfg_get_bool("mesh.node-messages.enabled",false) ||
+      !cfg_get_bool("mesh.message-trunks.enabled",false))
+      return false;
+   message_snapshot_t *snap=message_snapshot_acquire();
+   if(!snap)return false;
+   bool allowed=false;
+   const gint64 now=g_get_monotonic_time();
+   for(unsigned i=0;i<snap->doc->addon_count;i++) {
+      const rr_audio_route_addon_t *node=&snap->doc->addons[i];
+      if(strcmp(node->id,block_id) ||
+         strcmp(node->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN))
+         continue;
+      rr_message_trunk_t binding={0};
+      rr_remote_audio_profile_t saved={0};
+      if(!rr_audio_route_message_trunk_config(node,&binding,NULL) ||
+         !rr_remote_audio_profile_from_trunk(node,&saved) ||
+         saved.codec==RR_REMOTE_AUDIO_OFF ||
+         !rr_audio_route_remote_pcm_block_ready(snap->doc,block_id,incoming) ||
+         !rrserver_links_route(binding.remote_node))
+         break;
+      /* A fresh matching probe alone is insufficient: the local graph
+       * must still be on the same revision, and the requested PCM lane
+       * must actually be wired in the specified direction. */
+      g_mutex_lock(&probe_lock);
+      trunk_probe_t *slot=probe_get_locked(block_id,binding.remote_node,
+                                   binding.endpoint,snap->generation,false);
+      allowed=slot && slot->generation==snap->generation &&
+         slot->last_ack_us>0 && now>=slot->last_ack_us &&
+         now-slot->last_ack_us<RR_TRUNK_PROBE_EXPIRY_US &&
+         slot->remote_audio_known && slot->audio_compatible &&
+         /* Incoming local PCM needs peer OUT; outgoing needs peer IN. */
+         (slot->remote_pcm_mask & (incoming?2u:1u)) &&
+         rr_remote_audio_profiles_compatible(&slot->local_audio,&saved);
+      g_mutex_unlock(&probe_lock);
+      if(allowed && rrserver_audio_routing_generation()==snap->generation) {
+         if(profile)*profile=saved;
+         if(peer)g_strlcpy(peer,binding.remote_node,37);
+         if(endpoint)g_strlcpy(endpoint,binding.endpoint,65);
+      } else allowed=false;
+      break;
+   }
+   message_snapshot_release(snap);
+   return allowed;
 }
 char *rrserver_message_routes_status_batch(void) {
    message_snapshot_t *snap=message_snapshot_acquire();
@@ -338,12 +416,12 @@ char *rrserver_message_routes_status_batch(void) {
       const bool rx=(trunk.paired || output) &&
          trunk_lane_configured(snap->doc,node->id,true);
       rr_remote_audio_profile_t configured_audio={0};
-      if(trunk.paired &&
-         !rr_remote_audio_profile_from_trunk(node,&configured_audio))
-         continue;
+      const bool audio_valid=!trunk.paired ||
+         rr_remote_audio_profile_from_trunk(node,&configured_audio);
+      /* Keep invalid stored profiles visible; they cannot authorize media. */
       const char *state="unwired";
-      const char *audio_state=configured_audio.codec==RR_REMOTE_AUDIO_OFF?
-                                     "off":"pending";
+      const char *audio_state=!audio_valid?"invalid":
+         configured_audio.codec==RR_REMOTE_AUDIO_OFF?"off":"pending";
       if(tx || rx) {
          state="disconnected";
          if(rrserver_links_route(trunk.remote_node)) {
@@ -355,9 +433,16 @@ char *rrserver_message_routes_status_batch(void) {
                now>=slot->last_ack_us &&
                now-slot->last_ack_us<RR_TRUNK_PROBE_EXPIRY_US) {
                state="connected";
-               if(configured_audio.codec!=RR_REMOTE_AUDIO_OFF &&
-                  slot->remote_audio_known)
-                  audio_state=slot->audio_compatible?"compatible":"mismatch";
+               if(audio_valid &&
+                  configured_audio.codec!=RR_REMOTE_AUDIO_OFF &&
+                  slot->remote_audio_known) {
+                  const guint8 local_mask=trunk_pcm_mask(snap->doc,node->id);
+                  const gboolean reciprocal=
+                     ((local_mask&1u) && (slot->remote_pcm_mask&2u)) ||
+                     ((local_mask&2u) && (slot->remote_pcm_mask&1u));
+                  audio_state=!slot->audio_compatible?"mismatch":
+                     reciprocal?"compatible":"unwired";
+               }
             }
             g_mutex_unlock(&probe_lock);
          }
@@ -614,7 +699,7 @@ bool rrserver_message_routes_rpc_request_ex(const char *id,
                /* Enqueue is not delivery. Report a correlated local failure
                 * only after removing the pending request so reentrant script
                 * handlers may safely submit another operation. */
-               rrserver_rpc_pending_remove(request->correlation);
+               rrserver_rpc_pending_mark_send_failed(request->correlation);
                dict *failure=dict_new();
                if(failure) {
                   dict_add(failure,"client",id);
