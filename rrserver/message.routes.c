@@ -416,12 +416,12 @@ char *rrserver_message_routes_status_batch(void) {
       const bool rx=(trunk.paired || output) &&
          trunk_lane_configured(snap->doc,node->id,true);
       rr_remote_audio_profile_t configured_audio={0};
-      if(trunk.paired &&
-         !rr_remote_audio_profile_from_trunk(node,&configured_audio))
-         continue;
+      const bool audio_valid=!trunk.paired ||
+         rr_remote_audio_profile_from_trunk(node,&configured_audio);
+      /* Keep invalid stored profiles visible; they cannot authorize media. */
       const char *state="unwired";
-      const char *audio_state=configured_audio.codec==RR_REMOTE_AUDIO_OFF?
-                                     "off":"pending";
+      const char *audio_state=!audio_valid?"invalid":
+         configured_audio.codec==RR_REMOTE_AUDIO_OFF?"off":"pending";
       if(tx || rx) {
          state="disconnected";
          if(rrserver_links_route(trunk.remote_node)) {
@@ -433,7 +433,8 @@ char *rrserver_message_routes_status_batch(void) {
                now>=slot->last_ack_us &&
                now-slot->last_ack_us<RR_TRUNK_PROBE_EXPIRY_US) {
                state="connected";
-               if(configured_audio.codec!=RR_REMOTE_AUDIO_OFF &&
+               if(audio_valid &&
+                  configured_audio.codec!=RR_REMOTE_AUDIO_OFF &&
                   slot->remote_audio_known) {
                   const guint8 local_mask=trunk_pcm_mask(snap->doc,node->id);
                   const gboolean reciprocal=
