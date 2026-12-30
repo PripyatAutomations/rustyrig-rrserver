@@ -698,7 +698,7 @@ bool rrserver_message_routes_rpc_request_ex(const char *id,
                /* Enqueue is not delivery. Report a correlated local failure
                 * only after removing the pending request so reentrant script
                 * handlers may safely submit another operation. */
-               rrserver_rpc_pending_remove(request->correlation);
+               rrserver_rpc_pending_mark_send_failed(request->correlation);
                dict *failure=dict_new();
                if(failure) {
                   dict_add(failure,"client",id);
