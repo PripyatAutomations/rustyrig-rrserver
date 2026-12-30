@@ -2,6 +2,7 @@
 #ifndef RRSERVER_MESSAGE_ROUTES_H
 #define RRSERVER_MESSAGE_ROUTES_H
 #include <stdbool.h>
+#include <librustyrig/message.route.h>
 /* Called only on rrserver control/event-loop context. Both paths reconstruct
  * exact authorized pins from the current revisioned routing document.
  * Neither runs from an audio callback. */
@@ -19,6 +20,17 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
                                           const char *topic,const char *body);
 /* Caller frees returned summary; "id=state;" where state is
  * unwired/connecting/connected/disconnected. */
+/* Candidate PCM media admission, not a start or TX/PTT grant.
+ * Valid only while the routing revision, live peer, configured PCM cable
+ * and fresh authenticated codec probe are unchanged. Media workers MUST
+ * revalidate after reconnect / before activating either direction.
+ * incoming=true is a remote PCM OUT -> local graph sink; false is a
+ * local graph source -> remote PCM IN. Returns the validated profile,
+ * authenticated peer UUID and circuit endpoint for a future media worker.
+ * No media traffic is transported by this control-plane API. */
+bool rrserver_message_routes_pcm_admit(const char *block_id,bool incoming,
+                                      rr_remote_audio_profile_t *profile,
+                                      char peer[37],char endpoint[65]);
 char *rrserver_message_routes_status_batch(void);
 bool rrserver_message_routes_emit(const char *source_id,const char *body);
 bool rrserver_message_routes_emit_ex(const char *source_id,const char *body,
