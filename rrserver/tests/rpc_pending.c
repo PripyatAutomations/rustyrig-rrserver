@@ -40,6 +40,21 @@ int main(void) {
    assert(rrserver_rpc_pending_expire(2000,expired,NULL)==1);
    assert(timed_out==1 && !rrserver_rpc_pending_count());
    assert(!rrserver_rpc_pending_remove(id));
+   /* A graph enqueue failure is distinct from cancellation and timeout. */
+   rrserver_rpc_stats_t before={0},after={0};
+   rrserver_rpc_stats_snapshot(&before);
+   assert(rrserver_rpc_pending_add_for_client(id,peer,"rpc.client.one",3000));
+   assert(rrserver_rpc_pending_mark_send_failed(id));
+   assert(!rrserver_rpc_pending_mark_send_failed(id));
+   assert(rrserver_rpc_pending_count()==0);
+   rrserver_rpc_stats_snapshot(&after);
+   assert(after.outbound_send_failed==before.outbound_send_failed+1);
+   assert(after.outbound_expired==before.outbound_expired);
+   assert(after.pending==0);
+   assert(rrserver_rpc_pending_add(id,peer,3000));
+   assert(rrserver_rpc_pending_remove(id));
+   rrserver_rpc_stats_snapshot(&before);
+   assert(before.outbound_send_failed==after.outbound_send_failed);
    assert(rrserver_rpc_request_admit(peer,id,2000,1000));
    assert(!rrserver_rpc_request_admit(peer,id,2000,1000));
    assert(rrserver_rpc_request_admit(other,id,2000,1000));
