@@ -60,6 +60,27 @@ int main(int argc, char **argv) {
    g_assert_cmpuint(r.item_count, >=, 3);
    rr_flrig_xml_value_clear(&r);
 
+   /* Bandwidth writes operate on the selected VFO; verify both isolated
+    * VFO readbacks and flrig's nearest-supported-width behavior. */
+   control_int("rig.set_verify_bandwidth", 2450);
+   r = call("rig.get_bwA", NULL, 0);
+   g_assert_cmpint(r.type, ==, RR_FLRIG_XML_ARRAY);
+   g_assert_cmpint(r.items[0].integer, ==, 2400);
+   rr_flrig_xml_value_clear(&r);
+   rr_flrig_xml_value_t select_b = {.type = RR_FLRIG_XML_STRING, .text = "B"};
+   r = call("rig.set_AB", &select_b, 1);
+   rr_flrig_xml_value_clear(&r);
+   control_int("rig.set_verify_bandwidth", 490);
+   r = call("rig.get_bwB", NULL, 0);
+   g_assert_cmpint(r.items[0].integer, ==, 500);
+   rr_flrig_xml_value_clear(&r);
+   r = call("rig.get_bwA", NULL, 0);
+   g_assert_cmpint(r.items[0].integer, ==, 2400);
+   rr_flrig_xml_value_clear(&r);
+   rr_flrig_xml_value_t select_a = {.type = RR_FLRIG_XML_STRING, .text = "A"};
+   r = call("rig.set_AB", &select_a, 1);
+   rr_flrig_xml_value_clear(&r);
+
    control_int("rig.set_verify_ptt", 1);
    r = call("rig.get_ptt", NULL, 0);
    g_assert_cmpint(r.integer, ==, 1);

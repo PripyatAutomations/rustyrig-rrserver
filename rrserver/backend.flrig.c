@@ -684,6 +684,80 @@ static float power_max(rr_backend_t *b, rr_server_vfo_t *v) {
    flrig_t *s = fl(b);
    return s ? s->power_max : 0.f;
 }
+/* flrig bandwidth values may be returned as an array (L/U pair on
+ * some rigs), rather than a scalar. Only the first numeric element is
+ * interpreted as the nominal passband width in Hz. */
+static int flrig_bw_value(const rr_flrig_xml_value_t *v) {
+   if (!v) return 0;
+   if (v->type == RR_FLRIG_XML_ARRAY)
+      return v->item_count ? flrig_bw_value(&v->items[0]) : 0;
+   if (v->type == RR_FLRIG_XML_INT)
+      return v->integer > 0 && v->integer <= UINT16_MAX ? (int)v->integer : 0;
+   if (v->type == RR_FLRIG_XML_STRING && v->text) {
+      char *end = NULL;
+      errno = 0;
+      long n = strtol(v->text, &end, 10);
+      return !errno && end != v->text && end && !*end &&
+             n > 0 && n <= UINT16_MAX ? (int)n : 0;
+   }
+   return 0;
+}
+static uint16_t flrig_width_read(rr_backend_t *b, rr_vfo_t index) {
+   char method[32];
+   g_snprintf(method, sizeof(method), "rig.get_bw%s", suffix(index));
+   rr_flrig_xml_value_t response = {0};
+   if (!rpc_optional(b, method, &response)) return 0;
+   int width = flrig_bw_value(&response);
+   rr_flrig_xml_value_clear(&response);
+   return (uint16_t)width;
+}
+static uint16_t width_get(rr_backend_t *b, rr_server_vfo_t *v) {
+   flrig_t *s = fl(b);
+   rr_vfo_t n;
+   if (!s || !idx(v, &n) || !s->supported[n]) return 0;
+   uint16_t width = flrig_width_read(b, n);
+   if (width) s->state[n].width = width;
+   return width;
+}
+static bool width_set(rr_backend_t *b, rr_server_vfo_t *v, const char *value) {
+   flrig_t *s = fl(b);
+   rr_vfo_t n;
+   if (!s || !idx(v, &n) || !s->supported[n] || !value) return true;
+   char *end = NULL;
+   errno = 0;
+   long requested = strtol(value, &end, 10);
+   if (errno || end == value || !end || *end ||
+       requested <= 0 || requested > UINT16_MAX) return true;
+   /* set_verify_bandwidth operates on the *current* VFO. Never write
+    * to A by accident when a client requested a change to B. */
+   char *active = NULL;
+   bool selected = call_text(b, "rig.get_AB", &active) &&
+                   active && active[0] == (n == VFO_A ? 'A' : 'B') &&
+                   active[1] == 0;
+   g_free(active);
+   if (!selected) {
+      rr_backend_log(b, LOG_WARN, "backend.flrig",
+                     "%s: bandwidth write refused: requested VFO is not confirmed active",
+                     rr_backend_instance_alias(b));
+      return true;
+   }
+   rr_flrig_xml_value_t arg = {.type = RR_FLRIG_XML_INT, .integer = requested};
+   if (!set_value(b, "rig.set_verify_bandwidth", arg)) return true;
+   uint16_t observed = flrig_width_read(b, n);
+   /* flrig may round to the closest available width. Accept only its
+    * advertised values and report a real readback, never a guessed width. */
+   bool advertised = false;
+   for (guint i = 0; observed && i < s->bandwidths->len; i++)
+      if (g_array_index(s->bandwidths, int, i) == observed) advertised = true;
+   if (!observed || (s->bandwidths->len && !advertised)) {
+      rr_backend_log(b, LOG_WARN, "backend.flrig",
+                     "%s: bandwidth write not confirmed by flrig",
+                     rr_backend_instance_alias(b));
+      return true;
+   }
+   s->state[n].width = observed;
+   return false;
+}
 static int widths_get(rr_backend_t *b, rr_server_vfo_t *v, int *out, int max) {
    flrig_t *s = fl(b);
    if (!s || !v || !out || max <= 0) return 0;
@@ -721,6 +795,7 @@ static const rr_backend_funcs_t api = {
    .mode_get = mode_get, .mode_set = mode_set, .mode_get_str = mode_str,
    .split_mode = split_mode, .vfo_swap = vfo_swap,
    .power_set = power_set, .power_get = power_get, .power_max = power_max,
+   .width_get = width_get, .width_set = width_set,
    .widths_get = widths_get, .rig_control_set = speaker_control,
    .model_name = model_name
 };

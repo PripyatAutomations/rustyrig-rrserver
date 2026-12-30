@@ -17,6 +17,8 @@ radio = {
     "split": 0,
     "power": 10,
     "volume": 50,
+    "bwA": 2400,
+    "bwB": 1800,
     "disable_b": 0,
     "ptt_stuck": 0,
     "fail_next": "",
@@ -49,9 +51,9 @@ register("main.get_version", lambda: "flrig-mock-2.0")
 register("rig.get_xcvr", lambda: "Mock Transceiver")
 register("rig.get_modes", lambda: modes)
 register("rig.get_bws", lambda: bandwidths)
-register("rig.get_bw", lambda: [2400])
-register("rig.get_bwA", lambda: [2400])
-register("rig.get_bwB", lambda: [1800])
+register("rig.get_bw", lambda: [radio["bw" + radio["active"]]])
+register("rig.get_bwA", lambda: [radio["bwA"]])
+register("rig.get_bwB", lambda: [radio["bwB"]])
 register("rig.get_vfoA", lambda: str(round(radio["vfoA"])))
 register("rig.get_vfoB", lambda: str(round(radio["vfoB"])))
 register("rig.get_modeA", lambda: radio["modeA"])
@@ -65,6 +67,14 @@ register("rig.get_smeter", lambda: "S9")
 register("rig.get_SWR", lambda: "1.2")
 register("rig.get_pwrmeter", lambda: "10")
 register("rig.get_volume", lambda: int(radio["volume"]))
+def set_bandwidth(hz):
+    hz = int(hz)
+    radio["bw" + radio["active"]] = min(bandwidths, key=lambda bw: abs(bw - hz))
+    return 0
+register("rig.set_verify_bandwidth", set_bandwidth)
+register("rig.set_bandwidth", set_bandwidth)
+register("rig.set_AB", lambda vfo: radio.__setitem__("active", vfo) or 0)
+
 
 def set_vfo(which, hz):
     radio["vfo" + which] = float(hz)
