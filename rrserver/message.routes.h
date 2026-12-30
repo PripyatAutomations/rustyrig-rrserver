@@ -18,8 +18,11 @@ void rrserver_message_routes_reset(void);
 void rrserver_message_routes_probe_poll(void);
 bool rrserver_message_routes_probe_ingest(const char *origin,
                                           const char *topic,const char *body);
-/* Caller frees returned summary; "id=state;" where state is
- * unwired/connecting/connected/disconnected. */
+/* Caller frees status summary: "id=message-state,audio-state;".
+ * Message state is unwired/connecting/connected/disconnected and only
+ * means authenticated control-plane probe health, never live PCM.
+ * Audio state is off/pending/compatible/unwired/mismatch/invalid.
+ * Compatible is reciprocal negotiation only, not media-ready. */
 /* Candidate PCM media admission, not a start or TX/PTT grant.
  * Valid only while the routing revision, live peer, configured PCM cable
  * and fresh authenticated codec probe are unchanged. Media workers MUST
