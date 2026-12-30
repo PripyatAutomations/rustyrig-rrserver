@@ -434,8 +434,14 @@ char *rrserver_message_routes_status_batch(void) {
                now-slot->last_ack_us<RR_TRUNK_PROBE_EXPIRY_US) {
                state="connected";
                if(configured_audio.codec!=RR_REMOTE_AUDIO_OFF &&
-                  slot->remote_audio_known)
-                  audio_state=slot->audio_compatible?"compatible":"mismatch";
+                  slot->remote_audio_known) {
+                  const guint8 local_mask=trunk_pcm_mask(snap->doc,node->id);
+                  const gboolean reciprocal=
+                     ((local_mask&1u) && (slot->remote_pcm_mask&2u)) ||
+                     ((local_mask&2u) && (slot->remote_pcm_mask&1u));
+                  audio_state=!slot->audio_compatible?"mismatch":
+                     reciprocal?"compatible":"unwired";
+               }
             }
             g_mutex_unlock(&probe_lock);
          }
