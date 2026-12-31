@@ -418,10 +418,15 @@ char *rrserver_message_routes_status_batch(void) {
       rr_remote_audio_profile_t configured_audio={0};
       const bool audio_valid=!trunk.paired ||
          rr_remote_audio_profile_from_trunk(node,&configured_audio);
-      /* Keep invalid stored profiles visible; they cannot authorize media. */
+      /* Profile selection is not evidence of an attached PCM lane.
+       * Report locally unwired media immediately, even before peer probes,
+       * rather than implying that PCM negotiation is underway. */
+      const guint8 local_pcm_mask=trunk.paired?
+         trunk_pcm_mask(snap->doc,node->id):0u;
       const char *state="unwired";
       const char *audio_state=!audio_valid?"invalid":
-         configured_audio.codec==RR_REMOTE_AUDIO_OFF?"off":"pending";
+         configured_audio.codec==RR_REMOTE_AUDIO_OFF?"off":
+         !local_pcm_mask?"unwired":"pending";
       if(tx || rx) {
          state="disconnected";
          if(rrserver_links_route(trunk.remote_node)) {
@@ -433,15 +438,16 @@ char *rrserver_message_routes_status_batch(void) {
                now>=slot->last_ack_us &&
                now-slot->last_ack_us<RR_TRUNK_PROBE_EXPIRY_US) {
                state="connected";
-               if(audio_valid &&
+               if(audio_valid && local_pcm_mask &&
                   configured_audio.codec!=RR_REMOTE_AUDIO_OFF &&
                   slot->remote_audio_known) {
-                  const guint8 local_mask=trunk_pcm_mask(snap->doc,node->id);
                   const gboolean reciprocal=
-                     ((local_mask&1u) && (slot->remote_pcm_mask&2u)) ||
-                     ((local_mask&2u) && (slot->remote_pcm_mask&1u));
-                  audio_state=!slot->audio_compatible?"mismatch":
-                     reciprocal?"compatible":"unwired";
+                     ((local_pcm_mask&1u) && (slot->remote_pcm_mask&2u)) ||
+                     ((local_pcm_mask&2u) && (slot->remote_pcm_mask&1u));
+                  /* An unmatched cable cannot be called compatible even
+                   * when the peers agree on their codec/rate. */
+                  audio_state=!reciprocal?"unwired":
+                     !slot->audio_compatible?"mismatch":"compatible";
                }
             }
             g_mutex_unlock(&probe_lock);
