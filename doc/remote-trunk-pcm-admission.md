@@ -165,3 +165,41 @@ UUIDs carried by a frame. The envelope must bind the sender to its
 authenticated mesh identity and the session created by the trunk control
 plane. The existing link tree is a routing topology, not by itself a media
 authorization grant.
+
+### C06 finding: LQ and HQ must be separate negotiated lanes
+
+The current `rr_remote_audio_profile_t` and saved `audio=CODEC,RATE,CHANNELS`
+field describe **one** selected profile per pair. That is insufficient for
+simultaneous LQ and HQ transports. Do not treat the current single-profile
+implementation as satisfying C06.
+
+The next schema revision should represent two optional profiles on the same
+pair, independently:
+
+- LQ: fixed 16 kHz mono; its own codec choice, session ID, sequence space,
+  timestamp clock, bounded queue, counters and worker lifecycle.
+- HQ: 44.1 or 48 kHz, mono or stereo; its own codec choice, session ID,
+  sequence space, timestamp clock, bounded queue, counters and worker lifecycle.
+
+Each lane may be OFF independently. A 48 kHz HQ lane must never determine the
+clock of an LQ lane, and an LQ lane must never downsample or gate HQ. Never
+infer 48 kHz from the generic word HQ. PCM remains S16LE at the exact selected
+lane clock; compressed codec workers stay behind fwdsp.
+
+The current two-bit PCM direction mask (peer IN / peer OUT) must become
+lane-qualified. Negotiate local and remote lane capability plus wired
+direction for each lane; require reciprocal directions independently for
+LQ and HQ. One lane may be compatible and active while the other is unwired
+or mismatched. The UI must report that per lane, not collapse both into one
+green/amber status.
+
+Use a versioned canonical offer containing both lane profiles and lane
+direction bits. Because this is still early-adopter development, prefer a
+clean versioned state/probe contract over ambiguous fallback parsing. Any
+migration of existing single-profile records must be deterministic: classify
+16 kHz presets as LQ and 44.1/48 kHz presets as HQ, leaving the other lane OFF;
+reject invalid or ambiguous records rather than guessing.
+
+This schema work precedes stream-session implementation. It is not a reason
+to start PCM callbacks or workers before the binary mesh media envelope,
+session binding and bounded queues are ready.
