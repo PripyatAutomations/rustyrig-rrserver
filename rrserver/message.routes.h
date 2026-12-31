@@ -34,6 +34,12 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
 bool rrserver_message_routes_pcm_admit(const char *block_id,bool incoming,
                                       rr_remote_audio_profile_t *profile,
                                       char peer[37],char endpoint[65]);
+/* Lane-specific admission for independent LQ/HQ sessions. The profile
+ * returned belongs only to the selected lane; the caller must bind a
+ * distinct session/queue/clock for each lane. */
+bool rrserver_message_routes_pcm_admit_lane(const char *block_id,
+   bool incoming,bool hq,rr_remote_audio_profile_t *profile,
+   char peer[37],char endpoint[65]);
 char *rrserver_message_routes_status_batch(void);
 bool rrserver_message_routes_emit(const char *source_id,const char *body);
 bool rrserver_message_routes_emit_ex(const char *source_id,const char *body,
