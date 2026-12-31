@@ -334,16 +334,14 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
    message_snapshot_release(snap);
    return true;
 }
-/* Admission is intentionally a short-lived observation, not a media
- * lease. A future worker must recheck after routing Apply, peer reconnect,
- * codec change or probe expiry. Never call this on an audio callback. */
-bool rrserver_message_routes_pcm_admit(const char *block_id,bool incoming,
-                                      rr_remote_audio_profile_t *profile,
-                                      char peer[37],char endpoint[65]) {
+/* /* Admission is intentionally a short-lived observation, not a media
+ * lease. Each lane must be revalidated independently before activation. */
+bool rrserver_message_routes_pcm_admit_lane(const char *block_id,
+      bool incoming,bool hq,rr_remote_audio_profile_t *profile,
+      char peer[37],char endpoint[65]) {
    if(!block_id || !*block_id || strlen(block_id)>=64u ||
       !cfg_get_bool("mesh.node-messages.enabled",false) ||
-      !cfg_get_bool("mesh.message-trunks.enabled",false))
-      return false;
+      !cfg_get_bool("mesh.message-trunks.enabled",false))return false;
    message_snapshot_t *snap=message_snapshot_acquire();
    if(!snap)return false;
    bool allowed=false;
@@ -354,29 +352,37 @@ bool rrserver_message_routes_pcm_admit(const char *block_id,bool incoming,
          strcmp(node->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN))
          continue;
       rr_message_trunk_t binding={0};
-      rr_remote_audio_profile_t saved={0};
+      rr_remote_audio_config_t saved={0};
       if(!rr_audio_route_message_trunk_config(node,&binding,NULL) ||
-         !rr_remote_audio_profile_from_trunk(node,&saved) ||
-         saved.codec==RR_REMOTE_AUDIO_OFF ||
-         !rr_audio_route_remote_pcm_block_ready(snap->doc,block_id,incoming) ||
-         !rrserver_links_route(binding.remote_node))
-         break;
-      /* A fresh matching probe alone is insufficient: the local graph
-       * must still be on the same revision, and the requested PCM lane
-       * must actually be wired in the specified direction. */
+         !rr_remote_audio_config_from_trunk(node,&saved) ||
+         !rr_audio_route_remote_pcm_lane_block_ready(
+             snap->doc,block_id,incoming,hq) ||
+         !rrserver_links_route(binding.remote_node))break;
+      const rr_remote_audio_profile_t *lane=hq?&saved.hq:&saved.lq;
+      if(lane->codec==RR_REMOTE_AUDIO_OFF)break;
       g_mutex_lock(&probe_lock);
       trunk_probe_t *slot=probe_get_locked(block_id,binding.remote_node,
-                                   binding.endpoint,snap->generation,false);
-      allowed=slot && slot->generation==snap->generation &&
+                                  binding.endpoint,snap->generation,false);
+      if(slot && slot->generation==snap->generation &&
          slot->last_ack_us>0 && now>=slot->last_ack_us &&
          now-slot->last_ack_us<RR_TRUNK_PROBE_EXPIRY_US &&
-         slot->remote_audio_known && slot->audio_compatible &&
-         /* Incoming local PCM needs peer OUT; outgoing needs peer IN. */
-         (slot->remote_pcm_mask & (incoming?2u:1u)) &&
-         rr_remote_audio_profiles_compatible(&slot->local_audio,&saved);
+         slot->remote_audio_known) {
+         const rr_remote_audio_profile_t *remote=hq?
+            &slot->remote_offer.config.hq:&slot->remote_offer.config.lq;
+         const guint8 local_dirs=hq?slot->local_offer.hq_directions:
+                                    slot->local_offer.lq_directions;
+         const guint8 remote_dirs=hq?slot->remote_offer.hq_directions:
+                                     slot->remote_offer.lq_directions;
+         const guint8 need_local=incoming?RR_REMOTE_AUDIO_DIR_RX:
+                                             RR_REMOTE_AUDIO_DIR_TX;
+         const guint8 need_remote=incoming?RR_REMOTE_AUDIO_DIR_TX:
+                                              RR_REMOTE_AUDIO_DIR_RX;
+         allowed=rr_remote_audio_profiles_compatible(lane,remote) &&
+            (local_dirs&need_local) && (remote_dirs&need_remote);
+      }
       g_mutex_unlock(&probe_lock);
       if(allowed && rrserver_audio_routing_generation()==snap->generation) {
-         if(profile)*profile=saved;
+         if(profile)*profile=*lane;
          if(peer)g_strlcpy(peer,binding.remote_node,37);
          if(endpoint)g_strlcpy(endpoint,binding.endpoint,65);
       } else allowed=false;
@@ -384,6 +390,23 @@ bool rrserver_message_routes_pcm_admit(const char *block_id,bool incoming,
    }
    message_snapshot_release(snap);
    return allowed;
+}
+bool rrserver_message_routes_pcm_admit(const char *block_id,bool incoming,
+      rr_remote_audio_profile_t *profile,char peer[37],char endpoint[65]) {
+   rr_remote_audio_profile_t lq={0},hq={0};
+   const bool lq_ok=rrserver_message_routes_pcm_admit_lane(
+      block_id,incoming,false,&lq,peer,endpoint);
+   char hq_peer[37]={0},hq_endpoint[65]={0};
+   const bool hq_ok=rrserver_message_routes_pcm_admit_lane(
+      block_id,incoming,true,&hq,hq_peer,hq_endpoint);
+   /* The legacy unqualified API cannot select between two live clocks. */
+   if(lq_ok==hq_ok)return false;
+   if(profile)*profile=lq_ok?lq:hq;
+   if(!lq_ok) {
+      if(peer)g_strlcpy(peer,hq_peer,37);
+      if(endpoint)g_strlcpy(endpoint,hq_endpoint,65);
+   }
+   return true;
 }
 char *rrserver_message_routes_status_batch(void) {
    message_snapshot_t *snap=message_snapshot_acquire();
