@@ -2940,6 +2940,10 @@ void rr_relay_strip_catalog_identity(dict *d) {
       "identity.scheme", "identity.operation", "identity.signature",
       "identity.revision", "identity.timestamp", "identity.nonce",
       "identity.session",
+      /* Negotiated server-to-server profile is not an object.descriptor
+       * wire field. Keep it in the signed mesh catalog, never forward it
+       * to a strict client registry. */
+      "protocol.profile",
       "mesh.encryption.scheme","mesh.encryption.public-key",
       "catalog.expected", "catalog.key-required", "catalog.mask",
       "catalog.parent", "catalog.rig", "catalog.room", "catalog.service",
