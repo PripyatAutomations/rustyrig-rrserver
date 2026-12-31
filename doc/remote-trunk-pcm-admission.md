@@ -59,3 +59,74 @@ with missing peer lane, mismatch, replay, stale route generation, and PTT
 interlocks. The source guard
 `rrserver/tests/test_remote_trunk_pcm_admission.py` is static and
 does not establish runtime correctness.
+
+## December 30 transport audit (C01)
+
+The control plane and graph contract are present; a trunk media session is not.
+The following ownership boundaries were verified on `v1.2.1-pre`:
+
+- `librustyrig/include/librustyrig/message.route.h` defines the desired
+  profile, profile validation, codec-to-fwdsp ID mapping, PCM pin descriptors,
+  and exact per-block local cable readiness. The profile is saved intent,
+  not a live stream.
+- `librustyrig/src/message.audio.c` validates canonical codec/rate/channel
+  tuples. LQ PCM is 16 kHz mono; HQ PCM is 44.1 or 48 kHz mono/stereo.
+  G.722 and FLAC currently have 16 kHz mono presets. Opus has 16 kHz mono
+  and 48 kHz mono/stereo presets. PCM uses S16LE and no codec worker.
+- `rrserver/message.routes.c` performs the nonce-bound authenticated
+  reciprocal probe and exposes `rrserver_message_routes_pcm_admit()`. That
+  API is control-thread admission only; it is not a lease and cannot be
+  called from a PCM callback.
+- `rrserver/media.c` owns existing per-rig/SDR media channels, binframe
+  handling, fwdsp encoder/decoder instances and their PCM callbacks. Those
+  workers are currently keyed to media-channel UUIDs and existing rig/VFO
+  media flows; there is no Remote Trunk session binding to them.
+- `rrserver/relay.media.c` and `rrserver/relay.c` already relay subscribed
+  client media and room voice between linked servers. Their inter-server
+  application path fragments binframes into base64 fields in signed
+  dictionary messages, reassembles them, and forwards to websocket clients.
+  This is useful for existing room/client relay semantics, but it is not a
+  suitable real-time Remote Trunk PCM transport: it is not a dedicated
+  binary media lane, couples delivery to room/client subscriptions, and
+  does not bind frames to the Remote Trunk block/profile/routing generation.
+- `doc/media-frames.md` specifies the 28-byte binframe used on websocket
+  media. Its header/payload semantics are reusable, but the existing
+  websocket client stream ID is not a peer-to-peer trunk session identity.
+
+### Transport decision
+
+Do not send Remote Trunk PCM through MESSAGE, RPC request bodies, roomvoice,
+or the base64-fragmented client media relay. Keep MESSAGE for discovery,
+probe, lifecycle and diagnostics only. Add a dedicated authenticated
+server-to-server binary media lane, using the existing binary frame codec
+where appropriate, with a session envelope that binds at least:
+
+- local trunk block UUID and remote peer UUID/endpoint;
+- a fresh session ID/nonce and negotiated profile;
+- direction and independent LQ/HQ stream identity;
+- sequence number and monotonic timestamp;
+- the routing generation/admission epoch used to create the session.
+
+The session manager must run on a control/worker thread, revalidate
+`rrserver_message_routes_pcm_admit()` immediately before activation and
+on every relevant graph/peer/profile transition, and own worker/queue
+lifetimes. It must stop stale sessions on graph Apply, peer loss, profile
+change or authorization revocation. No socket I/O, allocation, codec launch,
+waiting, or mutex acquisition belongs in an audio callback.
+
+For compressed codecs, the manager launches/reuses the matching fwdsp
+encoder and decoder behind the existing fwdsp boundary. Raw PCM bypasses
+fwdsp codec workers. Each LQ/HQ clock remains independent; never infer 48 kHz
+from HQ, silently resample, or combine their backpressure/sequence state.
+Incoming audio may feed only the explicitly wired graph sink. Any route
+that can reach a transmitter remains subject to the existing independent
+PTT/TX authorization and interlocks; reconnect and module reload never
+restore or grant keying.
+
+### C01 result and next implementation boundary
+
+C01 is audited. The next implementation is a dedicated mesh binary media
+transport/session API and its bounded packet/queue contract, before wiring
+it into the graph PCM executor. Reusing the existing JSON/base64 relay for
+this would create a latency and lifecycle shortcut that is difficult to
+remove later. No runtime media behavior changed by this audit.
