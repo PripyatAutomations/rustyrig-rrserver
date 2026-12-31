@@ -416,15 +416,25 @@ char *rrserver_message_routes_status_batch(void) {
       const bool rx=(trunk.paired || output) &&
          trunk_lane_configured(snap->doc,node->id,true);
       rr_remote_audio_profile_t configured_audio={0};
-      const bool audio_valid=!trunk.paired ||
-         rr_remote_audio_profile_from_trunk(node,&configured_audio);
+      rr_remote_audio_config_t lanes={0};
+      const bool config_valid=!trunk.paired ||
+         rr_remote_audio_config_from_trunk(node,&lanes);
+      const bool dual_lane=config_valid && trunk.paired &&
+         lanes.lq.codec!=RR_REMOTE_AUDIO_OFF &&
+         lanes.hq.codec!=RR_REMOTE_AUDIO_OFF;
+      /* The current probe transports one audio profile. Valid simultaneous
+       * LQ/HQ configuration must not be described as corrupt; neither lane
+       * receives a media grant until a dual-lane handshake is implemented. */
+      const bool audio_valid=config_valid && (!trunk.paired ||
+         rr_remote_audio_profile_from_trunk(node,&configured_audio));
       /* Profile selection is not evidence of an attached PCM lane.
        * Report locally unwired media immediately, even before peer probes,
        * rather than implying that PCM negotiation is underway. */
       const guint8 local_pcm_mask=trunk.paired?
          trunk_pcm_mask(snap->doc,node->id):0u;
       const char *state="unwired";
-      const char *audio_state=!audio_valid?"invalid":
+      const char *audio_state=!config_valid?"invalid":
+         dual_lane?"dual-pending":
          configured_audio.codec==RR_REMOTE_AUDIO_OFF?"off":
          !local_pcm_mask?"unwired":"pending";
       if(tx || rx) {
