@@ -26,6 +26,11 @@ assert "trunk_pcm_mask(snap->doc,node->id)" in source
 assert 'audio_state=!reciprocal?"unwired":' in source
 assert '!local_pcm_mask?"unwired":"pending"' in source
 assert 'if(audio_valid && local_pcm_mask &&' in source
+assert 'rr_remote_audio_config_from_trunk(node,&lanes)' in source
+assert 'lanes.lq.codec!=RR_REMOTE_AUDIO_OFF' in source
+assert 'lanes.hq.codec!=RR_REMOTE_AUDIO_OFF' in source
+assert 'dual_lane?"dual-pending":' in source
+assert 'const bool audio_valid=config_valid &&' in source
 assert '((local_pcm_mask&1u) && (slot->remote_pcm_mask&2u))' in source
 assert '((local_pcm_mask&2u) && (slot->remote_pcm_mask&1u))' in source
 print("PASS: authenticated reciprocal PCM admission and non-media probe status guards")
