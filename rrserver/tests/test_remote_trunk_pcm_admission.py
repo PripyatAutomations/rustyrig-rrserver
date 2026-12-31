@@ -23,5 +23,9 @@ assert "rrserver_audio_routing_generation()==snap->generation" in source
 assert 'g_snprintf(out,96,"%s|%s|%u"' in source
 assert "last[1]>'3'" in source
 assert "trunk_pcm_mask(snap->doc,node->id)" in source
-assert 'reciprocal?"compatible":"unwired"' in source
+assert 'audio_state=!reciprocal?"unwired":' in source
+assert '!local_pcm_mask?"unwired":"pending"' in source
+assert 'if(audio_valid && local_pcm_mask &&' in source
+assert '((local_pcm_mask&1u) && (slot->remote_pcm_mask&2u))' in source
+assert '((local_pcm_mask&2u) && (slot->remote_pcm_mask&1u))' in source
 print("PASS: authenticated reciprocal PCM admission and non-media probe status guards")
