@@ -36,7 +36,7 @@ static int server_sql_trace(unsigned type, void *unused, void *statement, void *
    (void)extra;
    if (type == SQLITE_TRACE_STMT && statement && cfg_get_bool("debug.db.show-sql", false)) {
       char *sql = rr_sql_trace_statement(statement, cfg_get_bool("debug.db.show-sql-unredacted", false));
-      Log(LOG_INFO, "debug.db", "Server SQL: %s", sql);
+      Log(LOG_DEBUG, "db.debug", "Server SQL: %s", sql);
       g_free(sql);
    }
    return 0;
