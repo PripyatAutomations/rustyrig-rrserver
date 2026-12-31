@@ -21,8 +21,10 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
 /* Caller frees status summary: "id=message-state,audio-state;".
  * Message state is unwired/connecting/connected/disconnected and only
  * means authenticated control-plane probe health, never live PCM.
- * Audio state is off/pending/compatible/unwired/mismatch/invalid.
- * Compatible is reciprocal negotiation only, not media-ready. */
+ * Audio state is off/pending/dual-pending/compatible/partial/unwired/
+ * mismatch/invalid. Compatible requires reciprocal agreement on every
+ * locally wired direction; partial means some, but not all, agree.
+ * Neither status means that a media worker or stream is active. */
 /* Candidate PCM media admission, not a start or TX/PTT grant.
  * Valid only while the routing revision, live peer, configured PCM cable
  * and fresh authenticated codec probe are unchanged. Media workers MUST
@@ -31,6 +33,14 @@ bool rrserver_message_routes_probe_ingest(const char *origin,
  * local graph source -> remote PCM IN. Returns the validated profile,
  * authenticated peer UUID and circuit endpoint for a future media worker.
  * No media traffic is transported by this control-plane API. */
+/* Preferred admission for independent LQ (hq=false) and HQ (hq=true).
+ * Media workers recheck on every connect/reconnect before starting.
+ * This does not authorize PTT or start transport. */
+bool rrserver_message_routes_pcm_admit_lane(const char *block_id,
+     bool incoming,bool hq,rr_remote_audio_profile_t *profile,
+     char peer[37],char endpoint[65]);
+/* Unqualified compatibility API is disabled for dual-lane configurations
+ * because the caller has not identified which PCM clock it consumes. */
 bool rrserver_message_routes_pcm_admit(const char *block_id,bool incoming,
                                       rr_remote_audio_profile_t *profile,
                                       char peer[37],char endpoint[65]);
