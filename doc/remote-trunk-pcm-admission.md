@@ -130,3 +130,38 @@ transport/session API and its bounded packet/queue contract, before wiring
 it into the graph PCM executor. Reusing the existing JSON/base64 relay for
 this would create a latency and lifecycle shortcut that is difficult to
 remove later. No runtime media behavior changed by this audit.
+
+### Existing binary-link substrate (follow-up audit)
+
+A useful correction to the initial transport boundary: a generic binary
+transport primitive already exists in `librustyaxe/transport.h`:
+`RR_TRANSPORT_BINARY_MESSAGES`, `RR_TRANSPORT_EVENT_BINARY_MESSAGE`,
+and `rr_transport_send_binary_message()`. The native WSS driver dispatches
+WebSocket binary frames through that event. This means we should extend the
+existing authenticated mesh link rather than introduce another socket,
+transport driver, or fwdsp-specific network connection.
+
+The current rrserver mesh adapter does not use that capability:
+`rrserver/link.native.c:native_callback()` handles text
+`RR_TRANSPORT_EVENT_MESSAGE` after mesh authentication but has no binary
+message branch. The mesh sender in `rrserver/link.c` serializes dictionaries
+and calls `rr_transport_send_message()`; there is no binary send API or
+binary forwarding path. Thus the missing component is the mesh protocol
+adapter and its routing/session envelope, not WebSocket binary support.
+
+Next implementation should add a narrowly scoped binary mesh API and
+dispatch path, with:
+- explicit negotiated capability/version so older peers never receive
+  unexpected binary frames;
+- authenticated ingress peer binding, end-to-end origin/session identity,
+  destination routing and bounded hop count;
+- strict maximum frame size and bounded per-peer send queues/backpressure;
+- no JSON/base64 conversion and no call from PCM callbacks;
+- explicit drop behavior for unsupported peers, stale sessions, malformed
+  frames, queue saturation and route loss.
+
+Do not simply forward arbitrary binary payloads or trust source/destination
+UUIDs carried by a frame. The envelope must bind the sender to its
+authenticated mesh identity and the session created by the trunk control
+plane. The existing link tree is a routing topology, not by itself a media
+authorization grant.
