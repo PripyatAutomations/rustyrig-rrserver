@@ -1,36 +1,43 @@
 #!/usr/bin/env python3
-"""Static regression guard for fail-closed Remote Trunk PCM admission.
+"""Source guard for authenticated per-lane Remote Trunk v2 negotiation.
 
-Does not substitute for a native two-server transport/authorization test.
+Not a substitute for compiled tests or a live two-server PCM worker test.
 """
 from pathlib import Path
 
-root=Path(__file__).resolve().parents[1]
-source=(root/"message.routes.c").read_text()
-header=(root/"message.routes.h").read_text()
+root = Path(__file__).resolve().parents[1]
+source = (root / "message.routes.c").read_text()
+header = (root / "message.routes.h").read_text()
 
-assert "bool rrserver_message_routes_pcm_admit(" in source
+for contract in (
+    'cfg_get_bool("mesh.node-messages.enabled",false)',
+    'cfg_get_bool("mesh.message-trunks.enabled",false)',
+    "rrserver_links_route(binding.remote_node)",
+    "slot->generation==snap->generation",
+    "now-slot->last_ack_us<RR_TRUNK_PROBE_EXPIRY_US",
+    "rrserver_audio_routing_generation()==snap->generation",
+    "rr_remote_audio_offer_encode(offer,encoded,sizeof(encoded))",
+    "rr_remote_audio_offer_parse(sep+1,offer)",
+    "rr_remote_audio_config_from_trunk(addon,&offer->config)",
+    "rr_audio_route_remote_pcm_lane_block_ready(doc,addon->id,false,false)",
+    "rr_audio_route_remote_pcm_lane_block_ready(doc,addon->id,true,false)",
+    "rr_audio_route_remote_pcm_lane_block_ready(doc,addon->id,false,true)",
+    "rr_audio_route_remote_pcm_lane_block_ready(doc,addon->id,true,true)",
+    "slot->remote_offer=offered",
+    "slot->remote_audio_known &&",
+    "lane_agreed(&local,&slot->remote_offer,hq,incoming)",
+    "rr_remote_audio_offers_compatible(&local,&slot->local_offer)",
+    "rr_audio_route_remote_pcm_lane_block_ready(",
+    "const bool dual_lane=lq && hq",
+    'dual_lane?"dual-pending":"pending"',
+    'agreed==available?"compatible":"partial"',
+    "return unique && rrserver_message_routes_pcm_admit_lane(",
+):
+    assert contract in source, f"missing source contract: {contract}"
+
+assert "bool rrserver_message_routes_pcm_admit_lane(" in source
+assert "bool rrserver_message_routes_pcm_admit_lane(" in header
 assert "bool rrserver_message_routes_pcm_admit(" in header
-assert 'cfg_get_bool("mesh.node-messages.enabled",false)' in source
-assert 'cfg_get_bool("mesh.message-trunks.enabled",false)' in source
-assert "rr_audio_route_remote_pcm_block_ready(snap->doc,block_id,incoming)" in source
-assert "rrserver_links_route(binding.remote_node)" in source
-assert "slot->generation==snap->generation" in source
-assert "now-slot->last_ack_us<RR_TRUNK_PROBE_EXPIRY_US" in source
-assert "slot->remote_audio_known && slot->audio_compatible" in source
-assert "(slot->remote_pcm_mask & (incoming?2u:1u))" in source
-assert "rrserver_audio_routing_generation()==snap->generation" in source
-assert 'g_snprintf(out,96,"%s|%s|%u"' in source
-assert "last[1]>'3'" in source
-assert "trunk_pcm_mask(snap->doc,node->id)" in source
-assert 'audio_state=!reciprocal?"unwired":' in source
-assert '!local_pcm_mask?"unwired":"pending"' in source
-assert 'if(audio_valid && local_pcm_mask &&' in source
-assert 'rr_remote_audio_config_from_trunk(node,&lanes)' in source
-assert 'lanes.lq.codec!=RR_REMOTE_AUDIO_OFF' in source
-assert 'lanes.hq.codec!=RR_REMOTE_AUDIO_OFF' in source
-assert 'dual_lane?"dual-pending":' in source
-assert 'const bool audio_valid=config_valid &&' in source
-assert '((local_pcm_mask&1u) && (slot->remote_pcm_mask&2u))' in source
-assert '((local_pcm_mask&2u) && (slot->remote_pcm_mask&1u))' in source
-print("PASS: authenticated reciprocal PCM admission and non-media probe status guards")
+assert "remote_pcm_mask" not in source
+assert "slot->audio_compatible" not in source
+print("PASS: v2 LQ/HQ authenticated per-lane negotiation and fail-closed admission guards")
