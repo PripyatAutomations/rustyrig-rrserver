@@ -4,6 +4,9 @@ rustyrig-fw (1.2.1~pre1) testing; urgency=medium
     workers, binframe handling and inter-server media relay. Document the
     dedicated authenticated binary media-lane boundary; do not route PCM
     through MESSAGE, RPC bodies or base64-fragmented room/client relay.
+  * Confirm the generic transport already supports binary WebSocket messages;
+    identify the missing authenticated mesh binary dispatch/forwarding and
+    session-binding layer. Reuse the existing mesh link, not a new socket.
 
  -- Pripyat Automations <dangerousdevices@istabpeople.com>  Wed, 30 Dec 2026 09:00:00 -0500
 
