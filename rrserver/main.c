@@ -643,7 +643,7 @@ static bool mesh_join_resource_trust_prompt(void) {
    FILE *tty=fopen("/dev/tty","r+");
    if(!tty) {
       fprintf(stderr,"Mesh resource snapshots: trust enrolled issuer [Y/n]: "
-                     "no TTY, defaulting to Yes.\\n");
+                     "no TTY, defaulting to Yes.\n");
       return true;
    }
    char answer[32];
@@ -664,7 +664,7 @@ static bool mesh_join_resource_trust_prompt(void) {
          !g_ascii_strcasecmp(answer,"no")) {
          fclose(tty);return false;
       }
-      fprintf(tty,"Enter Y or N (default Y).\\n");
+      fprintf(tty,"Enter Y or N (default Y).\n");
    }
 }
 
