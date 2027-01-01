@@ -9,6 +9,9 @@
 
 void rr_backend_register_builtin_types(void) {
    rr_backend_internal_register();
+#ifdef RRSERVER_SBITX_LINKED
+   rr_backend_sbitx_register();
+#endif
    rr_backend_yaesu_register();
    rr_backend_flrig_register();
    rr_backend_tci_register();

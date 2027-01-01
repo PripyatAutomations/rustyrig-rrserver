@@ -138,8 +138,35 @@ static bool bootstrap_store(sqlite3 *db, const char *domain, const char *node, c
    return ok;
 }
 
+/* A successful pinned enrollment may authorize receiving this issuer's
+ * republished external snapshots. This trust is intentionally distinct
+ * from mesh identity and local resources.authoritative publication opt-in.
+ * Existing trusted mesh identities gain NO resource permission by migration. */
+static bool resource_source_trust_store(sqlite3 *db,const char *domain,
+                                        const char *node,bool allow) {
+   if(!db || !domain || !node || !g_uuid_string_is_valid(node))return false;
+   if(sqlite3_exec(db,
+      "CREATE TABLE IF NOT EXISTS mesh_resource_source_trust("
+      "domain TEXT NOT NULL,node_uuid TEXT NOT NULL,"
+      "accept_resources INTEGER NOT NULL CHECK(accept_resources IN (0,1)),"
+      "changed_at INTEGER NOT NULL DEFAULT (unixepoch()),"
+      "PRIMARY KEY(domain,node_uuid))",NULL,NULL,NULL)!=SQLITE_OK)return false;
+   sqlite3_stmt *stmt=NULL;
+   if(sqlite3_prepare_v2(db,
+      "INSERT INTO mesh_resource_source_trust(domain,node_uuid,accept_resources)"
+      " VALUES(?1,?2,?3) ON CONFLICT(domain,node_uuid) DO UPDATE SET"
+      " accept_resources=excluded.accept_resources,changed_at=unixepoch()",
+      -1,&stmt,NULL)!=SQLITE_OK)return false;
+   sqlite3_bind_text(stmt,1,domain,-1,SQLITE_TRANSIENT);
+   sqlite3_bind_text(stmt,2,node,-1,SQLITE_TRANSIENT);
+   sqlite3_bind_int(stmt,3,allow?1:0);
+   bool ok=sqlite3_step(stmt)==SQLITE_DONE;
+   sqlite3_finalize(stmt);
+   return ok;
+}
+
 /* A signed status response can complete interrupted enrollment safely. */
-static bool committed_status(const char *pin, const char *url, sqlite3 *db, char *fields[8], const char *catalog, const char *spki) {
+static bool committed_status(const char *pin, const char *url, sqlite3 *db, char *fields[8], const char *catalog, const char *spki, bool trust_resources) {
    const char *names[] = {"ticket", "domain", "node", "catalog", "spki"};
    const char *values[] = {fields[1], fields[2], fields[3], catalog, spki};
    char *body = form(names, values, 5);
@@ -172,6 +199,9 @@ static bool committed_status(const char *pin, const char *url, sqlite3 *db, char
       ok = port > 0 && port <= 65535 && (!end || (end != parts[3] && !*end)) &&
            rr_mesh_bootstrap_store_endpoint(db, fields[2], parts[1], fields[4], (unsigned)port);
    }
+   /* Persist only AFTER issuer SPKI and signature have been checked and the
+    * issuer's node identity/endpoint have been committed successfully. */
+   if(ok)ok=resource_source_trust_store(db,fields[2],parts[1],trust_resources);
    memset(pub, 0, sizeof(pub));
    memset(sig, 0, sizeof(sig));
    g_strfreev(parts);
@@ -253,7 +283,7 @@ static void explain_tls_identity_failure(const char *cert_path, const char *key_
 
 /* Token fields were split and validated by main.c. This is never called on plaintext or unpinned HTTPS; the RustyAxe
  * backend must confirm the issuer's SPKI before accepting an exchange. */
-bool rr_mesh_enroll_execute(char *fields[8]) {
+bool rr_mesh_enroll_execute(char *fields[8], bool trust_resources) {
    bool success = false;
    sqlite3 *db = NULL;
       rr_crypto_key_t *invite = NULL;
@@ -367,7 +397,7 @@ bool rr_mesh_enroll_execute(char *fields[8]) {
    status_url = g_strdup_printf("https://%s/mesh/enroll/status", base + 6);
    g_free(base);
 
-   if (committed_status(pin, status_url, db, fields, rr_identity_public_base64(), spki)) {
+   if (committed_status(pin, status_url, db, fields, rr_identity_public_base64(), spki, trust_resources)) {
       fprintf(stderr, "Mesh enrollment: previous redemption confirmed; issuer trust restored.\n");
       success = true;
       goto done;
@@ -426,7 +456,7 @@ bool rr_mesh_enroll_execute(char *fields[8]) {
       (void)post(pin, redeem_url, reply_body, &response, false);
    }
 
-   if (!committed_status(pin, status_url, db, fields, rr_identity_public_base64(), spki)) {
+   if (!committed_status(pin, status_url, db, fields, rr_identity_public_base64(), spki, trust_resources)) {
       fprintf(stderr, "Mesh enrollment: redemption not confirmed; retry using the same invitation.\n");
       goto done;
    }
@@ -474,8 +504,9 @@ done:
 }
 
 #else
-bool rr_mesh_enroll_execute(char *fields[8]) {
+bool rr_mesh_enroll_execute(char *fields[8], bool trust_resources) {
    (void)fields;
+   (void)trust_resources;
 
    return false;
 }

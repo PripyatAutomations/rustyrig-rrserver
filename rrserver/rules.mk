@@ -49,6 +49,11 @@ rrserver_objs += au.recording.o		# support for recording session audio
 rrserver_objs += audit.o		# Store LOG_AUDIT Log() messages in the audit_log db table
 rrserver_objs += backend.o		# Interface to various backends
 rrserver_objs += backend.instance.o	# Allocated backend instance lifecycle
+USE_SBITX ?= false
+ifeq ($(USE_SBITX),true)
+CFLAGS_RRSERVER += -DRRSERVER_SBITX_LINKED=1
+rrserver_objs += backend.sbitx.o sbitx.calibration.o
+endif
 rrserver_objs += backend.internal.o	# Internal backend for server-owned physical radios
 rrserver_objs += backend.register.o	# Build-selected backend type registration
 rrserver_objs += backend.worker.o       # Per-instance hardware workers and main-thread completions
@@ -139,6 +144,12 @@ rrserver_objs += protection.o		# Protection features
 rrserver_objs += platform.backlight.o
 rrserver_objs += platform.controls.o
 rrserver_objs += ptt.o			# Push To Talk controls (GPIO, CAT, etc)
+rrserver_objs += ionosonde.cache.o # Authenticated shared GIRO station snapshot cache
+rrserver_objs += space.weather.cache.o # Shared NOAA space-weather observations
+rrserver_objs += api.keys.o # Per-server private provider credentials
+rrserver_objs += resource.catalog.o # Generic external-resource snapshot subscriptions and expiry-aware registry
+rrserver_objs += resource.election.o # Pure authoritative resource fetch ranking/jitter policy
+rrserver_objs += resource.source-trust.o # Enrollment-scoped authorization to accept external snapshots
 rrserver_objs += receiver.directory.o
 rrserver_objs += receiver.openwebrx.o
 rrserver_objs += receiver.spyserver.o
@@ -358,3 +369,36 @@ ifneq ($(strip $(if $(MAKECMDGOALS),$(filter-out clean distclean debclean uninst
 -include $(RRSERVER_DEPFILES)
 endif
 extra_clean += $(RRSERVER_DEPFILES)
+
+# Native sBitx codec worker bring-up; ALSA SDK stays out of rrserver core.
+ifeq ($(USE_SBITX),true)
+ifneq ($(filter clean distclean uninstall debclean,$(MAKECMDGOALS)),)
+else
+ifeq ($(shell pkg-config --exists alsa && echo yes),)
+$(error USE_SBITX=true requires the ALSA development SDK)
+endif
+endif
+bins += bin/rrsbitx
+bin/rrsbitx: rrserver/rrsbitx.c rrserver/sbitx.rx-dsp.c rrserver/sbitx.rx-dsp.h
+	@mkdir -p bin
+	@$(CC) $(CFLAGS) $(shell pkg-config --cflags alsa) -o $@ $(filter %.c,$^) $(shell pkg-config --libs alsa) -lm $(LDFLAGS)
+endif
+extra_clean += bin/rrsbitx
+
+# Standalone deterministic capability election tests; opt-in only.
+.PHONY: test-rrserver-resource-election
+test-rrserver-resource-election:
+	@mkdir -p "${BUILD_DIR}/rrserver"
+	@${CC} ${CFLAGS} $(shell pkg-config --cflags glib-2.0) -Iinc \\
+	   rrserver/resource.election.c rrserver/tests/resource.election.c \\
+	   $(shell pkg-config --libs glib-2.0) -o "${BUILD_DIR}/rrserver/test-resource-election"
+	@"${BUILD_DIR}/rrserver/test-resource-election"
+
+# Explicit opt-in regression: legacy enrolled trust / preference override.
+.PHONY: test-rrserver-resource-source-trust
+test-rrserver-resource-source-trust:
+	@mkdir -p "${BUILD_DIR}/rrserver"
+	@${CC} ${CFLAGS} $(shell pkg-config --cflags sqlite3) -Iinc \\
+	   rrserver/resource.source-trust.c rrserver/tests/resource.source-trust.c \\
+	   $(shell pkg-config --libs sqlite3) -o "${BUILD_DIR}/rrserver/test-resource-source-trust"
+	@"${BUILD_DIR}/rrserver/test-resource-source-trust"

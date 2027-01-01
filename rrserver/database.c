@@ -36,7 +36,7 @@ static int server_sql_trace(unsigned type, void *unused, void *statement, void *
    (void)extra;
    if (type == SQLITE_TRACE_STMT && statement && cfg_get_bool("debug.db.show-sql", false)) {
       char *sql = rr_sql_trace_statement(statement, cfg_get_bool("debug.db.show-sql-unredacted", false));
-      Log(LOG_INFO, "debug.db", "Server SQL: %s", sql);
+      Log(LOG_DEBUG, "db.debug", "Server SQL: %s", sql);
       g_free(sql);
    }
    return 0;
@@ -925,7 +925,11 @@ sqlite3 *db_open(const char *path) {
                                 "verifier_phc TEXT NOT NULL, expires_at INTEGER NOT NULL,"
                                 "attempts INTEGER NOT NULL DEFAULT 0,"
                                 "created_at INTEGER NOT NULL DEFAULT (unixepoch()),"
-                                "consumed_at INTEGER);";
+                                "consumed_at INTEGER);"
+                                "CREATE TABLE IF NOT EXISTS server_api_keys("
+                                "provider TEXT PRIMARY KEY NOT NULL,"
+                                "secret TEXT NOT NULL,"
+                                "updated_at INTEGER NOT NULL DEFAULT (unixepoch()));";
       char *auth_error = NULL;
 
       if (sqlite3_exec(db, auth_schema, NULL, NULL, &auth_error) != SQLITE_OK) {

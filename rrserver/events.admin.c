@@ -65,6 +65,7 @@
 #include <rrserver/relay.h>
 #include <rrserver/link.h>
 #include <rrserver/identity.h>
+#include <rrserver/api.keys.h>
 #include <rrserver/revocation.h>
 #include <librrprotocol/crypto.h>
 #include <rrserver/relay.internal.h>
@@ -4400,6 +4401,52 @@ static void admin_setup_reply(rrconn_t *client, const char *action, const char *
       dict_free(row);
    }
 }
+/* Credentials are set over the authenticated encrypted admin channel.
+ * Listing only exposes names and presence, never stored secrets. */
+static void admin_api_keys(rrconn_t *client,dict *request,const char *action) {
+   if(!admin_setup_catalog_allowed(client)) {
+      ws_send_error(client,"Admin or owner privilege required for API keys");
+      return;
+   }
+   if(!strcmp(action,"server-api-keys-list")) {
+      rrserver_admin_send(client,"server-api-keys","begin",NULL);
+      gchar **names=rrserver_api_key_list();
+      for(unsigned i=0;names && names[i] && i<256;i++) {
+         dict *row=dict_new();
+         if(!row)break;
+         dict_add(row,"id",names[i]);
+         dict_add_bool(row,"present",TRUE);
+         rrserver_admin_send(client,"server-api-keys","key",row);
+         dict_free(row);
+      }
+      g_strfreev(names);
+      rrserver_admin_send(client,"server-api-keys","end",NULL);
+      return;
+   }
+   dict *fields=json2dict(dict_get(request,"talk.data","{}"));
+   const char *id=fields?dict_get(fields,"id",""):"";
+   GError *error=NULL;
+   gboolean ok=FALSE;
+   if(fields && rrserver_api_key_valid_id(id)) {
+      if(!strcmp(action,"server-api-key-set"))
+         ok=rrserver_api_key_set(id,dict_get(fields,"value",""),&error);
+      else if(!strcmp(action,"server-api-key-remove"))
+         ok=rrserver_api_key_remove(id,&error);
+   }
+   if(ok)Log(LOG_AUDIT,"config.api-keys","%s changed server API credential %s",
+             client->chatname,id); /* never log the value */
+   dict *reply=dict_new();
+   if(reply) {
+      dict_add(reply,"id",id);
+      dict_add_bool(reply,"ok",ok);
+      dict_add(reply,"message",ok?"Credential updated on server.":
+          (error?error->message:"Credential change rejected."));
+      rrserver_admin_send(client,"server-api-keys","result",reply);
+      dict_free(reply);
+   }
+   g_clear_error(&error);
+   dict_free(fields);
+}
 static void admin_setup_setting_put(rrconn_t *client, dict *request) {
    dict *fields = json2dict(dict_get(request, "talk.data", "{}"));
    const char *key = fields ? dict_get(fields, "key", "") : "";
@@ -5184,6 +5231,13 @@ static void rrserver_handle_admin_cmd(const char *event, const char *data, rrcon
    }
    if (!strcmp(action, "server-config-user-put") || !strcmp(action, "server-config-user-add")) {
       admin_setup_user_put(client, request, !strcmp(action, "server-config-user-add"));
+      dict_free(request);
+      return;
+   }
+   if (!strcmp(action,"server-api-keys-list") ||
+       !strcmp(action,"server-api-key-set") ||
+       !strcmp(action,"server-api-key-remove")) {
+      admin_api_keys(client,request,action);
       dict_free(request);
       return;
    }

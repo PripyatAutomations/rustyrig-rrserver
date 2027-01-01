@@ -12,6 +12,10 @@
 #include <librrprotocol/http.h>
 #include <rrserver/http.bans.h>
 #include <rrserver/receiver.directory.h>
+#include <rrserver/api.keys.h>
+#include <rrserver/ionosonde.cache.h>
+#include <rrserver/resource.catalog.h>
+#include <rrserver/space.weather.cache.h>
 #include <rrserver/receiver.openwebrx.h>
 #include <rrserver/receiver.spyserver.h>
 #include <rrserver/receiver.public.h>
@@ -634,6 +638,39 @@ static bool mesh_join_print_identity(void) {
 #endif
 }
 
+/* Enrollment of a mesh identity and trust of republished third-party data
+ * are independent decisions. Defaults to yes for NEW enrollment only.
+ * A file-based unattended enrollment has no interactive TTY and uses the
+ * documented yes default; it never inherits trust from an unpinned peer. */
+static bool mesh_join_resource_trust_prompt(void) {
+   FILE *tty=fopen("/dev/tty","r+");
+   if(!tty) {
+      fprintf(stderr,"Mesh resource snapshots: trust enrolled issuer [Y/n]: "
+                     "no TTY, defaulting to Yes.\n");
+      return true;
+   }
+   char answer[32];
+   for(;;) {
+      fprintf(tty,"Trust this enrolled server's republished external resources "
+                  "(map layers, propagation data, catalogs)? [Y/n]: ");
+      fflush(tty);
+      if(!fgets(answer,sizeof(answer),tty)) {
+         fclose(tty);
+         return true;
+      }
+      g_strstrip(answer);
+      if(!*answer || !g_ascii_strcasecmp(answer,"y") ||
+         !g_ascii_strcasecmp(answer,"yes")) {
+         fclose(tty);return true;
+      }
+      if(!g_ascii_strcasecmp(answer,"n") ||
+         !g_ascii_strcasecmp(answer,"no")) {
+         fclose(tty);return false;
+      }
+      fprintf(tty,"Enter Y or N (default Y).\n");
+   }
+}
+
 /* The invitation is secret; never accept it in argv or print it. */
 static int mesh_join_prepare(const char *path) {
    FILE *in = NULL;
@@ -777,7 +814,13 @@ static int mesh_join_prepare(const char *path) {
          next += strlen(next) + 1;
       }
 
-      rc = rr_mesh_enroll_run(parts) ? EXIT_SUCCESS : EXIT_FAILURE;
+      /* Restore normal terminal input before prompting for trust. */
+      if(terminal_restored_needed) {
+         tcsetattr(STDIN_FILENO,TCSAFLUSH,&saved);
+         terminal_restored_needed=false;
+      }
+      bool trust_resources=mesh_join_resource_trust_prompt();
+      rc = rr_mesh_enroll_run(parts,trust_resources) ? EXIT_SUCCESS : EXIT_FAILURE;
    }
    memset(token, 0, decoded_len + 1);
    g_free(token);
@@ -1258,6 +1301,9 @@ int main(int argc, char **argv) {
 
    /* Load optional receiver directory cache only after configuration, database, hardware, rigs and media have initialized successfully. Keep it ready before
     * opening the TLS listener for client requests. */
+   (void)rr_resource_catalog_init();
+   (void)rrserver_space_weather_cache_init();
+   (void)rrserver_ionosonde_cache_init();
    if (!rrserver_receiver_directory_init()) {
       Log(LOG_WARN, "receiver.directory", "Server receiver directory unavailable; local SDR control continues");
    }
@@ -1451,6 +1497,8 @@ int main(int argc, char **argv) {
    rrserver_receiver_public_cancel();
    rrserver_receiver_spyserver_cancel();
    rrserver_receiver_openwebrx_cancel();
+   rrserver_ionosonde_cache_cancel();
+   rrserver_space_weather_cache_cancel();
    rrserver_receiver_directory_cancel();
    event_emit("shutdown", NULL, NULL);
 
@@ -1542,6 +1590,9 @@ int main(int argc, char **argv) {
    rrserver_receiver_public_shutdown();
    rrserver_receiver_spyserver_shutdown();
    rrserver_receiver_openwebrx_shutdown();
+   rrserver_ionosonde_cache_shutdown();
+   rrserver_space_weather_cache_shutdown();
+   rr_resource_catalog_shutdown();
    rrserver_receiver_directory_shutdown();
    rrserver_links_fini();
    rrserver_relay_fini();
