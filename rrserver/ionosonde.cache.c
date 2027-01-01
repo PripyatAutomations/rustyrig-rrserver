@@ -6,6 +6,8 @@
 #include <rrserver/ionosonde.cache.h>
 #include <rrserver/receiver.http.h>
 #include <rrserver/relay.h>
+#include <rrserver/link.h>
+#include <rrserver/resource.catalog.h>
 #include <rrserver/resource.source-trust.h>
 #include <rrserver/database.h>
 #include <rrserver/srv.send.h>
@@ -172,7 +174,8 @@ static void mesh_receive_chunk(const char *origin,const char *payload) {
        mesh_pull.bytes->data,mesh_pull.bytes->len);
    bool hash_ok=hash && !strcmp(hash,mesh_pull.checksum);
    g_free(hash);
-   if(hash_ok && mesh_pull.fetched>fetched_at &&
+   if(hash_ok && mesh_pull.fetched+IONO_TTL>time(NULL) &&
+      mesh_pull.fetched>fetched_at &&
       mesh_pull.fetched<=time(NULL)+300 &&
       validate((const char *)mesh_pull.bytes->data,
                mesh_pull.bytes->len)) {
@@ -183,8 +186,10 @@ static void mesh_receive_chunk(const char *origin,const char *payload) {
       g_strlcpy(digest,mesh_pull.checksum,sizeof(digest));
       fetched_at=mesh_pull.fetched;
       generation++;
-      next_attempt=time(NULL)+IONO_TTL;
+      next_attempt=mesh_pull.fetched+IONO_TTL;
       persist();
+      (void)rr_resource_catalog_offer("ionosphere.kc2g.stations",
+          origin,body,strlen(body),fetched_at,next_attempt);
       Log(LOG_INFO,"space.ionosonde",
           "Adopted validated mesh station snapshot from %s (%u bytes)",
           origin,mesh_pull.bytes->len);
@@ -237,6 +242,9 @@ static void finish_fetch(void) {
       fetched_at=now;generation++;
       next_attempt=now+IONO_TTL;
       persist();
+      (void)rr_resource_catalog_offer("ionosphere.kc2g.stations",
+          rrserver_links_node(),body,strlen(body),fetched_at,
+          fetched_at+IONO_TTL);
       Log(LOG_INFO,"space.ionosonde",
           "Cached GIRO observations: generation=%llu bytes=%zu next=%lld",
           (unsigned long long)generation,strlen(body),(long long)next_attempt);

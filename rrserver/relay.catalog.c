@@ -37,6 +37,7 @@
 #include "audio.routing.h"
 #include <rrserver/supervision.h>
 #include <rrserver/relay.internal.h>
+#include <rrserver/resource.catalog.h>
 extern struct GlobalState rig;
 bool rr_relay_catalog_dirty;
 size_t rr_relay_catalog_count;
@@ -1353,6 +1354,23 @@ static void collect_service(dict *row, void *context) {
  * values, filesystem paths and credentials are NEVER mesh-published.
  * An authenticated owner/admin must request the actual snapshot from the
  * destination's existing server-config-catalog admin handler. */
+static void collect_resource_descriptor(const char *id,const char *origin,
+ const char *sha256,uint64_t bytes,int64_t fetched,int64_t expires,void *unused) {
+   (void)unused;
+   dict *row=rr_inventory_row("",0,"external-resource",id,NULL);
+   if(!row)return;
+   char info[320];
+   g_snprintf(info,sizeof(info),"SHA-256 %.64s | origin %.36s | %llu bytes | fetched %lld | expires %lld",
+       sha256,origin,(unsigned long long)bytes,(long long)fetched,(long long)expires);
+   dict_add(row,"inventory.service",id);
+   dict_add(row,"inventory.description",info);
+   dict_add(row,"inventory.state","cached");
+   dict_add(row,"inventory.access","subscribe");
+   collect_service(row,(void *)rrserver_links_node());
+}
+static void collect_shared_resources(void) {
+   rr_resource_catalog_visit(collect_resource_descriptor,NULL);
+}
 static void collect_configuration_service(void) {
    dict *row=rr_inventory_row("",0,"server-config",
                               "Server Configuration",NULL);
@@ -1864,6 +1882,7 @@ void rr_relay_collect_local(void) {
    }
    rrserver_hardware_audio_foreach(collect_pulse_hardware, (void *)rrserver_links_node());
    collect_configuration_service();
+   collect_shared_resources();
    collect_process_metrics();
    collect_event_performance();
    collect_catalog_performance();
