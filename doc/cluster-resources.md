@@ -18,3 +18,10 @@ and NOAA HF products, but their ingestion and subscriber clients remain
 separate work. Automatic cluster-wide fetch election, all-source mesh
 replication, codec negotiation and app client consumption are not yet live.
 No builds/CI executed.
+
+The signed service descriptors now include machine-readable `resource.id`,
+`resource.origin`, `resource.digest`, `resource.fetched`,
+`resource.expires` and `resource.bytes` fields. New/changed resources
+invalidate the local catalog immediately; expired ones are pruned during
+server polling and withdrawn on the next catalog update. These extra fields
+require the matching `librrprotocol/v1.2.1-pre` schema revision.

@@ -3,6 +3,7 @@
  * External fetch workers MUST publish only from their completion handlers.
  * Mesh advertising is metadata-only and follows existing signed catalogs. */
 #include <rrserver/resource.catalog.h>
+#include <rrserver/relay.internal.h>
 #include <rrserver/srv.send.h>
 #include <librrprotocol/rrprotocol.h>
 #include <librrprotocol/server.events.h>
@@ -127,6 +128,9 @@ bool rr_resource_catalog_offer(const char *id,const char *origin,
    entry->bytes=g_bytes_new(payload,length);
    entry->fetched=fetched;entry->expires=expires;
    g_hash_table_replace(entries,g_strdup(entry->id),entry);
+   /* Source changes must be re-signed and advertised, not wait until
+    * unrelated hardware discovery triggers a catalog rebuild. */
+   rr_relay_catalog_dirty=true;
    push_update(entry);
    return true;
 }
@@ -189,6 +193,27 @@ static void disconnected(const char *event,const char *data,
    (void)event;(void)data;(void)unused;
    if(subscribers && client)g_hash_table_remove(subscribers,client);
 }
+static void poll_expiry(const char *event,const char *data,
+                        rrconn_t *client,void *unused) {
+   (void)event;(void)data;(void)client;(void)unused;
+   if(!entries)return;
+   /* Once per minute, not once per 20ms server.poll tick. Expiry removes
+    * the published descriptor and invalidates the payload atomically. */
+   static gint64 next_scan;
+   gint64 now=time(NULL);
+   if(now<next_scan)return;
+   next_scan=now+60;
+   GHashTableIter it;gpointer key,value;
+   gboolean changed=FALSE;
+   g_hash_table_iter_init(&it,entries);
+   while(g_hash_table_iter_next(&it,&key,&value)) {
+      Entry *e=value;
+      if(e->expires>now)continue;
+      g_hash_table_iter_remove(&it);
+      changed=TRUE;
+   }
+   if(changed)rr_relay_catalog_dirty=true;
+}
 bool rr_resource_catalog_init(void) {
    if(entries)return true;
    entries=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,free_entry);
@@ -196,6 +221,7 @@ bool rr_resource_catalog_init(void) {
                                      (GDestroyNotify)g_hash_table_unref);
    event_on_binary(RR_SERVER_ROUTE_EVENT,on_request,NULL);
    event_on("disconnected",disconnected,NULL);
+   event_on("server.poll",poll_expiry,NULL);
    return true;
 }
 void rr_resource_catalog_shutdown(void) {

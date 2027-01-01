@@ -1364,6 +1364,14 @@ static void collect_resource_descriptor(const char *id,const char *origin,
        sha256,origin,(unsigned long long)bytes,(long long)fetched,(long long)expires);
    dict_add(row,"inventory.service",id);
    dict_add(row,"inventory.description",info);
+   /* Structured fields allow peers/clients to compare immutable
+    * provenance and expiry without parsing a human-readable summary. */
+   dict_add(row,"resource.id",id);
+   dict_add(row,"resource.origin",origin);
+   dict_add(row,"resource.digest",sha256);
+   dict_add_llong(row,"resource.fetched",fetched);
+   dict_add_llong(row,"resource.expires",expires);
+   dict_add_ullong(row,"resource.bytes",bytes);
    dict_add(row,"inventory.state","cached");
    dict_add(row,"inventory.access","subscribe");
    collect_service(row,(void *)rrserver_links_node());
