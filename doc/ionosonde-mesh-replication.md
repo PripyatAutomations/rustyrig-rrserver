@@ -20,3 +20,7 @@ permits a later local retry. This is a **configured-source** initial
 replication path, not automatic cluster-wide candidate discovery or leader
 election. It uses plain base64 control chunks; zstd compression and
 negotiation remain separate work. No automated builds/tests run.
+
+Replica adoption additionally requires the source's fetch timestamp to be
+newer than our existing snapshot and no more than five minutes in the future.
+An expired peer transfer triggers the normal direct-HTTP fallback.

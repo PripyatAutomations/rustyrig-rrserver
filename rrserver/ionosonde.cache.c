@@ -172,8 +172,10 @@ static void mesh_receive_chunk(const char *origin,const char *payload) {
        mesh_pull.bytes->data,mesh_pull.bytes->len);
    bool hash_ok=hash && !strcmp(hash,mesh_pull.checksum);
    g_free(hash);
-   if(hash_ok && validate((const char *)mesh_pull.bytes->data,
-                          mesh_pull.bytes->len)) {
+   if(hash_ok && mesh_pull.fetched>fetched_at &&
+      mesh_pull.fetched<=time(NULL)+300 &&
+      validate((const char *)mesh_pull.bytes->data,
+               mesh_pull.bytes->len)) {
       char *copy=g_strndup((const char *)mesh_pull.bytes->data,
                           mesh_pull.bytes->len);
       g_free(body);
@@ -327,6 +329,7 @@ static void on_poll(const char *event,const char *data,
       mesh_pull_reset();
       /* Peer unresponsive: retain last-good data and fall back to direct HTTP. */
       mesh_last_try=time(NULL);
+      if(time(NULL)>=next_attempt)request_fetch();
    }
 }
 bool rrserver_ionosonde_cache_init(void) {
