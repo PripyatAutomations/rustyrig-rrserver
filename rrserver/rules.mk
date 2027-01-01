@@ -359,3 +359,12 @@ ifneq ($(strip $(if $(MAKECMDGOALS),$(filter-out clean distclean debclean uninst
 -include $(RRSERVER_DEPFILES)
 endif
 extra_clean += $(RRSERVER_DEPFILES)
+
+# Native sBitx codec worker bring-up; ALSA SDK stays out of rrserver core.
+ifeq ($(shell pkg-config --exists alsa && echo yes),yes)
+bins += bin/rrsbitx
+bin/rrsbitx: rrserver/rrsbitx.c
+	@mkdir -p bin
+	@$(CC) $(CFLAGS) $(shell pkg-config --cflags alsa) -o $@ $< $(shell pkg-config --libs alsa) -lm $(LDFLAGS)
+endif
+extra_clean += bin/rrsbitx

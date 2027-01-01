@@ -47,3 +47,17 @@ exclusively within rrserver. No software PTT request can enable TX.
 Next: hardware validation of GPIO receive state, native codec/96 kHz IF capture, DSP worker,
 graph audio/spectrum, then mode offsets and TX sequencing. Hardware test and
 build verification are pending. Reference: https://github.com/afarhan/sbitx/blob/main/sbitx.c
+
+## Native codec probe
+
+When the ALSA development SDK is available, the build includes `bin/rrsbitx`.
+This is initially an RX-only diagnostic, not a running graph worker. With
+physical TX inhibition and the board held in receive, use `arecord -l` to
+identify the codec and run `rrsbitx --rx-probe hw:CARD hw:CARD,DEVICE` with
+its actual ALSA card and device. Both arguments must name the same hardware
+card; no default or plug PCM is accepted. The probe opens exact stereo
+S32_LE at 96000 Hz, configures line input with playback muted, and reports
+left-channel IF RMS and peak. The right lane is microphone, not Q. It changes
+codec mixer settings and leaves playback muted. No PCM playback is opened.
+The backend does not launch this diagnostic yet. DSP and graph integration
+remain pending. Mixer control availability must be verified on the board.
