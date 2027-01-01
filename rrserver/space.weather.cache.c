@@ -21,6 +21,7 @@ typedef struct {
    size_t length;
    long http;
    int result;
+   gboolean valid;
 } WeatherSource;
 static WeatherSource sources[]={
    {"hf.noaa.kp","https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json",
@@ -87,6 +88,8 @@ static gpointer fetch_worker(gpointer ptr) {
    WeatherSource *s=ptr;
    s->result=rr_receiver_http_fetch(s->url,NULL,NULL,&stopped,
                                     &s->data,&s->length,&s->http);
+   s->valid=s->result==RR_RECEIVER_HTTP_OK && s->http==200 &&
+      payload_valid(s,s->data,s->length);
    g_atomic_int_set(&s->finished,1);
    return NULL;
 }
@@ -95,8 +98,7 @@ static void collect(WeatherSource *s) {
    g_thread_join(s->worker);
    s->worker=NULL;
    gint64 now=time(NULL);
-   gboolean valid=s->result==RR_RECEIVER_HTTP_OK && s->http==200 &&
-      payload_valid(s,s->data,s->length);
+   gboolean valid=s->valid;
    if(valid) {
       s->fetched=now;
       s->next=now+s->ttl;
@@ -128,6 +130,7 @@ static void on_poll(const char *event,const char *data,
          s->next=now+300;
          continue;
       }
+      s->valid=FALSE;
       g_atomic_int_set(&s->finished,0);
       s->worker=g_thread_try_new("rr-swpc",fetch_worker,s,NULL);
       if(!s->worker)s->next=now+300;
