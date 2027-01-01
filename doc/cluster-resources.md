@@ -25,3 +25,15 @@ The signed service descriptors now include machine-readable `resource.id`,
 invalidate the local catalog immediately; expired ones are pruned during
 server polling and withdrawn on the next catalog update. These extra fields
 require the matching `librrprotocol/v1.2.1-pre` schema revision.
+
+### SDR directory coverage
+
+All currently implemented rrserver SDR-directory fetchers now register
+verified snapshots through the shared resource registry: Kiwi, OpenWebRX,
+SpyServer, FM-DX, UberSDR, SDR List, Receiverbook, SDRx, CQDX, and
+Receiverbook Kiwi. Each uses its own stable `sdr.<provider>.directory` key
+and the original **successful retrieval** time plus its source's 24-hour
+cache TTL (not the replica arrival time). Cache restoration and normal
+refresh completion both attempt publication. Invalid/expired persisted
+snapshots are not published. Client-side and mesh selection/replication
+still need to consume generic feeds to actually avoid cross-cluster downloads.

@@ -23,6 +23,8 @@
 #include <librrprotocol/server.events.h>
 #include <librustyrig/directory.sources.h>
 #include <rrserver/receiver.public.h>
+#include <rrserver/resource.catalog.h>
+#include <rrserver/link.h>
 
 #define MAX_BODY (8u * 1024u * 1024u)
 #define CHUNK 12000u
@@ -123,6 +125,14 @@ static unsigned snapshot_entries(const char *json) {
    dict_free(d);
    return count;
 }
+static void offer_public_snapshot(const PublicSource *s) {
+   if(!s || !s->payload || !s->fetched ||
+      s->fetched+TTL<=time(NULL))return;
+   char id[64];
+   g_snprintf(id,sizeof(id),"sdr.%s.directory",s->provider);
+   (void)rr_resource_catalog_offer(id,rrserver_links_node(),
+       s->payload,strlen(s->payload),s->fetched,s->fetched+TTL);
+}
 static void collect_finished(PublicSource *s) {
    if (!s->job.thread || !g_atomic_int_get(&s->job.done)) return;
    g_thread_join(s->job.thread); s->job.thread=NULL;
@@ -136,6 +146,7 @@ static void collect_finished(PublicSource *s) {
       char *hash=g_compute_checksum_for_string(G_CHECKSUM_SHA256,s->payload,-1);
       g_strlcpy(s->digest,hash?hash:"",sizeof(s->digest));g_free(hash);
       s->generation++;s->fetched=now;s->next=now+TTL;
+      offer_public_snapshot(s);
       Log(LOG_INFO,"receiver.public","Directory fetch succeeded: provider=%s HTTP=200 generation=%llu entries=%u bytes=%zu next_refresh=%lld",s->provider,(unsigned long long)s->generation,snapshot_entries(s->payload),strlen(s->payload),(long long)s->next);
    } else {
       g_free(new_json);
@@ -328,6 +339,7 @@ bool rrserver_receiver_public_init(void) {
       Log(LOG_INFO,"receiver.public","%s cached generation %llu; next upstream check %lld",
           s->provider,(unsigned long long)s->generation,(long long)s->next);
    }
+   for(guint i=0;i<G_N_ELEMENTS(sources);i++)offer_public_snapshot(&sources[i]);
    event_on_binary(RR_SERVER_ROUTE_EVENT,on_request,NULL);
    event_on("server.poll",on_poll,NULL);
    return true;

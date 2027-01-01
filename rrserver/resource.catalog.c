@@ -27,7 +27,10 @@ static bool supported_id(const char *id) {
     * Do not treat remote strings as filesystem paths or URLs. */
    static const char *const types[]={
      "ionosphere.kc2g.stations","sdr.kiwi.directory",
-     "sdr.openwebrx.directory","sdr.public.directory",
+     "sdr.openwebrx.directory","sdr.spyserver.directory",
+     "sdr.fmdx.directory","sdr.ubersdr.directory",
+     "sdr.sdrlist.directory","sdr.receiverbook.directory",
+     "sdr.sdrx.directory","sdr.cqdx.directory","sdr.rbkiwi.directory",
      "map.kc2g.mufd","map.kc2g.fof2",
      "hf.noaa.drap","hf.noaa.glotec","hf.noaa.solar"
    };

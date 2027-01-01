@@ -22,6 +22,8 @@
 #include <rrserver/srv.send.h>
 #include <librrprotocol/server.events.h>
 #include <rrserver/receiver.openwebrx.h>
+#include <rrserver/resource.catalog.h>
+#include <rrserver/link.h>
 #include <librustyrig/directory.sources.h>
 
 #define DIR_MAX_BODY (8u * 1024u * 1024u)
@@ -65,6 +67,11 @@ static bool source_allowed(const char *url) {
    return ok;
 }
 
+static void offer_directory_snapshot(void) {
+   if(snapshot && fetched_at>0 && fetched_at+DIR_TTL>time(NULL))
+      (void)rr_resource_catalog_offer("sdr.openwebrx.directory",rrserver_links_node(),
+          snapshot,strlen(snapshot),fetched_at,fetched_at+DIR_TTL);
+}
 static void make_digest(void) {
    if (!snapshot) {
       digest[0] = 0;
@@ -197,6 +204,7 @@ static void complete_download(void) {
    }
 
    next_fetch = current + (verified && !stale ? DIR_TTL : DIR_RETRY);
+   if(verified)offer_directory_snapshot();
    save_snapshot();
    g_clear_pointer(&request.url, g_free);
    g_clear_pointer(&request.etag, g_free);
@@ -477,6 +485,7 @@ bool rrserver_receiver_openwebrx_init(void) {
    Log(LOG_INFO, "receiver.openwebrx", "SDR directory cache %s: generation=%llu, fetched=%lld, upstream-published=%lld (%lld minutes old), next-check=%lld",
        db_path, (unsigned long long)generation, (long long)fetched_at, (long long)published_at, (long long)(publication_age(time(NULL)) / 60),
        (long long)next_fetch);
+   offer_directory_snapshot();
    event_on_binary(RR_SERVER_ROUTE_EVENT, request_handler, NULL);
    event_on("server.poll", poll_dir, NULL);
 
