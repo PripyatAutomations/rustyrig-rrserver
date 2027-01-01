@@ -145,6 +145,7 @@ rrserver_objs += platform.backlight.o
 rrserver_objs += platform.controls.o
 rrserver_objs += ptt.o			# Push To Talk controls (GPIO, CAT, etc)
 rrserver_objs += ionosonde.cache.o # Authenticated shared GIRO station snapshot cache
+rrserver_objs += resource.election.o # Pure authoritative resource fetch ranking/jitter policy
 rrserver_objs += receiver.directory.o
 rrserver_objs += receiver.openwebrx.o
 rrserver_objs += receiver.spyserver.o
@@ -379,3 +380,12 @@ bin/rrsbitx: rrserver/rrsbitx.c rrserver/sbitx.rx-dsp.c rrserver/sbitx.rx-dsp.h
 	@$(CC) $(CFLAGS) $(shell pkg-config --cflags alsa) -o $@ $(filter %.c,$^) $(shell pkg-config --libs alsa) -lm $(LDFLAGS)
 endif
 extra_clean += bin/rrsbitx
+
+# Standalone deterministic capability election tests; opt-in only.
+.PHONY: test-rrserver-resource-election
+test-rrserver-resource-election:
+	@mkdir -p "${BUILD_DIR}/rrserver"
+	@${CC} ${CFLAGS} $(shell pkg-config --cflags glib-2.0) -Iinc \\
+	   rrserver/resource.election.c rrserver/tests/resource.election.c \\
+	   $(shell pkg-config --libs glib-2.0) -o "${BUILD_DIR}/rrserver/test-resource-election"
+	@"${BUILD_DIR}/rrserver/test-resource-election"
