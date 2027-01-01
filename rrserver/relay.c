@@ -2683,6 +2683,7 @@ void rrserver_relay_register_events(void) {
    event_on("object.model.added", rr_relay_dirty, NULL);
    event_on("object.model.removed", rr_relay_dirty, NULL);
    event_on("object.model.schema", rr_relay_dirty, NULL);
+   event_on("rehash", rr_relay_gst_catalog_invalidate, NULL);
    event_on("server.link.application", receive, NULL);
    event_on("server.link.ready", ready, NULL);
    event_on("server.link.lost", lost, NULL);
