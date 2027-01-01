@@ -54,10 +54,11 @@ static int codec_rx(const char *card, unsigned gain) {
    const struct { const char *name; unsigned value; } settings[] = {
       {"Master", 0}, {"Input Mux", 0}, {"Line", 1}, {"Mic", 0},
       {"Mic Boost", 0}, {"Playback Deemphasis", 0},
-      {"Output Mixer HiFi", 1}, {"Output Mixer Mic Sidetone", 0},
+      {"Output Mixer HiFi", 1}, {"Output Mixer Line Bypass", 0}, {"Output Mixer Mic Sidetone", 0},
       {"Capture", gain}
    };
    for (unsigned i = 0; i < sizeof(settings)/sizeof(settings[0]); i++) {
+      if (gain > 100 && !strcmp(settings[i].name, "Capture")) continue;
       rc = set_control(m, settings[i].name, settings[i].value);
       if (rc < 0) {
          fprintf(stderr, "Mixer '%s': %s\n", settings[i].name, snd_strerror(rc));
@@ -88,12 +89,12 @@ static int capture_open(snd_pcm_t **pcm, const char *device) {
 }
 
 int main(int argc, char **argv) {
-   bool audio = argc == 5 && !strcmp(argv[1], "--rx-pcm");
-   bool probe = argc == 4 && !strcmp(argv[1], "--rx-probe");
+   bool audio = (argc == 5 || argc == 6) && !strcmp(argv[1], "--rx-pcm");
+   bool probe = (argc == 4 || argc == 5) && !strcmp(argv[1], "--rx-probe");
    if ((!audio && !probe) ||
        strncmp(argv[2], "hw:", 3) || strncmp(argv[3], "hw:", 3)) {
-      fprintf(stderr, "Usage: rrsbitx --rx-probe hw:CARD hw:CARD,DEVICE\n"
-                      "       rrsbitx --rx-pcm hw:CARD hw:CARD,DEVICE usb|lsb\n"
+      fprintf(stderr, "Usage: rrsbitx --rx-probe hw:CARD hw:CARD,DEVICE [gain-percent]\n"
+                      "       rrsbitx --rx-pcm hw:CARD hw:CARD,DEVICE usb|lsb [gain-percent]\n"
                       "Requires physically inhibited transmitter and established RX GPIO state.\n");
       return 2;
    }
@@ -105,6 +106,15 @@ int main(int argc, char **argv) {
       return 2;
    }
    if (audio && strcmp(argv[4], "usb") && strcmp(argv[4], "lsb")) return 2;
+   unsigned gain = 101; // Preserve existing capture gain unless explicitly requested.
+   if (argc == (audio ? 6 : 5)) {
+      const char *arg = argv[argc-1];
+      char *end;
+      errno = 0;
+      unsigned long n = strtoul(arg, &end, 10);
+      if (!*arg || *end || errno || n > 100) return 2;
+      gain = (unsigned)n;
+   }
    rr_sbitx_rx_dsp_t dsp;
    if (audio && !rr_sbitx_rx_init(&dsp, !strcmp(argv[4], "usb"))) return 2;
    signal(SIGINT, stop_handler);
@@ -113,7 +123,7 @@ int main(int argc, char **argv) {
    snd_pcm_t *pcm = NULL;
    int rc = capture_open(&pcm, argv[3]);
    if (rc < 0) goto fail;
-   rc = codec_rx(argv[2], 100);
+   rc = codec_rx(argv[2], gain);
    if (rc < 0) goto fail;
    rc = snd_pcm_start(pcm);
    if (rc < 0) goto fail;

@@ -1,7 +1,7 @@
 # Native sBitx v3 bring-up
 
 This milestone controls the BFO and LO directly; it is NOT a working receiver
-yet. The six receive-state GPIO outputs are leased and held inactive before clock initialization. No ALSA IF capture, demodulation or TX is available.
+yet. The six receive-state GPIO outputs are leased and held inactive before clock initialization. Standalone ALSA IF capture and demodulation diagnostics exist; integrated graph audio and TX are not available.
 Physically inhibit the PA/transmitter before stopping stock software or running
 this backend. The config assertion is not an electrical interlock.
 
@@ -70,3 +70,26 @@ remain pending. Mixer control availability must be verified on the board.
 ## Receive demodulator diagnostic
 
 With the board in RX and physically TX-inhibited, `rrsbitx --rx-pcm hw:CARD hw:CARD,DEVICE usb` (or `lsb`) emits mono signed 16-bit native little-endian PCM at 16000 Hz on stdout. Redirect to a file; no sound device is opened for playback. The fixed 300–3000 Hz filter mixes the real IF at 24 kHz and selects the inverted sideband implied by the high-side LO. This first DSP path has no AGC or mode control IPC. To hear a recording, use an explicitly selected playback device elsewhere. Ctrl-C stops capture. No graph integration yet. The sideband orientation and codec mixer controls need on-radio verification.
+
+## Pi 4 / AudioInjector observed hardware
+
+On the tester's Pi 4B Rev 1.4, ALSA identifies the WM8731 as
+`hw:audioinjectorpi` (mixer) and `hw:audioinjectorpi,0` (PCM). Use the named
+card, never an enumeration index. All requested mixer elements are present.
+The diagnostic disables the analog line bypass and preserves Capture gain
+and ADC High Pass Filter unless an explicit optional gain percentage is
+supplied (Capture only). The observed initial Capture value was 15/31.
+
+GPIO mappings from upstream WiringPi numbers translated to BCM offsets:
+PA 16, TX relay 23, LPF A/B/C/D 24/25/8/7 on /dev/gpiochip0.
+GPIO6 (SCL) and GPIO13 (SDA) are already owned by the kernel i2c-gpio RTC
+adapter, observed as /dev/i2c-22, with RTC at 0x68. This is a candidate
+Si5351 bus, not yet verified at address 0x60. Do not start a second bitbang
+master. Verify the bus and board revision before enabling oscillator writes.
+
+Example probe after stopping other codec users, establishing RX state and
+physically inhibiting TX:
+
+    /usr/libexec/rustyrig/rrsbitx --rx-probe hw:audioinjectorpi hw:audioinjectorpi,0
+
+The optional final argument sets capture gain in percent (0–100).
