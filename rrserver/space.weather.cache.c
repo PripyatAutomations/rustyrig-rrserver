@@ -41,22 +41,21 @@ static gboolean payload_valid(const WeatherSource *s,const char *body,size_t len
     * families as the client decoder. A naked [] is not usable weather. */
    dict *json=json2dict(body);
    if(!json)return FALSE;
-   gboolean valid=FALSE;
-   for(guint i=0;i<2048u;i++) {
-      char key[96];
-      g_snprintf(key,sizeof(key),"[%u].time_tag",i);
-      if(dict_get_type(json,key)==VAL_END)break;
-      const char *timestamp=dict_get(json,key,NULL);
-      if(!timestamp || strlen(timestamp)<19 || strlen(timestamp)>70)continue;
-      const char *metric=!strcmp(s->id,"hf.noaa.kp")?"Kp":
-                         !strcmp(s->id,"hf.noaa.xray")?"flux":"flux";
-      g_snprintf(key,sizeof(key),"[%u].%s",i,metric);
-      if(dict_get_type(json,key)!=VAL_END) {valid=TRUE;break;}
-      if(!strcmp(s->id,"hf.noaa.kp")) {
-         g_snprintf(key,sizeof(key),"[%u].kp",i);
-         if(dict_get_type(json,key)!=VAL_END) {valid=TRUE;break;}
-      }
-   }
+   /* Different SWPC products use flat-object arrays with varying root
+    * indexing. Validate JSON syntax, then check for the known observation
+    * keys without relying on flattened parser key conventions. The GTK
+    * consumer remains responsible for numeric and timestamp semantics. */
+   gboolean has_time=g_strstr_len(body,len,"\"time_tag\"")!=NULL;
+   gboolean has_metric=
+      (!strcmp(s->id,"hf.noaa.kp") &&
+        (g_strstr_len(body,len,"\"Kp\"") ||
+         g_strstr_len(body,len,"\"kp\""))) ||
+      (!strcmp(s->id,"hf.noaa.xray") &&
+        g_strstr_len(body,len,"\"flux\"") &&
+        g_strstr_len(body,len,"\"energy\"")) ||
+      (!strcmp(s->id,"hf.noaa.sfi") &&
+        g_strstr_len(body,len,"\"flux\""));
+   gboolean valid=has_time && has_metric;
    dict_free(json);
    return valid;
 }
