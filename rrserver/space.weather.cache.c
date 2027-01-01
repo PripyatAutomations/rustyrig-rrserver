@@ -4,6 +4,7 @@
  * catalog as SDR directories; worker threads never modify the registry. */
 #include <rrserver/space.weather.cache.h>
 #include <rrserver/resource.catalog.h>
+#include <rrserver/resource.election.h>
 #include <rrserver/receiver.http.h>
 #include <rrserver/link.h>
 #include <librustyaxe/core.h>
@@ -15,6 +16,7 @@ typedef struct {
    const char *id,*url;
    guint max_bytes,ttl;
    gint64 next,fetched;
+   gboolean initial_jitter_set;
    GThread *worker;
    gint finished;
    char *data;
@@ -123,9 +125,23 @@ static void on_poll(const char *event,const char *data,
    for(guint i=0;i<G_N_ELEMENTS(sources);i++) {
       WeatherSource *s=&sources[i];
       collect(s);
+      /* A stable per-node/per-source stagger avoids a simultaneous storm
+       * when many rrservers come online or a source expires at once.
+       * Ranking/peer election will eventually suppress redundant fetches. */
+      if(!s->initial_jitter_set) {
+         const char *uuid=rrserver_links_node();
+         if(!uuid || !g_uuid_string_is_valid(uuid))continue;
+         gint jitter=cfg_get_int("resources.fetch-jitter-seconds",120);
+         guint window=(guint)CLAMP(jitter,0,3600);
+         s->next=MAX(s->next,now+
+            rr_resource_fetch_jitter(uuid,s->id,(guint64)(now/s->ttl),window));
+         s->initial_jitter_set=TRUE;
+      }
       if(s->worker || now<s->next ||
          !cfg_get_bool("resources.publish",true) ||
-         !cfg_get_bool("resources.authoritative",true))continue;
+         !cfg_get_bool("resources.authoritative",true) ||
+         (cfg_get_bool("resources.metered",false) &&
+          !cfg_get_bool("resources.allow-metered-fallback",false)))continue;
       if(!rr_receiver_http_available()) {
          s->next=now+300;
          continue;

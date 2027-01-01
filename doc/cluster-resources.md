@@ -57,3 +57,9 @@ The same headless feed worker now also shares NOAA OVATION aurora JSON
 (`hf.noaa.drap`, 5-minute TTL). Validation follows the existing map
 consumers' basic schema/size expectations; those consumers retain their
 own stricter numeric grid checks. Client subscription wiring remains pending.
+
+NOAA fetch start is staggered using the configured per-node/per-source
+SHA-256 jitter window. Metered nodes with fallback disabled do not fetch
+these feeds from the public internet. This reduces spikes but does **not**
+yet ensure a single fetch per source across the cluster: reliable election,
+lease/failover and generic remote snapshot adoption are still required.
