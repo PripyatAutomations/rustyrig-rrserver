@@ -24,6 +24,8 @@ Example rig-specific configuration (add to your existing rig list):
     vfos=A
     sbitx.calibration-file=/etc/rustyrig/sbitx-hw.ini
     sbitx.oscillator=si5351:lo
+    sbitx.codec-mixer=hw:audioinjectorpi
+    sbitx.codec-pcm=hw:audioinjectorpi,0
     sbitx.external-tx-inhibit=true
     vfo.A.frequency-hz=14074000
     sbitx.gpio.pa=gpio:sbitx-pa
@@ -67,8 +69,8 @@ card; no default or plug PCM is accepted. The probe opens exact stereo
 S32_LE at 96000 Hz, configures line input with playback muted, and reports
 left-channel IF RMS and peak. The right lane is microphone, not Q. It changes
 codec mixer settings and leaves playback muted. No PCM playback is opened.
-The backend does not launch this diagnostic yet. DSP and graph integration
-remain pending. Mixer control availability must be verified on the board.
+The backend launches the continuous RX PCM mode after GPIO and clocks are
+initialized. The diagnostic remains independently available. Mixer control availability must be verified on the board.
 
 ## Receive demodulator diagnostic
 
@@ -96,3 +98,14 @@ physically inhibiting TX:
     /usr/libexec/rustyrig/rrsbitx --rx-probe hw:audioinjectorpi hw:audioinjectorpi,0
 
 The optional final argument sets capture gain in percent (0–100).
+
+## Backend-managed RX
+
+The backend launches the configured `sbitx.worker-path` (default
+`/usr/libexec/rustyrig/rrsbitx`) with explicit `sbitx.codec-mixer` and
+`sbitx.codec-pcm`. Its stdout is consumed in 320-frame mono 16 kHz blocks
+and submitted to the existing graph-gated backend RX input. No virtual
+sound card or direct playback is opened. USB/LSB changes restart the worker;
+shutdown cancels the reader, terminates and reaps the subprocess before
+releasing GPIO and clocks. A clock fault stops PCM. Worker EOF is logged;
+automatic recovery and graph status publication are not implemented yet.
