@@ -3,11 +3,8 @@
  * The authenticated admin endpoint only returns provider names/presence. */
 #include <rrserver/api.keys.h>
 #include <rrserver/database.h>
-#include <glib/gstdio.h>
 #include <sqlite3.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <errno.h>
 #define RR_API_KEY_MAX 8192
 gboolean rrserver_api_key_valid_id(const char *id) {
    if(!id || !*id || strlen(id)>80)return FALSE;
@@ -95,60 +92,5 @@ gboolean rrserver_api_key_remove(const char *id,GError **error) {
    gboolean ok=sqlite3_step(stmt)==SQLITE_DONE;
    sqlite3_finalize(stmt);
    if(!ok)failed(error,"delete");
-   return ok;
-}
-/* One-time preview-file migration. Never overwrite a key already entered
- * in the DB. Only remove the old file AFTER a successful transaction. */
-gboolean rrserver_api_key_migrate_legacy(void) {
-   if(!masterdb)return FALSE;
-   gchar *path=g_build_filename(g_get_user_config_dir(),"rustyrig",
-                                "server-api-keys.ini",NULL);
-   GStatBuf statbuf;
-   if(g_lstat(path,&statbuf)!=0) {
-      gboolean absent=errno==ENOENT;
-      g_free(path);return absent;
-   }
-#ifndef G_OS_WIN32
-   if(!S_ISREG(statbuf.st_mode) || (statbuf.st_mode&077)) {
-      g_free(path);return FALSE;
-   }
-#endif
-   GKeyFile *keys=g_key_file_new();
-   gboolean ok=g_key_file_load_from_file(keys,path,G_KEY_FILE_NONE,NULL);
-   if(ok)ok=sqlite3_exec(masterdb,"SAVEPOINT import_server_api_keys",
-                          NULL,NULL,NULL)==SQLITE_OK;
-   gsize n=0;
-   gchar **ids=ok?g_key_file_get_keys(keys,"providers",&n,NULL):NULL;
-   if(ok && !ids && g_key_file_has_group(keys,"providers"))ok=FALSE;
-   for(gsize i=0;ok && ids && ids[i];i++) {
-      if(!rrserver_api_key_valid_id(ids[i])) {ok=FALSE;break;}
-      gchar *value=g_key_file_get_string(keys,"providers",ids[i],NULL);
-      if(!value || !*value || strlen(value)>RR_API_KEY_MAX)ok=FALSE;
-      else {
-         sqlite3_stmt *stmt=NULL;
-         if(sqlite3_prepare_v2(masterdb,
-            "INSERT OR IGNORE INTO server_api_keys(provider,secret)"
-            " VALUES(?1,?2)",-1,&stmt,NULL)!=SQLITE_OK)ok=FALSE;
-         else {
-            sqlite3_bind_text(stmt,1,ids[i],-1,SQLITE_TRANSIENT);
-            sqlite3_bind_text(stmt,2,value,-1,SQLITE_TRANSIENT);
-            ok=sqlite3_step(stmt)==SQLITE_DONE;
-         }
-         sqlite3_finalize(stmt);
-      }
-      if(value) {
-         memset(value,0,strlen(value));
-         g_free(value);
-      }
-   }
-   g_strfreev(ids);
-   g_key_file_unref(keys);
-   if(ok)ok=sqlite3_exec(masterdb,"RELEASE SAVEPOINT import_server_api_keys",
-                         NULL,NULL,NULL)==SQLITE_OK;
-   if(!ok)sqlite3_exec(masterdb,
-       "ROLLBACK TO SAVEPOINT import_server_api_keys;"
-       "RELEASE SAVEPOINT import_server_api_keys",NULL,NULL,NULL);
-   if(ok)ok=g_unlink(path)==0;
-   g_free(path);
    return ok;
 }

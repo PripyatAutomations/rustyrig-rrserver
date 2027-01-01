@@ -1149,10 +1149,6 @@ int main(int argc, char **argv) {
       free((void *)masterdb_path);
       exit(EXIT_FAILURE);
    }
-   if (!rrserver_api_key_migrate_legacy()) {
-      Log(LOG_WARN,"config.api-keys",
-          "Legacy API key import incomplete; original file retained if present");
-   }
    if (!rr_server_setup_settings_start()) {
       Log(LOG_WARN, "config.setup", "Unable to load saved setup settings; using file configuration");
    }
