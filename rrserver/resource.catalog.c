@@ -36,9 +36,28 @@ static bool supported_id(const char *id) {
      "hf.noaa.kp","hf.noaa.xray","hf.noaa.sfi",
      "map.noaa.aurora"
    };
-   if(!id)return false;
+   if(!id || !*id || strlen(id)>63u)return false;
    for(unsigned i=0;i<G_N_ELEMENTS(types);i++)
       if(!strcmp(id,types[i]))return true;
+   /* Operator-configured API-key providers are eligible to share their
+    * RESULTS within a personal, authenticated cluster. Never publish API
+    * keys, authenticated fetch URLs or request headers as payload metadata.
+    * Accept only canonical, bounded provider namespaces: no arbitrary
+    * endpoint name, path traversal or user-controlled URL injection. */
+   static const char *const credentialed[]={
+      "map.wunderground.","map.weatherwise.",
+      "map.weatherapi.","hf.premium."
+   };
+   for(unsigned i=0;i<G_N_ELEMENTS(credentialed);i++) {
+      const char *prefix=credentialed[i];
+      if(!g_str_has_prefix(id,prefix) || !id[strlen(prefix)])continue;
+      gboolean safe=TRUE;
+      for(const char *p=id+strlen(prefix);*p;p++) {
+         if(!(g_ascii_islower(*p) || g_ascii_isdigit(*p) ||
+              *p=='-' || *p=='.')){safe=FALSE;break;}
+      }
+      if(safe)return true;
+   }
    return false;
 }
 static void free_entry(gpointer item) {

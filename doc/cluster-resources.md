@@ -63,3 +63,25 @@ SHA-256 jitter window. Metered nodes with fallback disabled do not fetch
 these feeds from the public internet. This reduces spikes but does **not**
 yet ensure a single fetch per source across the cluster: reliable election,
 lease/failover and generic remote snapshot adoption are still required.
+
+### Personal-cluster sharing of credentialed feeds
+
+An API key is **not** a reason to exclude a resource from intra-cluster
+snapshot distribution. Weather Underground, WeatherWise, WeatherAPI and
+credentialed HF-provider adapters may publish results under their respective
+`map.wunderground.*`, `map.weatherwise.*`, `map.weatherapi.*`, and
+`hf.premium.*` namespaces. This **enables identifiers in the registry**;
+actual vendor source adapters must still be implemented. Source acquisition
+credentials remain only on the fetching server and must never be written into
+snapshot bodies, service descriptions, cache paths, URLs advertised to peers,
+request headers or logs. The collector should validate and sanitize a
+provider's response before offering it. In particular, exclude account
+metadata, authentication tokens, subscription identifiers and other private
+fields from republished results. Public client access is governed by the
+server's existing authentication and resource permissions; no public
+unauthenticated endpoint is introduced. The receiving mesh node must still
+trust the source under the per-enrollment resource trust preference.
+
+If a particular provider's contract prohibits redistribution even among
+machines owned by the same subscriber, its adapter must respect that
+restriction; key possession alone does not override provider terms.
