@@ -1461,10 +1461,65 @@ static void collect_audio_graph_audit(void) {
    rr_compound_catalog_free(catalog);
    g_free(doc);
 }
+/* The ordinary 30-second catalog refresh also serves rapidly changing
+ * hardware and graph state. Static factory inventory has its own clock.
+ * Reuse only locally owned rows, with the usual signing barrier for new
+ * or identity-changed descriptors. No remote descriptor is trusted here. */
+static gint64 gst_catalog_next_scan;
+static guint gst_catalog_rows;
+static char gst_catalog_digest[65];
+static bool gst_catalog_reused, gst_catalog_recheck;
+static bool gst_catalog_entry(const struct catalog *c) {
+   const char *kind=dict_get(c->descriptor,"inventory.kind","");
+   return rr_relay_local_owner(c->owner) &&
+      (!strcmp(kind,"gst-registry") || !strcmp(kind,"gst-element-page"));
+}
+static bool gst_catalog_retain(void) {
+   if(!gst_catalog_rows)return false;
+   guint count=0;
+   for(struct catalog *c=rr_relay_catalogs;c;c=c->next)
+      if(gst_catalog_entry(c))count++;
+   if(count!=gst_catalog_rows)return false;
+   for(struct catalog *c=rr_relay_catalogs;c;c=c->next)
+      if(gst_catalog_entry(c))c->seen=true;
+   gst_catalog_reused=true;
+   return true;
+}
+void rr_relay_gst_catalog_invalidate(const char *event,const char *data,rrconn_t *client,void *user) {
+   (void)event;(void)data;(void)client;(void)user;
+   gst_catalog_next_scan=0;
+   /* The shared worker snapshot can be up to 60 seconds old. Recheck
+    * once after that cache expires even if the first scan is identical. */
+   gst_catalog_recheck=true;
+   rr_relay_catalog_dirty=true;
+}
 static void collect_gstreamer_elements(void) {
+   gst_catalog_reused=false;
+   const gint64 now=g_get_monotonic_time();
+   if(now<gst_catalog_next_scan && gst_catalog_retain())return;
    GPtrArray *items=g_ptr_array_new_with_free_func(g_free);
    const size_t enumerated=rr_audio_gst_factory_foreach(collect_gst_factory,items);
    g_ptr_array_sort(items,collect_gst_factory_order);
+   gst_catalog_next_scan=now+(enumerated?(gst_catalog_recheck?65:3600):300)*G_GINT64_CONSTANT(1000000);
+   if(enumerated)gst_catalog_recheck=false;
+   if(!enumerated && gst_catalog_retain()) {
+      Log(LOG_WARN,"relay.catalog","GStreamer registry check unavailable; retaining previous inventory");
+      g_ptr_array_unref(items);
+      return;
+   }
+   GChecksum *checksum=g_checksum_new(G_CHECKSUM_SHA256);
+   for(guint i=0;i<items->len;i++) {
+      const char *name=g_ptr_array_index(items,i);
+      g_checksum_update(checksum,(const guchar *)name,strlen(name)+1);
+   }
+   const char *digest=g_checksum_get_string(checksum);
+   if(!strcmp(gst_catalog_digest,digest) && gst_catalog_retain()) {
+      g_checksum_free(checksum);
+      g_ptr_array_unref(items);
+      return;
+   }
+   g_strlcpy(gst_catalog_digest,digest,sizeof(gst_catalog_digest));
+   g_checksum_free(checksum);
    size_t name_bytes=0;
    for(guint i=0;i<items->len;i++)
       name_bytes+=strlen(g_ptr_array_index(items,i))+1;
@@ -1504,9 +1559,10 @@ static void collect_gstreamer_elements(void) {
       }
       g_string_free(names,TRUE);
    }
+   gst_catalog_rows=batch+1;
    if(enumerated)
       Log(LOG_DEBUG,"relay.catalog",
-          "Published %zu GStreamer element factories in %u bounded catalog records (%zu name bytes)",
+          "Updated %zu GStreamer element factories in %u bounded catalog records (%zu name bytes)",
           enumerated,batch,name_bytes);
    g_ptr_array_unref(items);
 }
@@ -1870,6 +1926,16 @@ void rr_relay_collect_local(void) {
       if (!rr_relay_local_owner(c->owner) || !c->seen) {
          continue;
       }
+      /* The retained GStreamer descriptors were already finalized by
+       * an earlier collection. A changed signing identity or missing
+       * signature must still go through the normal revision/sign path. */
+      const char *public_key=rr_identity_public_base64();
+      if(gst_catalog_reused && gst_catalog_entry(c) && public_key && *public_key &&
+         *dict_get(c->descriptor,"identity.signature","") &&
+         !g_strcmp0(dict_get(c->descriptor,"identity.owner",""),c->owner) &&
+         !g_strcmp0(dict_get(c->descriptor,"identity.domain",""),cfg_get("domain")) &&
+         !g_strcmp0(dict_get(c->descriptor,"identity.public-key",""),public_key))
+         continue;
       dict_del(c->descriptor, "identity.signature");
       dict_add(c->descriptor, "identity.owner", c->owner);
       dict_add(c->descriptor, "identity.domain", cfg_get("domain"));
