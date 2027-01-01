@@ -7,6 +7,7 @@
 #include <sqlite3.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <errno.h>
 #define RR_API_KEY_MAX 8192
 gboolean rrserver_api_key_valid_id(const char *id) {
    if(!id || !*id || strlen(id)>80)return FALSE;
