@@ -109,3 +109,16 @@ sound card or direct playback is opened. USB/LSB changes restart the worker;
 shutdown cancels the reader, terminates and reaps the subprocess before
 releasing GPIO and clocks. A clock fault stops PCM. Worker EOF is logged;
 automatic recovery and graph status publication are not implemented yet.
+
+## Raw codec transport (graph migration)
+
+`rrsbitx --rx-if hw:audioinjectorpi hw:audioinjectorpi,0` emits the original
+interleaved S32_LE 96 kHz frames, left = real IF (24 kHz center), right =
+microphone. No demodulation, filtering, gain normalization or decimation is
+performed. The two lanes are not I/Q. Capture loss terminates the worker;
+no device substitution. The graph host must split the lanes and carry the
+native clock, with an explicit real-IF to complex-baseband conversion.
+The current backend still uses the temporary SSB diagnostic until the graph
+has a native 96 kHz source and executable typed DSP path. Never feed raw IF
+into the existing 16 kHz voice input. WDSP is the preferred reusable DSP
+provider; no modulation should remain in the final codec worker.

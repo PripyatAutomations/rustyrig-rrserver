@@ -91,10 +91,12 @@ static int capture_open(snd_pcm_t **pcm, const char *device) {
 int main(int argc, char **argv) {
    bool audio = (argc == 5 || argc == 6) && !strcmp(argv[1], "--rx-pcm");
    bool probe = (argc == 4 || argc == 5) && !strcmp(argv[1], "--rx-probe");
-   if ((!audio && !probe) ||
+   bool raw = (argc == 4 || argc == 5) && !strcmp(argv[1], "--rx-if");
+   if ((!audio && !probe && !raw) ||
        strncmp(argv[2], "hw:", 3) || strncmp(argv[3], "hw:", 3)) {
       fprintf(stderr, "Usage: rrsbitx --rx-probe hw:CARD hw:CARD,DEVICE [gain-percent]\n"
                       "       rrsbitx --rx-pcm hw:CARD hw:CARD,DEVICE usb|lsb [gain-percent]\n"
+                      "       rrsbitx --rx-if hw:CARD hw:CARD,DEVICE [gain-percent]\n"
                       "Requires physically inhibited transmitter and established RX GPIO state.\n");
       return 2;
    }
@@ -131,7 +133,7 @@ int main(int argc, char **argv) {
    int32_t data[2048];
    unsigned total = 0, waits = 0;
    double squares = 0, peak = 0;
-   while (!stop && (audio || total < 96000) && waits < 20) {
+   while (!stop && (raw || audio || total < 96000) && waits < 20) {
       rc = snd_pcm_wait(pcm, 250);
       if (rc < 0) goto fail;
       if (!rc) { waits++; continue; }
@@ -139,6 +141,17 @@ int main(int argc, char **argv) {
       if (n == -EAGAIN) { waits++; continue; }
       if (n < 0) { rc = (int)n; goto fail; }
       if (!n) { waits++; continue; }
+      if (raw) {
+         /* Native two-lane S32_LE frames: real IF, microphone.
+          * No gain scaling, mixing, filter or rate conversion here. */
+         if (fwrite(data, 2*sizeof(int32_t), (size_t)n, stdout) != (size_t)n ||
+             fflush(stdout)) {
+            rc = -EPIPE;
+            goto fail;
+         }
+         waits = 0;
+         continue;
+      }
       if (audio) {
          int16_t out[1024];
          size_t count = 0;
@@ -158,7 +171,7 @@ int main(int argc, char **argv) {
       }
       total += (unsigned)n;
    }
-   if (audio && stop) { snd_pcm_close(pcm); return 0; }
+   if ((audio || raw) && stop) { snd_pcm_close(pcm); return 0; }
    if (total < 96000) { rc = -ETIMEDOUT; goto fail; }
    printf("RX IF: %u frames, 96000 Hz stereo S32_LE, left RMS %.2f dBFS, peak %.2f dBFS\n",
           total, 20*log10(fmax(sqrt(squares/total), 1e-12)), 20*log10(fmax(peak, 1e-12)));
