@@ -51,3 +51,9 @@ source-specific validation and no publishing of failed responses.
 The GTK weather decoder still fetches independently; converting it to a
 subscriber-first consumer is a separate integration. Automatic mesh-wide
 leader election/replication is also not complete.
+
+The same headless feed worker now also shares NOAA OVATION aurora JSON
+(`map.noaa.aurora`, 15-minute TTL) and D-RAP absorption-frequency grid
+(`hf.noaa.drap`, 5-minute TTL). Validation follows the existing map
+consumers' basic schema/size expectations; those consumers retain their
+own stricter numeric grid checks. Client subscription wiring remains pending.

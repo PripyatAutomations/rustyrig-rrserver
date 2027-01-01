@@ -28,15 +28,33 @@ static WeatherSource sources[]={
    {"hf.noaa.xray","https://services.swpc.noaa.gov/json/goes/primary/xrays-6-hour.json",
       2*1024*1024u,5*60u},
    {"hf.noaa.sfi","https://services.swpc.noaa.gov/products/summary/10cm-flux.json",
-      64*1024u,15*60u}
+      64*1024u,15*60u},
+   {"map.noaa.aurora","https://services.swpc.noaa.gov/json/ovation_aurora_latest.json",
+      4u*1024u*1024u,15*60u},
+   {"hf.noaa.drap","https://services.swpc.noaa.gov/text/drap_global_frequencies.txt",
+      512*1024u,5*60u}
 };
 static gint stopped;
 static gboolean payload_valid(const WeatherSource *s,const char *body,size_t len) {
    if(!s || !body || len<20 || len>s->max_bytes || memchr(body,0,len) ||
       !g_utf8_validate(body,len,NULL))return FALSE;
+   if(!strcmp(s->id,"hf.noaa.drap")) {
+      if(len<1000 || !g_str_has_prefix(body,"# DRAP Tabular Values"))return FALSE;
+      guint rows=0;
+      const char *line=body;
+      while(line<body+len) {
+         const char *end=memchr(line,'\n',(body+len)-line);
+         if(!end)end=body+len;
+         while(line<end && g_ascii_isspace(*line))line++;
+         if(line<end && (g_ascii_isdigit(*line) || *line=='-') &&
+            memchr(line,'|',end-line))rows++;
+         line=end<body+len?end+1:end;
+      }
+      return rows==90;
+   }
    const char *p=body;
    while(p<body+len && g_ascii_isspace(*p))p++;
-   if(p==body+len || *p!='[')return FALSE;
+   if(p==body+len || (*p!='[' && *p!='{'))return FALSE;
    /* Validate syntax and require an observation row with the same key
     * families as the client decoder. A naked [] is not usable weather. */
    dict *json=json2dict(body);
@@ -45,6 +63,12 @@ static gboolean payload_valid(const WeatherSource *s,const char *body,size_t len
     * indexing. Validate JSON syntax, then check for the known observation
     * keys without relying on flattened parser key conventions. The GTK
     * consumer remains responsible for numeric and timestamp semantics. */
+   if(!strcmp(s->id,"map.noaa.aurora")) {
+      gboolean good=g_strstr_len(body,len,"\"coordinates\"")!=NULL &&
+          len>300000;
+      dict_free(json);
+      return good;
+   }
    gboolean has_time=g_strstr_len(body,len,"\"time_tag\"")!=NULL;
    gboolean has_metric=
       (!strcmp(s->id,"hf.noaa.kp") &&
