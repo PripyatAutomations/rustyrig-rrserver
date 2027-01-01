@@ -635,6 +635,39 @@ static bool mesh_join_print_identity(void) {
 #endif
 }
 
+/* Enrollment of a mesh identity and trust of republished third-party data
+ * are independent decisions. Defaults to yes for NEW enrollment only.
+ * A file-based unattended enrollment has no interactive TTY and uses the
+ * documented yes default; it never inherits trust from an unpinned peer. */
+static bool mesh_join_resource_trust_prompt(void) {
+   FILE *tty=fopen("/dev/tty","r+");
+   if(!tty) {
+      fprintf(stderr,"Mesh resource snapshots: trust enrolled issuer [Y/n]: "
+                     "no TTY, defaulting to Yes.\\n");
+      return true;
+   }
+   char answer[32];
+   for(;;) {
+      fprintf(tty,"Trust this enrolled server's republished external resources "
+                  "(map layers, propagation data, catalogs)? [Y/n]: ");
+      fflush(tty);
+      if(!fgets(answer,sizeof(answer),tty)) {
+         fclose(tty);
+         return true;
+      }
+      g_strstrip(answer);
+      if(!*answer || !g_ascii_strcasecmp(answer,"y") ||
+         !g_ascii_strcasecmp(answer,"yes")) {
+         fclose(tty);return true;
+      }
+      if(!g_ascii_strcasecmp(answer,"n") ||
+         !g_ascii_strcasecmp(answer,"no")) {
+         fclose(tty);return false;
+      }
+      fprintf(tty,"Enter Y or N (default Y).\\n");
+   }
+}
+
 /* The invitation is secret; never accept it in argv or print it. */
 static int mesh_join_prepare(const char *path) {
    FILE *in = NULL;
@@ -778,7 +811,13 @@ static int mesh_join_prepare(const char *path) {
          next += strlen(next) + 1;
       }
 
-      rc = rr_mesh_enroll_run(parts) ? EXIT_SUCCESS : EXIT_FAILURE;
+      /* Restore normal terminal input before prompting for trust. */
+      if(terminal_restored_needed) {
+         tcsetattr(STDIN_FILENO,TCSAFLUSH,&saved);
+         terminal_restored_needed=false;
+      }
+      bool trust_resources=mesh_join_resource_trust_prompt();
+      rc = rr_mesh_enroll_run(parts,trust_resources) ? EXIT_SUCCESS : EXIT_FAILURE;
    }
    memset(token, 0, decoded_len + 1);
    g_free(token);
