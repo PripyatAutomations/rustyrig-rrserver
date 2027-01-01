@@ -37,3 +37,17 @@ cache TTL (not the replica arrival time). Cache restoration and normal
 refresh completion both attempt publication. Invalid/expired persisted
 snapshots are not published. Client-side and mesh selection/replication
 still need to consume generic feeds to actually avoid cross-cluster downloads.
+
+### NOAA HF condition feeds
+
+The server now has a headless low-frequency cache for the same NOAA SWPC
+Kp, GOES soft X-ray and 10.7cm solar-flux feeds already used by the GTK
+client's `space.weather` decoder. Validated source payloads publish as
+`hf.noaa.kp`, `hf.noaa.xray`, `hf.noaa.sfi`. Acquisition TTLs are
+15, 5 and 15 minutes respectively. Fetching happens on a worker thread
+via the existing optional server HTTPS module, with a bounded payload,
+source-specific validation and no publishing of failed responses.
+
+The GTK weather decoder still fetches independently; converting it to a
+subscriber-first consumer is a separate integration. Automatic mesh-wide
+leader election/replication is also not complete.

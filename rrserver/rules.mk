@@ -145,6 +145,7 @@ rrserver_objs += platform.backlight.o
 rrserver_objs += platform.controls.o
 rrserver_objs += ptt.o			# Push To Talk controls (GPIO, CAT, etc)
 rrserver_objs += ionosonde.cache.o # Authenticated shared GIRO station snapshot cache
+rrserver_objs += space.weather.cache.o # Shared NOAA space-weather observations
 rrserver_objs += resource.catalog.o # Generic external-resource snapshot subscriptions and expiry-aware registry
 rrserver_objs += resource.election.o # Pure authoritative resource fetch ranking/jitter policy
 rrserver_objs += resource.source-trust.o # Enrollment-scoped authorization to accept external snapshots

@@ -32,7 +32,8 @@ static bool supported_id(const char *id) {
      "sdr.sdrlist.directory","sdr.receiverbook.directory",
      "sdr.sdrx.directory","sdr.cqdx.directory","sdr.rbkiwi.directory",
      "map.kc2g.mufd","map.kc2g.fof2",
-     "hf.noaa.drap","hf.noaa.glotec","hf.noaa.solar"
+     "hf.noaa.drap","hf.noaa.glotec","hf.noaa.solar",
+     "hf.noaa.kp","hf.noaa.xray","hf.noaa.sfi"
    };
    if(!id)return false;
    for(unsigned i=0;i<G_N_ELEMENTS(types);i++)
