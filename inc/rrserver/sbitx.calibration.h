@@ -7,6 +7,8 @@
 typedef struct {
    uint32_t start_hz, stop_hz;
    double scale;
+   bool has_clip;
+   uint32_t clip; /* Imported raw threshold; never infer a missing value. */
 } rr_sbitx_band_t;
 typedef struct {
    uint32_t bfo_hz;

@@ -5,12 +5,15 @@ yet. The six receive-state GPIO outputs are leased and held inactive before cloc
 Physically inhibit the PA/transmitter before stopping stock software or running
 this backend. The config assertion is not an electrical interlock.
 
-Copy the original saved hw_settings.ini into a RustyRig-owned configuration
+Copy the original saved revision-specific calibration (hw_settings_v3.ini for v3) into a RustyRig-owned configuration
 directory without altering the original. Do not substitute default calibration.
 The raw parser preserves individual tx_band sections; the importer validates
 BFO and nonoverlapping band ranges and positive finite scale factors. TX scales
 are stored but not yet applied. The upstream saved file contains bfo_freq and
-per-band f_start/f_stop/scale. Other revision-specific fields are not imported.
+per-band f_start/f_stop/scale and optional clip. Clip is retained as an unsigned
+raw threshold, with explicit presence tracking; missing clip values remain
+unspecified. Neither scale nor clip is applied to TX yet. Other revision-specific
+fields are not imported.
 Do not assume si570_xtal is a Si5351 calibration. Configure a known measured
 Si5351 reference correction separately in the oscillator mapping.
 

@@ -58,6 +58,18 @@ bool rr_sbitx_calibration_load(const char *path, rr_sbitx_calibration_t *out) {
       errno = 0;
       b->scale = g_ascii_strtod(s, &end);
       if (errno || *end || !isfinite(b->scale) || b->scale <= 0) { ok = false; break; }
+      snprintf(k, sizeof(k), "tx_band:%04u.clip", i + 1);
+      const char *clip = dict_get(d, k, NULL);
+      if (clip) {
+         errno = 0;
+         unsigned long long n = strtoull(clip, &end, 10);
+         if (!*clip || *clip == '-' || errno || *end || !n || n > UINT32_MAX) {
+            ok = false;
+            break;
+         }
+         b->has_clip = true;
+         b->clip = (uint32_t)n;
+      }
       for (unsigned j = 0; j < i; j++)
          if (b->start_hz <= c.bands[j].stop_hz && b->stop_hz >= c.bands[j].start_hz) ok = false;
    }
