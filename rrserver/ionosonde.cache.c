@@ -5,6 +5,9 @@
  * retrieval time for individual station observation time. */
 #include <rrserver/ionosonde.cache.h>
 #include <rrserver/receiver.http.h>
+#include <rrserver/relay.h>
+#include <rrserver/resource.source-trust.h>
+#include <rrserver/database.h>
 #include <rrserver/srv.send.h>
 #include <librustyrig/ionosonde.h>
 #include <librustyaxe/core.h>
@@ -21,11 +24,23 @@
 #define IONO_RETRY (5*60)
 #define IONO_MAX (2u*1024u*1024u)
 #define IONO_CHUNK 12000u
+#define IONO_MESH_CHUNK 1800u
+#define IONO_MESH_MAX_CHUNKS ((IONO_MAX+IONO_MESH_CHUNK-1)/IONO_MESH_CHUNK)
+#define IONO_MESH_TIMEOUT 20
 static char *body,*cache_path;
 static char digest[65];
 static gint64 fetched_at,next_attempt;
 static guint64 generation;
 static gint cancelled;
+/* Exactly one active transfer per receiving rrserver. Pull one bounded
+ * chunk at a time, preserving the mesh's node-message rate limit. */
+static struct {
+   char from[37],nonce[37],checksum[65];
+   guint next,total;
+   gint64 deadline,fetched;
+   GByteArray *bytes;
+} mesh_pull;
+static gint64 mesh_last_try;
 static struct {
    GThread *thread;
    gint done;
@@ -41,6 +56,156 @@ static gboolean validate(const char *payload,size_t length) {
    rr_iono_snapshot_free(snapshot);
    return TRUE;
 }
+static void persist(void);
+static void mesh_pull_reset(void) {
+   if(mesh_pull.bytes)g_byte_array_unref(mesh_pull.bytes);
+   memset(&mesh_pull,0,sizeof(mesh_pull));
+}
+static bool mesh_peer_usable(const char *uuid) {
+   return uuid && g_uuid_string_is_valid(uuid) &&
+          masterdb && rr_resource_source_trusted(masterdb,cfg_get("domain"),uuid);
+}
+static bool mesh_request_chunk(void) {
+   if(!mesh_pull.from[0] || !mesh_pull.nonce[0] ||
+      mesh_pull.next>IONO_MESH_MAX_CHUNKS)return false;
+   gchar *request=g_strdup_printf("%s|%u",mesh_pull.nonce,mesh_pull.next);
+   bool ok=rrserver_relay_node_message(mesh_pull.from,
+                                       "user.resource.iono.get",request);
+   g_free(request);
+   if(ok)mesh_pull.deadline=time(NULL)+IONO_MESH_TIMEOUT;
+   return ok;
+}
+static bool mesh_pull_start(void) {
+   const char *source=cfg_get("resources.snapshot-source-node");
+   if(!cfg_get_bool("mesh.node-messages.enabled",false) ||
+      !mesh_peer_usable(source) || mesh_pull.nonce[0])return false;
+   /* Rechecks failed/missing neighbors no more than once per minute. */
+   if(mesh_last_try && time(NULL)-mesh_last_try<60)return false;
+   mesh_last_try=time(NULL);
+   char *nonce=g_uuid_string_random();
+   if(!nonce)return false;
+   g_strlcpy(mesh_pull.from,source,sizeof(mesh_pull.from));
+   g_strlcpy(mesh_pull.nonce,nonce,sizeof(mesh_pull.nonce));
+   g_free(nonce);
+   mesh_pull.bytes=g_byte_array_sized_new(IONO_MESH_CHUNK*2);
+   mesh_pull.next=0;
+   if(mesh_request_chunk())return true;
+   mesh_pull_reset();
+   return false;
+}
+/* Simple strict decimal parser for mesh messages; no atof/atoi fallback. */
+static bool parse_uint(const char *s,guint64 max,guint64 *value) {
+   if(!s || !*s || strlen(s)>20)return false;
+   for(const char *p=s;*p;p++)if(!g_ascii_isdigit(*p))return false;
+   char *end=NULL;
+   guint64 v=g_ascii_strtoull(s,&end,10);
+   if(!end || *end || v>max)return false;
+   *value=v;
+   return true;
+}
+static void mesh_reply_chunk(const char *origin,const char *payload) {
+   if(!cfg_get_bool("resources.authoritative",false) ||
+      !cfg_get_bool("mesh.node-messages.enabled",false) ||
+      !body || !digest[0] || !payload)return;
+   gchar **parts=g_strsplit(payload,"|",3);
+   guint64 seq=0;
+   if(g_strv_length(parts)!=2 || !g_uuid_string_is_valid(parts[0]) ||
+      !parse_uint(parts[1],IONO_MESH_MAX_CHUNKS,&seq))goto done;
+   const size_t size=strlen(body);
+   const size_t total=(size+IONO_MESH_CHUNK-1)/IONO_MESH_CHUNK;
+   if(seq>=total || !total || total>IONO_MESH_MAX_CHUNKS)goto done;
+   const size_t offset=seq*IONO_MESH_CHUNK;
+   gchar *encoded=g_base64_encode((const guchar *)body+offset,
+                                    MIN(IONO_MESH_CHUNK,size-offset));
+   gchar *reply=g_strdup_printf("%s|%" G_GUINT64_FORMAT "|%" G_GINT64_FORMAT
+      "|%s|%" G_GUINT64_FORMAT "|%zu|%s",
+      parts[0],(guint64)generation,fetched_at,digest,seq,total,encoded);
+   (void)rrserver_relay_node_message(origin,"user.resource.iono.chunk",reply);
+   g_free(reply);g_free(encoded);
+done:
+   g_strfreev(parts);
+}
+static void mesh_receive_chunk(const char *origin,const char *payload) {
+   if(!mesh_pull.nonce[0] || strcmp(origin,mesh_pull.from) ||
+      !mesh_peer_usable(origin) || !payload ||
+      time(NULL)>mesh_pull.deadline)return;
+   if(strlen(payload)>4096)return;
+   gchar **parts=g_strsplit(payload,"|",8);
+   guint64 generation_remote=0,seen=0,count=0;
+   guint64 fetched_remote=0;
+   bool valid=g_strv_length(parts)==7 &&
+      !strcmp(parts[0],mesh_pull.nonce) &&
+      parse_uint(parts[1],G_MAXUINT64,&generation_remote) &&
+      parse_uint(parts[2],G_MAXINT64,&fetched_remote) &&
+      strlen(parts[3])==64 &&
+      parse_uint(parts[4],IONO_MESH_MAX_CHUNKS,&seen) &&
+      parse_uint(parts[5],IONO_MESH_MAX_CHUNKS,&count) &&
+      count>0 && seen==mesh_pull.next &&
+      (!mesh_pull.total || count==mesh_pull.total) &&
+      (!mesh_pull.checksum[0] || !strcmp(mesh_pull.checksum,parts[3]));
+   if(!valid)goto done;
+   if(!mesh_pull.next) {
+      mesh_pull.total=(guint)count;
+      mesh_pull.fetched=(gint64)fetched_remote;
+      g_strlcpy(mesh_pull.checksum,parts[3],sizeof(mesh_pull.checksum));
+   }
+   size_t textlen=strlen(parts[6]);
+   if(!textlen || textlen>4*((IONO_MESH_CHUNK+2)/3) ||
+      (textlen%4)!=0)goto done;
+   gsize len=0;
+   guchar *decoded=g_base64_decode(parts[6],&len);
+   if(!decoded || !len || len>IONO_MESH_CHUNK ||
+      mesh_pull.bytes->len+len>IONO_MAX) {
+      g_free(decoded);
+      goto done;
+   }
+   g_byte_array_append(mesh_pull.bytes,decoded,len);
+   g_free(decoded);
+   mesh_pull.next++;
+   if(mesh_pull.next<mesh_pull.total) {
+      if(!mesh_request_chunk())mesh_pull_reset();
+      goto done;
+   }
+   /* Verify uncompressed content before replacing last-good snapshot.
+    * Neither a remote generation counter nor a claim of freshness is proof. */
+   gchar *hash=g_compute_checksum_for_data(G_CHECKSUM_SHA256,
+       mesh_pull.bytes->data,mesh_pull.bytes->len);
+   bool hash_ok=hash && !strcmp(hash,mesh_pull.checksum);
+   g_free(hash);
+   if(hash_ok && validate((const char *)mesh_pull.bytes->data,
+                          mesh_pull.bytes->len)) {
+      char *copy=g_strndup((const char *)mesh_pull.bytes->data,
+                          mesh_pull.bytes->len);
+      g_free(body);
+      body=copy;
+      g_strlcpy(digest,mesh_pull.checksum,sizeof(digest));
+      fetched_at=mesh_pull.fetched;
+      generation++;
+      next_attempt=time(NULL)+IONO_TTL;
+      persist();
+      Log(LOG_INFO,"space.ionosonde",
+          "Adopted validated mesh station snapshot from %s (%u bytes)",
+          origin,mesh_pull.bytes->len);
+   } else Log(LOG_WARN,"space.ionosonde",
+              "Rejected invalid mesh station snapshot from %s",origin);
+   mesh_pull_reset();
+done:
+   g_strfreev(parts);
+}
+bool rrserver_ionosonde_cache_mesh_ingest(const char *origin,
+                                         const char *topic,
+                                         const char *payload) {
+   if(!topic || !g_str_has_prefix(topic,"user.resource.iono."))return false;
+   /* Called ONLY by the authenticated/signed/replay-checked relay ingress.
+    * Ordinary clients cannot inject this path. */
+   if(!origin || !g_uuid_string_is_valid(origin))return true;
+   if(!strcmp(topic,"user.resource.iono.get"))
+      mesh_reply_chunk(origin,payload);
+   else if(!strcmp(topic,"user.resource.iono.chunk"))
+      mesh_receive_chunk(origin,payload);
+   return true; /* Never forward resource protocol frames to scripts. */
+}
+
 static void persist(void) {
    if(!cache_path || !body)return;
    gchar *dir=g_path_get_dirname(cache_path);
@@ -85,6 +250,8 @@ static void finish_fetch(void) {
 static void request_fetch(void) {
    if(g_atomic_int_get(&cancelled) || fetch_job.thread ||
       time(NULL)<next_attempt)return;
+   if(mesh_pull.nonce[0])return;
+   if(mesh_pull_start())return;
    if(!rr_receiver_http_available()) {
       next_attempt=time(NULL)+IONO_RETRY;
       return;
@@ -155,6 +322,12 @@ static void on_poll(const char *event,const char *data,
                     rrconn_t *client,void *unused) {
    (void)event;(void)data;(void)client;(void)unused;
    finish_fetch();
+   if(mesh_pull.nonce[0] && time(NULL)>mesh_pull.deadline) {
+      Log(LOG_WARN,"space.ionosonde","Timed out mesh snapshot transfer from %s",mesh_pull.from);
+      mesh_pull_reset();
+      /* Peer unresponsive: retain last-good data and fall back to direct HTTP. */
+      mesh_last_try=time(NULL);
+   }
 }
 bool rrserver_ionosonde_cache_init(void) {
    g_atomic_int_set(&cancelled,0);
@@ -186,4 +359,5 @@ void rrserver_ionosonde_cache_shutdown(void) {
    g_clear_pointer(&fetch_job.data,g_free);
    g_clear_pointer(&body,g_free);
    g_clear_pointer(&cache_path,g_free);
+   mesh_pull_reset();
 }

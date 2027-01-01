@@ -38,6 +38,8 @@ defconfig_t defcfg[] = {
    {"security.scripting.path", "/etc/rustyrig/scripts", "Admin-managed script root; startup loads only autoload/*.rrs (no remote uploads)"},
    {"security.scripting.allow-unsafe-exec", "false", "Permit server scripts to spawn arbitrary binaries via exec or subproc (default off)", DEFCONFIG_BOOL,
     NULL},
+   {"resources.snapshot-source-node", "",
+    "Explicit enrolled peer UUID to prefer for shared external snapshots; empty fetches directly", DEFCONFIG_STRING, NULL},
    {"resources.authoritative", "false",
     "Opt in to publish validated external-resource snapshots to authenticated peer rrservers (requires mesh snapshot service)", DEFCONFIG_BOOL, NULL},
    {"resources.download-kbps", "0",
