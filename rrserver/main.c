@@ -13,6 +13,7 @@
 #include <rrserver/http.bans.h>
 #include <rrserver/receiver.directory.h>
 #include <rrserver/ionosonde.cache.h>
+#include <rrserver/resource.catalog.h>
 #include <rrserver/receiver.openwebrx.h>
 #include <rrserver/receiver.spyserver.h>
 #include <rrserver/receiver.public.h>
@@ -1298,6 +1299,7 @@ int main(int argc, char **argv) {
 
    /* Load optional receiver directory cache only after configuration, database, hardware, rigs and media have initialized successfully. Keep it ready before
     * opening the TLS listener for client requests. */
+   (void)rr_resource_catalog_init();
    (void)rrserver_ionosonde_cache_init();
    if (!rrserver_receiver_directory_init()) {
       Log(LOG_WARN, "receiver.directory", "Server receiver directory unavailable; local SDR control continues");
@@ -1585,6 +1587,7 @@ int main(int argc, char **argv) {
    rrserver_receiver_spyserver_shutdown();
    rrserver_receiver_openwebrx_shutdown();
    rrserver_ionosonde_cache_shutdown();
+   rr_resource_catalog_shutdown();
    rrserver_receiver_directory_shutdown();
    rrserver_links_fini();
    rrserver_relay_fini();
