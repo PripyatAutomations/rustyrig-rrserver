@@ -1,7 +1,7 @@
 # Native sBitx v3 bring-up
 
 This milestone controls the BFO and LO directly; it is NOT a working receiver
-yet. No ALSA IF capture, demodulation, GPIO board sequencing or TX is available.
+yet. The six receive-state GPIO outputs are leased and held inactive before clock initialization. No ALSA IF capture, demodulation or TX is available.
 Physically inhibit the PA/transmitter before stopping stock software or running
 this backend. The config assertion is not an electrical interlock.
 
@@ -23,6 +23,20 @@ Example rig-specific configuration (add to your existing rig list):
     sbitx.oscillator=si5351:lo
     sbitx.external-tx-inhibit=true
     vfo.A.frequency-hz=14074000
+    sbitx.gpio.pa=gpio:sbitx-pa
+    sbitx.gpio.tx=gpio:sbitx-tx
+    sbitx.gpio.lpf-a=gpio:sbitx-lpf-a
+    sbitx.gpio.lpf-b=gpio:sbitx-lpf-b
+    sbitx.gpio.lpf-c=gpio:sbitx-lpf-c
+    sbitx.gpio.lpf-d=gpio:sbitx-lpf-d
+
+Register these six mappings in hardware.gpio-lines and individual [gpio:*]
+sections as described in doc/internal-hardware.md. Use direction=output,
+active-low=false and safe-value=0. Confirm actual chip-relative offsets
+against the physical board and kernel GPIO chip; do not use WiringPi numbers.
+The optional server gpiod provider must be installed. Missing, duplicate,
+unsafe or unavailable mappings prevent oscillator startup. Keep external
+TX inhibition because GPIO release or power loss can remove software control.
 
 Configure the oscillator according to doc/si5351.md using the actual Linux I2C
 adapter. Stock firmware bit-bangs I2C; verify the Pi device tree/pin routing
@@ -30,6 +44,6 @@ before assuming a kernel adapter is available. CLK1 is the calibrated BFO;
 CLK2 is dial + BFO - 24000 Hz. CLK0 remains off. The hardware is leased
 exclusively within rrserver. No software PTT request can enable TX.
 
-Next: verified GPIO receive state, native codec/96 kHz IF capture, DSP worker,
+Next: hardware validation of GPIO receive state, native codec/96 kHz IF capture, DSP worker,
 graph audio/spectrum, then mode offsets and TX sequencing. Hardware test and
 build verification are pending. Reference: https://github.com/afarhan/sbitx/blob/main/sbitx.c
