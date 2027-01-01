@@ -10,6 +10,11 @@
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
+#include <signal.h>
+#include "sbitx.rx-dsp.h"
+
+static volatile sig_atomic_t stop;
+static void stop_handler(int sig) { (void)sig; stop = 1; }
 
 static int set_control(snd_mixer_t *m, const char *name, unsigned value) {
    snd_mixer_selem_id_t *id;
@@ -83,9 +88,12 @@ static int capture_open(snd_pcm_t **pcm, const char *device) {
 }
 
 int main(int argc, char **argv) {
-   if (argc != 4 || strcmp(argv[1], "--rx-probe") ||
+   bool audio = argc == 5 && !strcmp(argv[1], "--rx-pcm");
+   bool probe = argc == 4 && !strcmp(argv[1], "--rx-probe");
+   if ((!audio && !probe) ||
        strncmp(argv[2], "hw:", 3) || strncmp(argv[3], "hw:", 3)) {
       fprintf(stderr, "Usage: rrsbitx --rx-probe hw:CARD hw:CARD,DEVICE\n"
+                      "       rrsbitx --rx-pcm hw:CARD hw:CARD,DEVICE usb|lsb\n"
                       "Requires physically inhibited transmitter and established RX GPIO state.\n");
       return 2;
    }
@@ -96,6 +104,12 @@ int main(int argc, char **argv) {
       fprintf(stderr, "Mixer and PCM must specify the same hardware card\n");
       return 2;
    }
+   if (audio && strcmp(argv[4], "usb") && strcmp(argv[4], "lsb")) return 2;
+   rr_sbitx_rx_dsp_t dsp;
+   if (audio && !rr_sbitx_rx_init(&dsp, !strcmp(argv[4], "usb"))) return 2;
+   signal(SIGINT, stop_handler);
+   signal(SIGTERM, stop_handler);
+   signal(SIGPIPE, SIG_IGN);
    snd_pcm_t *pcm = NULL;
    int rc = capture_open(&pcm, argv[3]);
    if (rc < 0) goto fail;
@@ -107,7 +121,7 @@ int main(int argc, char **argv) {
    int32_t data[2048];
    unsigned total = 0, waits = 0;
    double squares = 0, peak = 0;
-   while (total < 96000 && waits < 20) {
+   while (!stop && (audio || total < 96000) && waits < 20) {
       rc = snd_pcm_wait(pcm, 250);
       if (rc < 0) goto fail;
       if (!rc) { waits++; continue; }
@@ -115,6 +129,18 @@ int main(int argc, char **argv) {
       if (n == -EAGAIN) { waits++; continue; }
       if (n < 0) { rc = (int)n; goto fail; }
       if (!n) { waits++; continue; }
+      if (audio) {
+         int16_t out[1024];
+         size_t count = 0;
+         for (snd_pcm_sframes_t i = 0; i < n; i++)
+            if (rr_sbitx_rx_sample(&dsp, data[2*i], &out[count])) count++;
+         if (count && (fwrite(out, sizeof(*out), count, stdout) != count || fflush(stdout))) {
+            rc = -EPIPE;
+            goto fail;
+         }
+         waits = 0;
+         continue;
+      }
       for (snd_pcm_sframes_t i = 0; i < n; i++) {
          double v = data[2*i] / 2147483648.0;
          squares += v*v;
@@ -122,6 +148,7 @@ int main(int argc, char **argv) {
       }
       total += (unsigned)n;
    }
+   if (audio && stop) { snd_pcm_close(pcm); return 0; }
    if (total < 96000) { rc = -ETIMEDOUT; goto fail; }
    printf("RX IF: %u frames, 96000 Hz stereo S32_LE, left RMS %.2f dBFS, peak %.2f dBFS\n",
           total, 20*log10(fmax(sqrt(squares/total), 1e-12)), 20*log10(fmax(peak, 1e-12)));

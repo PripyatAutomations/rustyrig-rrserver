@@ -373,8 +373,8 @@ $(error USE_SBITX=true requires the ALSA development SDK)
 endif
 endif
 bins += bin/rrsbitx
-bin/rrsbitx: rrserver/rrsbitx.c
+bin/rrsbitx: rrserver/rrsbitx.c rrserver/sbitx.rx-dsp.c rrserver/sbitx.rx-dsp.h
 	@mkdir -p bin
-	@$(CC) $(CFLAGS) $(shell pkg-config --cflags alsa) -o $@ $< $(shell pkg-config --libs alsa) -lm $(LDFLAGS)
+	@$(CC) $(CFLAGS) $(shell pkg-config --cflags alsa) -o $@ $(filter %.c,$^) $(shell pkg-config --libs alsa) -lm $(LDFLAGS)
 endif
 extra_clean += bin/rrsbitx

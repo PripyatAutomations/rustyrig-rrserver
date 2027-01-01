@@ -66,3 +66,7 @@ left-channel IF RMS and peak. The right lane is microphone, not Q. It changes
 codec mixer settings and leaves playback muted. No PCM playback is opened.
 The backend does not launch this diagnostic yet. DSP and graph integration
 remain pending. Mixer control availability must be verified on the board.
+
+## Receive demodulator diagnostic
+
+With the board in RX and physically TX-inhibited, `rrsbitx --rx-pcm hw:CARD hw:CARD,DEVICE usb` (or `lsb`) emits mono signed 16-bit native little-endian PCM at 16000 Hz on stdout. Redirect to a file; no sound device is opened for playback. The fixed 300–3000 Hz filter mixes the real IF at 24 kHz and selects the inverted sideband implied by the high-side LO. This first DSP path has no AGC or mode control IPC. To hear a recording, use an explicitly selected playback device elsewhere. Ctrl-C stops capture. No graph integration yet. The sideband orientation and codec mixer controls need on-radio verification.
