@@ -144,6 +144,7 @@ rrserver_objs += protection.o		# Protection features
 rrserver_objs += platform.backlight.o
 rrserver_objs += platform.controls.o
 rrserver_objs += ptt.o			# Push To Talk controls (GPIO, CAT, etc)
+rrserver_objs += ionosonde.cache.o # Authenticated shared GIRO station snapshot cache
 rrserver_objs += receiver.directory.o
 rrserver_objs += receiver.openwebrx.o
 rrserver_objs += receiver.spyserver.o
