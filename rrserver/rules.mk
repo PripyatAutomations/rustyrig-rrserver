@@ -49,7 +49,11 @@ rrserver_objs += au.recording.o		# support for recording session audio
 rrserver_objs += audit.o		# Store LOG_AUDIT Log() messages in the audit_log db table
 rrserver_objs += backend.o		# Interface to various backends
 rrserver_objs += backend.instance.o	# Allocated backend instance lifecycle
+USE_SBITX ?= false
+ifeq ($(USE_SBITX),true)
+CFLAGS_RRSERVER += -DRRSERVER_SBITX_LINKED=1
 rrserver_objs += backend.sbitx.o sbitx.calibration.o
+endif
 rrserver_objs += backend.internal.o	# Internal backend for server-owned physical radios
 rrserver_objs += backend.register.o	# Build-selected backend type registration
 rrserver_objs += backend.worker.o       # Per-instance hardware workers and main-thread completions
@@ -361,7 +365,13 @@ endif
 extra_clean += $(RRSERVER_DEPFILES)
 
 # Native sBitx codec worker bring-up; ALSA SDK stays out of rrserver core.
-ifeq ($(shell pkg-config --exists alsa && echo yes),yes)
+ifeq ($(USE_SBITX),true)
+ifneq ($(filter clean distclean uninstall debclean,$(MAKECMDGOALS)),)
+else
+ifeq ($(shell pkg-config --exists alsa && echo yes),)
+$(error USE_SBITX=true requires the ALSA development SDK)
+endif
+endif
 bins += bin/rrsbitx
 bin/rrsbitx: rrserver/rrsbitx.c
 	@mkdir -p bin

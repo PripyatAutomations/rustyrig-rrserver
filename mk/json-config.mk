@@ -17,6 +17,7 @@ EEPROM_SIZE := $(strip $(shell cat ${CF} | jq -r '.eeprom.size'))
 EEPROM_FILE := build/${PROFILE}/eeprom.bin
 PLATFORM := $(strip $(shell cat ${CF} | jq -r '.build.platform'))
 USE_ASAN = $(strip $(shell cat ${CF} | jq -r '.build.use_asan'))
+USE_SBITX ?= $(strip $(shell jq -r '.features.sbitx // "false"' ${CF}))
 USE_GPIO = $(strip $(shell cat ${CF} | jq -r '.features.gpio // "false"'))
 USE_EEPROM = $(strip $(shell cat ${CF} | jq -r '.features.eeprom'))
 # All GStreamer execution and metadata inspection run in fwdsp.

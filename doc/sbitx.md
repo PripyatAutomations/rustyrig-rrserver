@@ -50,7 +50,12 @@ build verification are pending. Reference: https://github.com/afarhan/sbitx/blob
 
 ## Native codec probe
 
-When the ALSA development SDK is available, the build includes `bin/rrsbitx`.
+Enable Native sBitx support in rrpk's Server modules menu (default off),
+or use `USE_SBITX=true` for a source build. Debian builds use the positive
+`pkg.rustyrig.sbitx` profile. The ALSA development SDK is required when
+selected; the GPIO v2 provider is required for hardware operation. The
+backend and `bin/rrsbitx` are omitted when disabled. The installed worker
+lives in RustyRig's libexec directory.
 This is initially an RX-only diagnostic, not a running graph worker. With
 physical TX inhibition and the board held in receive, use `arecord -l` to
 identify the codec and run `rrsbitx --rx-probe hw:CARD hw:CARD,DEVICE` with

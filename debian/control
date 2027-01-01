@@ -23,6 +23,7 @@ Build-Depends:
  libglib2.0-dev,
  libxml2-dev <pkg.rustyrig.flrig-libxml2>,
  libhamlib-dev <pkg.rustyrig.hamlib>,
+ libasound2-dev <pkg.rustyrig.sbitx>,
  libsqlite3-dev
 Standards-Version: 4.7.2
 Homepage: https://github.com/PripyatAutomations/rustyrig-rrserver
