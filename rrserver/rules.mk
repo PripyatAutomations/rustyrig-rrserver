@@ -390,3 +390,12 @@ test-rrserver-resource-election:
 	   rrserver/resource.election.c rrserver/tests/resource.election.c \\
 	   $(shell pkg-config --libs glib-2.0) -o "${BUILD_DIR}/rrserver/test-resource-election"
 	@"${BUILD_DIR}/rrserver/test-resource-election"
+
+# Explicit opt-in regression: legacy enrolled trust / preference override.
+.PHONY: test-rrserver-resource-source-trust
+test-rrserver-resource-source-trust:
+	@mkdir -p "${BUILD_DIR}/rrserver"
+	@${CC} ${CFLAGS} $(shell pkg-config --cflags sqlite3) -Iinc \\
+	   rrserver/resource.source-trust.c rrserver/tests/resource.source-trust.c \\
+	   $(shell pkg-config --libs sqlite3) -o "${BUILD_DIR}/rrserver/test-resource-source-trust"
+	@"${BUILD_DIR}/rrserver/test-resource-source-trust"

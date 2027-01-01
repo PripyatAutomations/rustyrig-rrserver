@@ -15,8 +15,7 @@ A No answer persists `accept_resources=0` without undoing mesh enrollment.
 Unattended token-file enrollment without an accessible TTY uses the documented
 Yes default and reports that choice.
 
-Older enrolled peers with no explicit resource-trust row are **not** granted
-resource acceptance by migration. Future snapshot consumers must call the
+Older explicitly enrolled peers without a resource-specific preference **remain trusted**. A missing preference row defaults to Yes only where the issuer already exists in `mesh_explicit_trust`; an explicit No overrides that default. TOFU/transit-only peers are not granted resource trust. Future snapshot consumers must call the
 `rr_resource_source_trusted()` policy check against both this table and
 `mesh_explicit_trust` after verifying the signed sending identity.
 
