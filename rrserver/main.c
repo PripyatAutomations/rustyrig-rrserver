@@ -12,6 +12,7 @@
 #include <librrprotocol/http.h>
 #include <rrserver/http.bans.h>
 #include <rrserver/receiver.directory.h>
+#include <rrserver/api.keys.h>
 #include <rrserver/ionosonde.cache.h>
 #include <rrserver/resource.catalog.h>
 #include <rrserver/space.weather.cache.h>
@@ -1147,6 +1148,10 @@ int main(int argc, char **argv) {
       Log(LOG_CRIT, "core", "Cant open master db at %s", masterdb_path);
       free((void *)masterdb_path);
       exit(EXIT_FAILURE);
+   }
+   if (!rrserver_api_key_migrate_legacy()) {
+      Log(LOG_WARN,"config.api-keys",
+          "Legacy API key import incomplete; original file retained if present");
    }
    if (!rr_server_setup_settings_start()) {
       Log(LOG_WARN, "config.setup", "Unable to load saved setup settings; using file configuration");

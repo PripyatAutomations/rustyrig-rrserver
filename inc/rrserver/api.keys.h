@@ -11,4 +11,5 @@ gboolean rrserver_api_key_present(const char *id);
 gboolean rrserver_api_key_set(const char *id,const char *value,GError **error);
 gboolean rrserver_api_key_remove(const char *id,GError **error);
 gchar *rrserver_api_key_get(const char *id);
+gboolean rrserver_api_key_migrate_legacy(void);
 #endif

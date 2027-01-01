@@ -925,7 +925,7 @@ sqlite3 *db_open(const char *path) {
                                 "verifier_phc TEXT NOT NULL, expires_at INTEGER NOT NULL,"
                                 "attempts INTEGER NOT NULL DEFAULT 0,"
                                 "created_at INTEGER NOT NULL DEFAULT (unixepoch()),"
-                                "consumed_at INTEGER);";
+                                "consumed_at INTEGER);"\n                                "CREATE TABLE IF NOT EXISTS server_api_keys("\n                                "provider TEXT PRIMARY KEY NOT NULL,"\n                                "secret TEXT NOT NULL,"\n                                "updated_at INTEGER NOT NULL DEFAULT (unixepoch()));";
       char *auth_error = NULL;
 
       if (sqlite3_exec(db, auth_schema, NULL, NULL, &auth_error) != SQLITE_OK) {
