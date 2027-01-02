@@ -53,6 +53,13 @@ USE_SBITX ?= false
 ifeq ($(USE_SBITX),true)
 CFLAGS_RRSERVER += -DRRSERVER_SBITX_LINKED=1
 rrserver_objs += backend.sbitx.o sbitx.calibration.o
+# Physical RF infrastructure is server-owned. No implicit actuator or TX
+# authorization is performed by registering these modules.
+rrserver_objs += antenna.switch.o rf.blocks.o rf.document.o rf.rotator.o rf.tuner.o
+# Native sBitx family/planning helpers are staged separately from the
+# existing hardware backend until control paths are reconciled.
+rrserver_objs += sbitx.board.o sbitx.preflight.o sbitx.rx.o sbitx.rx-clock.o
+rrserver_objs += sbitx.tx-filter.o sbitx.tx-sequence.o
 endif
 rrserver_objs += backend.internal.o	# Internal backend for server-owned physical radios
 rrserver_objs += backend.register.o	# Build-selected backend type registration
